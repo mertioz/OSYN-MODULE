@@ -19,6 +19,7 @@ from provisioning.raspberry_pi import (
     _content_hash,
     _modified_managed_files,
     _parse_os_release,
+    _reload_user_systemd,
     _updated_repair_state,
     _verify_user_unit,
     build_managed_files,
@@ -200,6 +201,8 @@ class ConfigurationGenerationTests(unittest.TestCase):
         self.assertIn(("--no-install-recommends"), commands[1])
         self.assertIn("HOME=/home/osyn", commands[2])
         self.assertIn("HOME=/home/osyn", commands[3])
+        self.assertIn("-i", commands[2])
+        self.assertIn("-i", commands[3])
         self.assertIn("/home/osyn/OSYN-MODULE/.venv", commands[2])
         self.assertIn("/home/osyn/OSYN-MODULE/requirements.txt", commands[3])
         tokens = {token for command in commands for token in command}
@@ -411,8 +414,8 @@ class RepairTests(unittest.TestCase):
             "WorkingDirectory=/home/osyn/OSYN-MODULE",
             repaired_file.content,
         )
-        verify_unit.assert_called_once()
-        reload_systemd.assert_called_once()
+        verify_unit.assert_called_once_with(settings(), 1000)
+        reload_systemd.assert_called_once_with(settings(), 1000)
         updated = write_state.call_args.args[0]
         self.assertEqual(updated["previous_boot_option"], "B1")
         self.assertEqual(
@@ -422,7 +425,22 @@ class RepairTests(unittest.TestCase):
         self.assertEqual(state, original)
 
     def test_failed_repair_restores_old_managed_file_and_keeps_state(self):
-        _current_settings, _files, state = self.old_state()
+        _current_settings, files, state = self.old_state()
+        new_service = next(
+            file.content for file in files if file.path.endswith("osyn-ui.service")
+        )
+        old_service = new_service.replace(
+            "WorkingDirectory=/home/osyn/OSYN-MODULE",
+            'WorkingDirectory="/home/osyn/OSYN-MODULE"',
+        )
+        previous_snapshot = {
+            "path": "/home/osyn/.config/systemd/user/osyn-ui.service",
+            "existed": True,
+            "content": base64.b64encode(old_service.encode()).decode("ascii"),
+            "mode": 0o644,
+            "uid": 1000,
+            "gid": 1000,
+        }
         with (
             patch("provisioning.raspberry_pi._require_root"),
             patch("provisioning.raspberry_pi.detect_host"),
@@ -441,7 +459,7 @@ class RepairTests(unittest.TestCase):
             patch("pathlib.Path.is_file", return_value=True),
             patch(
                 "provisioning.raspberry_pi._snapshot_file",
-                return_value={"path": "/service", "existed": False},
+                return_value=previous_snapshot,
             ),
             patch("provisioning.raspberry_pi._write_managed_file"),
             patch(
@@ -456,19 +474,46 @@ class RepairTests(unittest.TestCase):
         ):
             repair(assume_yes=True, state_path=Path("/state.json"))
 
-        restore_files.assert_called_once()
+        restore_files.assert_called_once_with([previous_snapshot])
         reload_systemd.assert_called_once_with(settings(), 1000, check=False)
         write_state.assert_not_called()
 
     @patch("provisioning.raspberry_pi._run")
-    def test_unit_verification_uses_systemd_analyze_user(self, run):
-        _verify_user_unit(settings())
+    def test_root_verification_builds_explicit_target_user_session(self, run):
+        _verify_user_unit(settings(), 1000)
 
         command = run.call_args.args[0]
+        self.assertEqual(
+            command[:6],
+            ("runuser", "--user", "osyn", "--", "/usr/bin/env", "-i"),
+        )
+        self.assertIn("HOME=/home/osyn", command)
+        self.assertIn("USER=osyn", command)
+        self.assertIn("LOGNAME=osyn", command)
+        self.assertIn("XDG_CONFIG_HOME=/home/osyn/.config", command)
+        self.assertIn("XDG_RUNTIME_DIR=/run/user/1000", command)
+        self.assertIn(
+            "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus",
+            command,
+        )
         self.assertIn("systemd-analyze", command)
         self.assertIn("--user", command)
         self.assertIn("verify", command)
         self.assertIn("/home/osyn/.config/systemd/user/osyn-ui.service", command)
+        self.assertFalse(any(value.startswith("SUDO_") for value in command))
+        self.assertFalse(any(value.startswith("SSH_") for value in command))
+
+    @patch("provisioning.raspberry_pi._run")
+    def test_user_daemon_reload_uses_same_runtime_and_bus(self, run):
+        _reload_user_systemd(settings(), 1000)
+
+        command = run.call_args.args[0]
+        self.assertIn("XDG_RUNTIME_DIR=/run/user/1000", command)
+        self.assertIn(
+            "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus",
+            command,
+        )
+        self.assertEqual(command[-3:], ("systemctl", "--user", "daemon-reload"))
 
 
 class ProvisioningCLITests(unittest.TestCase):

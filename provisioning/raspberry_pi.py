@@ -34,6 +34,7 @@ SYSTEM_PACKAGES = (
     "fonts-dejavu-core",
     "git",
 )
+SYSTEM_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 
 class ProvisioningError(RuntimeError):
@@ -121,6 +122,48 @@ class HostInfo:
             and self.architecture in SUPPORTED_ARCHITECTURES
             and "raspberry pi" in self.model.casefold()
         )
+
+
+def _user_environment(
+    settings: ApplianceSettings,
+    uid: int | str | None = None,
+) -> tuple[str, ...]:
+    values = [
+        f"HOME={settings.home}",
+        f"USER={settings.user}",
+        f"LOGNAME={settings.user}",
+        f"XDG_CONFIG_HOME={settings.home}/.config",
+        "LANG=C.UTF-8",
+        "LC_ALL=C.UTF-8",
+        f"PATH={SYSTEM_PATH}",
+    ]
+    if uid is not None:
+        runtime_directory = f"/run/user/{uid}"
+        values.extend(
+            (
+                f"XDG_RUNTIME_DIR={runtime_directory}",
+                f"DBUS_SESSION_BUS_ADDRESS=unix:path={runtime_directory}/bus",
+            )
+        )
+    return tuple(values)
+
+
+def _runuser_command(
+    settings: ApplianceSettings,
+    command: Sequence[str],
+    *,
+    uid: int | str | None = None,
+) -> tuple[str, ...]:
+    return (
+        "runuser",
+        "--user",
+        settings.user,
+        "--",
+        "/usr/bin/env",
+        "-i",
+        *_user_environment(settings, uid),
+        *command,
+    )
 
 
 def _shell_quote(value: str) -> str:
@@ -305,37 +348,33 @@ def install_commands(settings: ApplianceSettings) -> tuple[tuple[str, ...], ...]
             "--no-install-recommends",
             *SYSTEM_PACKAGES,
         ),
-        (
-            "runuser",
-            "--user",
-            settings.user,
-            "--",
-            "env",
-            f"HOME={settings.home}",
-            "python3",
-            "-m",
-            "venv",
-            settings.venv_dir,
+        _runuser_command(
+            settings,
+            (
+                "python3",
+                "-m",
+                "venv",
+                settings.venv_dir,
+            ),
+        ),
+        _runuser_command(
+            settings,
+            (
+                python,
+                "-m",
+                "pip",
+                "install",
+                "--disable-pip-version-check",
+                "-r",
+                requirements,
+            ),
         ),
         (
-            "runuser",
-            "--user",
-            settings.user,
-            "--",
-            "env",
-            f"HOME={settings.home}",
-            python,
-            "-m",
-            "pip",
-            "install",
-            "--disable-pip-version-check",
-            "-r",
-            requirements,
-        ),
-        (
-            "env",
+            "/usr/bin/env",
+            "-i",
             f"SUDO_USER={settings.user}",
             f"HOME={settings.home}",
+            f"PATH={SYSTEM_PATH}",
             "raspi-config",
             "nonint",
             "do_boot_behaviour",
@@ -378,7 +417,12 @@ def render_plan(settings: ApplianceSettings, files: Sequence[ManagedFile]) -> st
         (
             "",
             "Verification apres generation :",
-            f"  $ {shlex.join(_unit_verify_command(settings))}",
+            (
+                "  $ "
+                + shlex.join(
+                    _unit_verify_command(settings, f"<uid:{settings.user}>")
+                )
+            ),
             "",
             "Recuperation : Restart=on-failure, delai 10 s, maximum 4 demarrages/120 s.",
             "Rollback     : restaure le boot precedent et tous les fichiers remplaces.",
@@ -619,24 +663,25 @@ def _confirm(action: str) -> None:
         raise ProvisioningError("operation annulee; aucun changement applique")
 
 
-def _unit_verify_command(settings: ApplianceSettings) -> tuple[str, ...]:
+def _unit_verify_command(
+    settings: ApplianceSettings,
+    uid: int | str,
+) -> tuple[str, ...]:
     unit_path = str(settings.systemd_user_dir / "osyn-ui.service")
-    return (
-        "runuser",
-        "--user",
-        settings.user,
-        "--",
-        "env",
-        f"HOME={settings.home}",
-        "systemd-analyze",
-        "--user",
-        "verify",
-        unit_path,
+    return _runuser_command(
+        settings,
+        (
+            "systemd-analyze",
+            "--user",
+            "verify",
+            unit_path,
+        ),
+        uid=uid,
     )
 
 
-def _verify_user_unit(settings: ApplianceSettings) -> None:
-    _run(_unit_verify_command(settings))
+def _verify_user_unit(settings: ApplianceSettings, uid: int) -> None:
+    _run(_unit_verify_command(settings, uid))
 
 
 def _reload_user_systemd(
@@ -646,17 +691,14 @@ def _reload_user_systemd(
     check: bool = True,
 ) -> None:
     _run(
-        (
-            "runuser",
-            "--user",
-            settings.user,
-            "--",
-            "env",
-            f"HOME={settings.home}",
-            f"XDG_RUNTIME_DIR=/run/user/{uid}",
-            "systemctl",
-            "--user",
-            "daemon-reload",
+        _runuser_command(
+            settings,
+            (
+                "systemctl",
+                "--user",
+                "daemon-reload",
+            ),
+            uid=uid,
         ),
         check=check,
     )
@@ -769,7 +811,7 @@ def install(
             _run(command)
         for file in files:
             _write_managed_file(file, uid, gid)
-        _verify_user_unit(settings)
+        _verify_user_unit(settings, uid)
         _run(install_commands(settings)[-1])
         state["status"] = "installed"
         _write_state(state, state_path)
@@ -777,8 +819,17 @@ def install(
         _restore_files(snapshots)
         try:
             _run(
-                ("raspi-config", "nonint", "do_boot_behaviour", previous_boot),
-                extra_env={"SUDO_USER": settings.user, "HOME": settings.home},
+                (
+                    "/usr/bin/env",
+                    "-i",
+                    f"SUDO_USER={settings.user}",
+                    f"HOME={settings.home}",
+                    f"PATH={SYSTEM_PATH}",
+                    "raspi-config",
+                    "nonint",
+                    "do_boot_behaviour",
+                    previous_boot,
+                )
             )
         finally:
             state_path.unlink(missing_ok=True)
@@ -847,7 +898,7 @@ def repair(
     try:
         for file in changed:
             _write_managed_file(file, uid, gid)
-        _verify_user_unit(settings)
+        _verify_user_unit(settings, uid)
         _reload_user_systemd(settings, uid)
         _write_state(updated_state, state_path)
     except (OSError, subprocess.CalledProcessError, ProvisioningError):
@@ -890,29 +941,31 @@ def uninstall(
         uid = None
     if uid is not None:
         _run(
-            (
-                "runuser",
-                "--user",
-                settings.user,
-                "--",
-                "env",
-                f"XDG_RUNTIME_DIR=/run/user/{uid}",
-                "systemctl",
-                "--user",
-                "stop",
-                "osyn-ui.service",
+            _runuser_command(
+                settings,
+                (
+                    "systemctl",
+                    "--user",
+                    "stop",
+                    "osyn-ui.service",
+                ),
+                uid=uid,
             ),
             check=False,
         )
     _restore_files(state.get("files", ()))
     _run(
         (
+            "/usr/bin/env",
+            "-i",
+            f"SUDO_USER={settings.user}",
+            f"HOME={settings.home}",
+            f"PATH={SYSTEM_PATH}",
             "raspi-config",
             "nonint",
             "do_boot_behaviour",
             str(state["previous_boot_option"]),
-        ),
-        extra_env={"SUDO_USER": settings.user, "HOME": settings.home},
+        )
     )
     state_path.unlink(missing_ok=True)
     print("Rollback termine. Aucun reboot et aucune suppression de paquet n'ont ete lances.")

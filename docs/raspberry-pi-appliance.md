@@ -111,9 +111,12 @@ systemctl --user status osyn-ui.service --no-pager
 ```
 
 La réparation valide elle-même l'unité avec `systemd-analyze --user verify` et
-recharge le gestionnaire systemd utilisateur. Les commandes explicites
-ci-dessus permettent de confirmer le résultat puis de sortir l'ancien service
-de l'état `bad-setting`.
+recharge le gestionnaire systemd utilisateur. Lancée avec `sudo`, elle résout
+l'UID du compte cible puis construit un environnement isolé avec son `HOME`,
+`XDG_CONFIG_HOME`, `XDG_RUNTIME_DIR=/run/user/<uid>` et l'adresse de son bus
+D-Bus utilisateur; elle ne réutilise pas les variables de la session sudo ou
+SSH. Les commandes explicites ci-dessus permettent de confirmer le résultat
+puis de sortir l'ancien service de l'état `bad-setting`.
 
 ## Validation physique 1024x600
 
