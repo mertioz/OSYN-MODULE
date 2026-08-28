@@ -33,6 +33,14 @@ app/
     storage.py            historique SQLite et store mémoire de test
     simulation.py         jobs de démonstration sans matériel
     service.py            assemblage, historique et santé du runtime
+  ui/
+    design.py             couleurs, tailles et styles d'état OSYN
+    viewmodels.py         adaptation testable des données applicatives
+    controller.py         rafraîchissement mono-worker non bloquant
+    components.py         cartes, badges, métriques et listes tactiles
+    screens.py            cinq écrans de l'interface
+    window.py             fenêtre, navigation et boucle Tk
+    launcher.py           démarrage et erreurs graphiques contrôlées
 modules/
   base.py                 contrat OSYNModule, états et rapports
   registry.py             enregistrement et isolation des erreurs
@@ -85,11 +93,24 @@ python -m app.main doctor
 python -m app.main jobs
 python -m app.main events
 python -m app.main runtime
+python -m app.main ui
 ```
 
 `hardware` affiche l'inventaire série/USB, les profils reconnus et les erreurs non fatales. `status` regroupe le système, la santé et un résumé des modules. `runtime` expose la santé des workers, du bus, du stockage et le statut de simulation. `jobs` et `events` lisent l'historique borné; `--limit` limite le rendu et `--purge` supprime explicitement uniquement la catégorie demandée. `doctor` ajoute l'inventaire matériel, la configuration effective, le runtime et le diagnostic détaillé de tous les modules.
 
-Chaque sous-commande accepte `--json`. La sortie standard contient alors uniquement un document JSON exploitable :
+## Interface tactile
+
+L'interface 1024x600 utilise Tkinter/ttk et un thème OSYN sur mesure, sans moteur web, Qt ni dépendance graphique Python supplémentaire. Le rendu sombre graphite propose cinq écrans : Dashboard, Modules, Jobs, Événements et Système. Les cartes, badges d'état, métriques, listes tactiles et états vides sont réutilisables.
+
+```console
+python -m app.main ui
+python -m app.main ui --fullscreen
+python -m app.main ui --simulation
+```
+
+Le mode normal est fenêtré pour le développement Windows; `--fullscreen` active le mode embarqué. `--simulation` est une activation explicite et affiche en permanence `SIMULATION · AUCUN MATÉRIEL`. Les données sont chargées par un contrôleur mono-worker; la boucle Tk ne lance aucun diagnostic et n'accède jamais directement au matériel. Sans Tk ou environnement graphique, la commande retourne une erreur contrôlée. Sur Linux, Tk reste un composant système à fournir avec l'environnement graphique choisi; ce projet n'installe ni bureau ni serveur d'affichage.
+
+Chaque sous-commande de diagnostic accepte `--json`. La sortie standard contient alors uniquement un document JSON exploitable :
 
 ```console
 python -m app.main status --json

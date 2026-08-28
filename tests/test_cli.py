@@ -4,9 +4,11 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 from app.core.logging_setup import shutdown_logging
 from app.main import main
+from app.ui.launcher import UIUnavailableError
 
 
 class CLITests(unittest.TestCase):
@@ -239,6 +241,42 @@ event_retention = 100
     def test_runtime_list_limit_is_validated_by_parser(self):
         with self.assertRaises(SystemExit):
             self.run_cli("jobs", "--limit", "0")
+
+    @patch("app.ui.launcher.launch_ui", return_value=0)
+    def test_ui_command_forwards_windowed_development_options(self, launch_ui):
+        exit_code, output, error = self.run_cli(
+            "ui",
+            "--simulation",
+            "--fullscreen",
+            "--refresh-ms",
+            "750",
+        )
+
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(output, "")
+        self.assertEqual(error, "")
+        _config = launch_ui.call_args.args[0]
+        self.assertEqual(_config.device_name, "OSYN-CLI-TEST")
+        self.assertEqual(
+            launch_ui.call_args.kwargs,
+            {"fullscreen": True, "simulation": True, "refresh_ms": 750},
+        )
+
+    @patch(
+        "app.ui.launcher.launch_ui",
+        side_effect=UIUnavailableError("aucun affichage"),
+    )
+    def test_ui_command_fails_cleanly_without_graphical_environment(self, _launch_ui):
+        exit_code, output, error = self.run_cli("ui")
+
+        self.assertEqual(exit_code, 2)
+        self.assertEqual(output, "")
+        self.assertIn("Interface indisponible", error)
+        self.assertIn("aucun affichage", error)
+
+    def test_ui_refresh_interval_is_bounded(self):
+        with self.assertRaises(SystemExit):
+            self.run_cli("ui", "--refresh-ms", "100")
 
 
 if __name__ == "__main__":

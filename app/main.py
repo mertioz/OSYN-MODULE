@@ -45,6 +45,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         "Configuration chargee : %s",
         config.source_path if config.source_path is not None else "valeurs par defaut",
     )
+    if args.command == "ui":
+        from app.ui.launcher import UIUnavailableError, launch_ui
+
+        try:
+            return launch_ui(
+                config,
+                fullscreen=args.fullscreen,
+                simulation=args.simulation,
+                refresh_ms=args.refresh_ms,
+            )
+        except UIUnavailableError as exc:
+            print(f"Interface indisponible : {exc}", file=sys.stderr)
+            return 2
+
     runtime = None
     runtime_commands = {"jobs", "events", "runtime", "simulate", "doctor"}
     if args.command in runtime_commands:

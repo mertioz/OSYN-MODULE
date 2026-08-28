@@ -53,6 +53,26 @@ def build_parser() -> argparse.ArgumentParser:
         help="attente maximale en secondes (defaut: 5)",
     )
     simulate.add_argument("--json", action="store_true", help="emettre du JSON")
+    ui = subparsers.add_parser(
+        "ui",
+        help="ouvrir l'interface tactile OSYN",
+    )
+    ui.add_argument(
+        "--fullscreen",
+        action="store_true",
+        help="utiliser le plein ecran (mode embarque)",
+    )
+    ui.add_argument(
+        "--simulation",
+        action="store_true",
+        help="activer explicitement la simulation sans materiel",
+    )
+    ui.add_argument(
+        "--refresh-ms",
+        type=_refresh_interval,
+        default=2_000,
+        help="intervalle de rafraichissement entre 500 et 60000 ms",
+    )
     return parser
 
 
@@ -67,6 +87,15 @@ def _positive_float(value: str) -> float:
     parsed = float(value)
     if not 0 < parsed <= 60:
         raise argparse.ArgumentTypeError("le timeout doit etre compris entre 0 et 60")
+    return parsed
+
+
+def _refresh_interval(value: str) -> int:
+    parsed = int(value)
+    if not 500 <= parsed <= 60_000:
+        raise argparse.ArgumentTypeError(
+            "le rafraichissement doit etre compris entre 500 et 60000 ms"
+        )
     return parsed
 
 
