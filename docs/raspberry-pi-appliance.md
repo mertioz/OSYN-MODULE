@@ -63,6 +63,7 @@ git pull --ff-only origin main
 sudo systemctl enable --now ssh.service
 python3 scripts/provision_raspberry_pi.py plan
 sudo python3 scripts/provision_raspberry_pi.py install
+systemd-analyze --user verify ~/.config/systemd/user/osyn-ui.service
 ```
 
 `plan` est sans effet de bord et affiche chaque commande, chemin, mode et
@@ -87,6 +88,33 @@ Après succès seulement, déclencher manuellement le premier redémarrage :
 sudo reboot
 ```
 
+## Réparer ou mettre à jour un provisioning existant
+
+`repair` met à jour uniquement les fichiers OSYN encore identiques à la
+version gérée enregistrée. Il ne réinstalle aucun paquet, ne change pas le mode
+de boot et ne remplace jamais les snapshots d'origine : un futur `uninstall`
+restaure donc toujours l'état antérieur au tout premier provisioning. Une
+modification utilisateur d'un fichier géré fait échouer la réparation avant
+toute écriture; aucun `--force` n'est accepté pour `repair`.
+
+Cette commande corrige notamment une installation créée par `3a250eb`, dont le
+service contenait un `WorkingDirectory` entre guillemets :
+
+```console
+cd /home/osyn/osyn
+git pull --ff-only origin main
+sudo python3 scripts/provision_raspberry_pi.py repair
+systemd-analyze --user verify ~/.config/systemd/user/osyn-ui.service
+systemctl --user reset-failed osyn-ui.service
+systemctl --user start osyn-ui.service
+systemctl --user status osyn-ui.service --no-pager
+```
+
+La réparation valide elle-même l'unité avec `systemd-analyze --user verify` et
+recharge le gestionnaire systemd utilisateur. Les commandes explicites
+ci-dessus permettent de confirmer le résultat puis de sortir l'ancien service
+de l'état `bad-setting`.
+
 ## Validation physique 1024x600
 
 Après le redémarrage, vérifier visuellement : écran entièrement couvert par
@@ -99,6 +127,7 @@ Depuis SSH :
 cd ~/OSYN-MODULE
 .venv/bin/python -m app.main doctor --json
 XDG_RUNTIME_DIR=/run/user/$(id -u) WAYLAND_DISPLAY=wayland-0 wlr-randr
+systemd-analyze --user verify ~/.config/systemd/user/osyn-ui.service
 systemctl --user status osyn-ui.service --no-pager
 journalctl --user -u osyn-ui.service -b --no-pager -n 200
 tail -n 200 logs/osyn.log

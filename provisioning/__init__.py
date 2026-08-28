@@ -7,6 +7,7 @@ from provisioning.raspberry_pi import (
     build_managed_files,
     build_parser,
     main,
+    repair,
     render_plan,
 )
 
@@ -17,5 +18,6 @@ __all__ = [
     "build_managed_files",
     "build_parser",
     "main",
+    "repair",
     "render_plan",
 ]

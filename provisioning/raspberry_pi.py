@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import copy
 import getpass
 import hashlib
 import json
@@ -56,7 +57,12 @@ class ApplianceSettings:
         for name in ("home", "project_dir", "venv_dir", "login_profile"):
             value = getattr(self, name)
             path = PurePosixPath(value)
-            if not path.is_absolute() or ".." in path.parts:
+            if (
+                not path.is_absolute()
+                or ".." in path.parts
+                or str(path) != value
+                or re.fullmatch(r"/[A-Za-z0-9._/-]*", value) is None
+            ):
                 raise ValueError(f"{name} doit etre un chemin Linux absolu et normalise")
         home = PurePosixPath(self.home)
         project = PurePosixPath(self.project_dir)
@@ -231,7 +237,7 @@ def render_ui_service(settings: ApplianceSettings) -> str:
             "",
             "[Service]",
             "Type=simple",
-            f"WorkingDirectory={_systemd_quote(settings.project_dir)}",
+            f"WorkingDirectory={settings.project_dir}",
             (
                 f"ExecStart={_systemd_quote(python)} -m app.main ui --fullscreen "
                 f"--hide-cursor --refresh-ms {settings.refresh_ms}"
@@ -371,6 +377,9 @@ def render_plan(settings: ApplianceSettings, files: Sequence[ManagedFile]) -> st
     lines.extend(
         (
             "",
+            "Verification apres generation :",
+            f"  $ {shlex.join(_unit_verify_command(settings))}",
+            "",
             "Recuperation : Restart=on-failure, delai 10 s, maximum 4 demarrages/120 s.",
             "Rollback     : restaure le boot precedent et tous les fichiers remplaces.",
         )
@@ -436,7 +445,9 @@ def _run(
 
 def _require_root() -> None:
     if os.name != "posix" or not hasattr(os, "geteuid") or os.geteuid() != 0:
-        raise ProvisioningError("install/uninstall doit etre lance avec sudo sur le Pi")
+        raise ProvisioningError(
+            "install/repair/status/uninstall doit etre lance avec sudo sur le Pi"
+        )
 
 
 def _lookup_user(settings: ApplianceSettings) -> tuple[int, int, str]:
@@ -608,6 +619,107 @@ def _confirm(action: str) -> None:
         raise ProvisioningError("operation annulee; aucun changement applique")
 
 
+def _unit_verify_command(settings: ApplianceSettings) -> tuple[str, ...]:
+    unit_path = str(settings.systemd_user_dir / "osyn-ui.service")
+    return (
+        "runuser",
+        "--user",
+        settings.user,
+        "--",
+        "env",
+        f"HOME={settings.home}",
+        "systemd-analyze",
+        "--user",
+        "verify",
+        unit_path,
+    )
+
+
+def _verify_user_unit(settings: ApplianceSettings) -> None:
+    _run(_unit_verify_command(settings))
+
+
+def _reload_user_systemd(
+    settings: ApplianceSettings,
+    uid: int,
+    *,
+    check: bool = True,
+) -> None:
+    _run(
+        (
+            "runuser",
+            "--user",
+            settings.user,
+            "--",
+            "env",
+            f"HOME={settings.home}",
+            f"XDG_RUNTIME_DIR=/run/user/{uid}",
+            "systemctl",
+            "--user",
+            "daemon-reload",
+        ),
+        check=check,
+    )
+
+
+def _settings_from_state(state: Mapping[str, Any]) -> ApplianceSettings:
+    values = state.get("settings")
+    if not isinstance(values, Mapping):
+        raise ProvisioningError("etat de provisioning sans configuration exploitable")
+    try:
+        return ApplianceSettings(**dict(values))
+    except (TypeError, ValueError) as exc:
+        raise ProvisioningError(f"configuration de provisioning invalide: {exc}") from exc
+
+
+def _updated_repair_state(
+    state: Mapping[str, Any],
+    files: Sequence[ManagedFile],
+) -> dict[str, Any]:
+    updated = copy.deepcopy(dict(state))
+    snapshots = updated.get("files")
+    if not isinstance(snapshots, list):
+        raise ProvisioningError("etat de provisioning sans snapshots de rollback")
+    by_path = {
+        str(snapshot.get("path")): snapshot
+        for snapshot in snapshots
+        if isinstance(snapshot, dict)
+    }
+    expected_paths = {file.path for file in files}
+    if len(by_path) != len(snapshots) or set(by_path) != expected_paths:
+        raise ProvisioningError(
+            "ensemble de fichiers geres incompatible; rollback preserve, repair refuse"
+        )
+    for file in files:
+        by_path[file.path]["installed_sha256"] = _content_hash(
+            file.content.encode("utf-8")
+        )
+    updated["status"] = "installed"
+    return updated
+
+
+def _profile_for_repair(
+    state: Mapping[str, Any],
+    settings: ApplianceSettings,
+) -> str:
+    profile_path = Path(settings.login_profile)
+    if profile_path.exists():
+        return profile_path.read_text(encoding="utf-8")
+    for snapshot in state.get("files", ()):
+        if (
+            isinstance(snapshot, Mapping)
+            and snapshot.get("path") == settings.login_profile
+            and snapshot.get("existed")
+        ):
+            try:
+                return base64.b64decode(str(snapshot["content"])).decode("utf-8")
+            except (KeyError, ValueError, UnicodeDecodeError) as exc:
+                raise ProvisioningError(
+                    "snapshot du profil de connexion illisible"
+                ) from exc
+    return ""
+
+
 def install(
     settings: ApplianceSettings,
     *,
@@ -622,7 +734,7 @@ def install(
     _check_ssh()
     if state_path.exists():
         raise ProvisioningError(
-            "un provisioning existe deja; utilisez status ou uninstall"
+            "un provisioning existe deja; utilisez status, repair ou uninstall"
         )
     profile_path = Path(settings.login_profile)
     profile = profile_path.read_text(encoding="utf-8") if profile_path.exists() else ""
@@ -657,6 +769,7 @@ def install(
             _run(command)
         for file in files:
             _write_managed_file(file, uid, gid)
+        _verify_user_unit(settings)
         _run(install_commands(settings)[-1])
         state["status"] = "installed"
         _write_state(state, state_path)
@@ -671,6 +784,77 @@ def install(
             state_path.unlink(missing_ok=True)
         raise
     print("Installation preparee. Aucun reboot n'a ete lance.")
+
+
+def repair(
+    *,
+    assume_yes: bool,
+    state_path: Path = STATE_PATH,
+) -> None:
+    """Safely refresh unchanged managed files without replacing rollback data."""
+
+    _require_root()
+    validate_supported_host(detect_host())
+    state = _read_state(state_path)
+    if state.get("status") != "installed":
+        raise ProvisioningError(
+            "repair exige un provisioning installe et complet"
+        )
+    settings = _settings_from_state(state)
+    uid, gid, _shell = _lookup_user(settings)
+    _check_project(settings)
+    _check_ssh()
+
+    snapshots = state.get("files")
+    if not isinstance(snapshots, list):
+        raise ProvisioningError("etat de provisioning sans snapshots de rollback")
+    modified = _modified_managed_files(snapshots)
+    if modified:
+        paths = "\n  - ".join(modified)
+        raise ProvisioningError(
+            "repair refuse: des fichiers geres ont ete modifies depuis "
+            f"l'installation:\n  - {paths}\n"
+            "le rollback original est conserve; aucune ecriture effectuee"
+        )
+
+    profile = _profile_for_repair(state, settings)
+    files = build_managed_files(settings, existing_profile=profile)
+    updated_state = _updated_repair_state(state, files)
+    old_hashes = {
+        str(snapshot.get("path")): snapshot.get("installed_sha256")
+        for snapshot in snapshots
+        if isinstance(snapshot, Mapping)
+    }
+    changed = [
+        file
+        for file in files
+        if old_hashes.get(file.path)
+        != _content_hash(file.content.encode("utf-8"))
+        or not Path(file.path).is_file()
+    ]
+
+    print("=== OSYN RASPBERRY PI APPLIANCE REPAIR ===")
+    print(f"Utilisateur : {settings.user}")
+    print(f"Projet      : {settings.project_dir}")
+    print("Rollback    : snapshots d'origine preserves")
+    print(f"Fichiers    : {len(changed)} mise(s) a jour")
+    for file in changed:
+        print(f"  - {file.path}")
+    if not assume_yes and changed:
+        _confirm("la reparation")
+
+    current_snapshots = [_snapshot_file(Path(file.path)) for file in changed]
+    try:
+        for file in changed:
+            _write_managed_file(file, uid, gid)
+        _verify_user_unit(settings)
+        _reload_user_systemd(settings, uid)
+        _write_state(updated_state, state_path)
+    except (OSError, subprocess.CalledProcessError, ProvisioningError):
+        _restore_files(current_snapshots)
+        _reload_user_systemd(settings, uid, check=False)
+        raise
+    print("Repair termine. Rollback d'origine conserve; aucun reboot lance.")
 
 
 def uninstall(
@@ -790,7 +974,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Provisioning inspectable de l'appliance Raspberry Pi OSYN"
     )
-    parser.add_argument("action", choices=("plan", "install", "status", "uninstall"))
+    parser.add_argument(
+        "action",
+        choices=("plan", "install", "repair", "status", "uninstall"),
+    )
     parser.add_argument("--user", help="utilisateur non-root de l'appliance")
     parser.add_argument("--home", help="home Linux absolu de l'utilisateur")
     parser.add_argument("--project-dir", help="checkout OSYN absolu")
@@ -799,7 +986,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--yes",
         action="store_true",
-        help="confirmer explicitement install/uninstall sans question interactive",
+        help="confirmer explicitement install/repair/uninstall sans question interactive",
     )
     parser.add_argument(
         "--force",
@@ -832,6 +1019,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise ProvisioningError("--force est reserve a uninstall")
         if args.action == "status":
             return status()
+        if args.action == "repair":
+            repair(assume_yes=args.yes)
+            return 0
         settings = _settings_from_args(args)
         if args.action == "plan":
             profile_path = Path(settings.login_profile)

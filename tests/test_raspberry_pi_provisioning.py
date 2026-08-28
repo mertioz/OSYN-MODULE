@@ -1,4 +1,7 @@
+import base64
+import copy
 import io
+import subprocess
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
@@ -16,9 +19,12 @@ from provisioning.raspberry_pi import (
     _content_hash,
     _modified_managed_files,
     _parse_os_release,
+    _updated_repair_state,
+    _verify_user_unit,
     build_managed_files,
     install_commands,
     main,
+    repair,
     render_labwc_config,
     render_plan,
     validate_supported_host,
@@ -65,7 +71,11 @@ class ApplianceSettingsTests(unittest.TestCase):
                 settings(**values)
 
     def test_rejects_relative_and_parent_traversal_paths(self):
-        for project in ("OSYN-MODULE", "/home/osyn/../root/project"):
+        for project in (
+            "OSYN-MODULE",
+            "/home/osyn/../root/project",
+            "/home/osyn/OSYN MODULE",
+        ):
             with self.subTest(project=project), self.assertRaises(ValueError):
                 settings(project_dir=project)
 
@@ -147,7 +157,8 @@ class ConfigurationGenerationTests(unittest.TestCase):
     def test_ui_service_uses_venv_workdir_and_bounded_recovery(self):
         service = self.by_name["osyn-ui.service"].content
 
-        self.assertIn('WorkingDirectory="/home/osyn/OSYN-MODULE"', service)
+        self.assertIn("WorkingDirectory=/home/osyn/OSYN-MODULE", service)
+        self.assertNotIn('WorkingDirectory="', service)
         self.assertIn(
             'ExecStart="/home/osyn/OSYN-MODULE/.venv/bin/python" '
             "-m app.main ui --fullscreen --hide-cursor --refresh-ms 2000",
@@ -158,6 +169,20 @@ class ConfigurationGenerationTests(unittest.TestCase):
         self.assertIn("StartLimitBurst=4", service)
         self.assertIn("StartLimitIntervalSec=120", service)
         self.assertNotIn("--simulation", service)
+
+    def test_physical_checkout_workdir_is_emitted_as_absolute_unquoted_path(self):
+        physical = settings(
+            project_dir="/home/osyn/osyn",
+            venv_dir="/home/osyn/osyn/.venv",
+        )
+        service = next(
+            file.content
+            for file in build_managed_files(physical)
+            if file.path.endswith("osyn-ui.service")
+        )
+
+        self.assertIn("WorkingDirectory=/home/osyn/osyn\n", service)
+        self.assertNotIn('WorkingDirectory="/home/osyn/osyn"', service)
 
     def test_system_packages_are_minimal_and_do_not_install_a_desktop(self):
         self.assertIn("python3-tk", SYSTEM_PACKAGES)
@@ -188,6 +213,7 @@ class ConfigurationGenerationTests(unittest.TestCase):
         self.assertIn("Reboot      : jamais lance", plan)
         self.assertIn("SSH         : doit etre actif", plan)
         self.assertIn("maximum 4 demarrages/120 s", plan)
+        self.assertIn("systemd-analyze --user verify", plan)
         self.assertIn("contenu existant preserve, non affiche", plan)
         self.assertNotIn("EXISTING_SETTING", plan)
         for item in self.files:
@@ -258,6 +284,193 @@ class RollbackSafetyTests(unittest.TestCase):
             self.assertEqual(_modified_managed_files(snapshots), [str(target)])
 
 
+class RepairTests(unittest.TestCase):
+    def old_state(self):
+        current_settings = settings()
+        original_profile = b"export ORIGINAL_PROFILE=1\n"
+        files = build_managed_files(
+            current_settings,
+            existing_profile=original_profile.decode(),
+        )
+        snapshots = []
+        for file in files:
+            installed = file.content
+            if file.path.endswith("osyn-ui.service"):
+                installed = installed.replace(
+                    "WorkingDirectory=/home/osyn/OSYN-MODULE",
+                    'WorkingDirectory="/home/osyn/OSYN-MODULE"',
+                )
+            snapshots.append(
+                {
+                    "path": file.path,
+                    "existed": True,
+                    "content": base64.b64encode(
+                        original_profile
+                        if file.path == current_settings.login_profile
+                        else f"rollback:{Path(file.path).name}".encode()
+                    ).decode("ascii"),
+                    "mode": 0o644,
+                    "uid": 1000,
+                    "gid": 1000,
+                    "installed_sha256": _content_hash(installed.encode()),
+                }
+            )
+        state = {
+            "version": 1,
+            "status": "installed",
+            "settings": {
+                "user": current_settings.user,
+                "home": current_settings.home,
+                "project_dir": current_settings.project_dir,
+                "venv_dir": current_settings.venv_dir,
+                "login_profile": current_settings.login_profile,
+                "refresh_ms": current_settings.refresh_ms,
+            },
+            "previous_boot_option": "B1",
+            "files": snapshots,
+        }
+        return current_settings, files, state
+
+    def test_repair_state_updates_hashes_without_changing_rollback_data(self):
+        _current_settings, files, state = self.old_state()
+        original = copy.deepcopy(state)
+
+        updated = _updated_repair_state(state, files)
+
+        self.assertEqual(updated["previous_boot_option"], "B1")
+        self.assertEqual(
+            [item["content"] for item in updated["files"]],
+            [item["content"] for item in original["files"]],
+        )
+        self.assertEqual(
+            [item["mode"] for item in updated["files"]],
+            [item["mode"] for item in original["files"]],
+        )
+        self.assertEqual(state, original)
+        service = next(
+            item for item in updated["files"] if item["path"].endswith("osyn-ui.service")
+        )
+        generated = next(
+            item for item in files if item.path.endswith("osyn-ui.service")
+        )
+        self.assertEqual(
+            service["installed_sha256"],
+            _content_hash(generated.content.encode()),
+        )
+
+    @patch("provisioning.raspberry_pi._write_state")
+    @patch("provisioning.raspberry_pi._reload_user_systemd")
+    @patch("provisioning.raspberry_pi._verify_user_unit")
+    @patch("provisioning.raspberry_pi._write_managed_file")
+    @patch("provisioning.raspberry_pi._snapshot_file")
+    @patch("provisioning.raspberry_pi._modified_managed_files", return_value=[])
+    @patch("provisioning.raspberry_pi._check_ssh")
+    @patch("provisioning.raspberry_pi._check_project")
+    @patch("provisioning.raspberry_pi._lookup_user", return_value=(1000, 1000, "/bin/bash"))
+    @patch("provisioning.raspberry_pi.validate_supported_host")
+    @patch("provisioning.raspberry_pi.detect_host")
+    @patch("provisioning.raspberry_pi._require_root")
+    @patch("provisioning.raspberry_pi._read_state")
+    @patch("pathlib.Path.is_file", return_value=True)
+    def test_repair_upgrades_old_managed_unit_and_preserves_original_state(
+        self,
+        _is_file,
+        read_state,
+        _require_root,
+        _detect_host,
+        _validate_host,
+        _lookup_user,
+        _check_project,
+        _check_ssh,
+        _modified,
+        snapshot_file,
+        write_managed,
+        verify_unit,
+        reload_systemd,
+        write_state,
+    ):
+        _current_settings, _files, state = self.old_state()
+        original = copy.deepcopy(state)
+        read_state.return_value = state
+        snapshot_file.side_effect = lambda path: {
+            "path": str(path),
+            "existed": True,
+            "content": base64.b64encode(b"old managed unit").decode("ascii"),
+            "mode": 0o644,
+            "uid": 1000,
+            "gid": 1000,
+        }
+
+        with redirect_stdout(io.StringIO()):
+            repair(assume_yes=True, state_path=Path("/state.json"))
+
+        write_managed.assert_called_once()
+        repaired_file = write_managed.call_args.args[0]
+        self.assertTrue(repaired_file.path.endswith("osyn-ui.service"))
+        self.assertIn(
+            "WorkingDirectory=/home/osyn/OSYN-MODULE",
+            repaired_file.content,
+        )
+        verify_unit.assert_called_once()
+        reload_systemd.assert_called_once()
+        updated = write_state.call_args.args[0]
+        self.assertEqual(updated["previous_boot_option"], "B1")
+        self.assertEqual(
+            [item["content"] for item in updated["files"]],
+            [item["content"] for item in original["files"]],
+        )
+        self.assertEqual(state, original)
+
+    def test_failed_repair_restores_old_managed_file_and_keeps_state(self):
+        _current_settings, _files, state = self.old_state()
+        with (
+            patch("provisioning.raspberry_pi._require_root"),
+            patch("provisioning.raspberry_pi.detect_host"),
+            patch("provisioning.raspberry_pi.validate_supported_host"),
+            patch(
+                "provisioning.raspberry_pi._lookup_user",
+                return_value=(1000, 1000, "/bin/bash"),
+            ),
+            patch("provisioning.raspberry_pi._check_project"),
+            patch("provisioning.raspberry_pi._check_ssh"),
+            patch("provisioning.raspberry_pi._read_state", return_value=state),
+            patch(
+                "provisioning.raspberry_pi._modified_managed_files",
+                return_value=[],
+            ),
+            patch("pathlib.Path.is_file", return_value=True),
+            patch(
+                "provisioning.raspberry_pi._snapshot_file",
+                return_value={"path": "/service", "existed": False},
+            ),
+            patch("provisioning.raspberry_pi._write_managed_file"),
+            patch(
+                "provisioning.raspberry_pi._verify_user_unit",
+                side_effect=subprocess.CalledProcessError(1, "systemd-analyze"),
+            ),
+            patch("provisioning.raspberry_pi._restore_files") as restore_files,
+            patch("provisioning.raspberry_pi._reload_user_systemd") as reload_systemd,
+            patch("provisioning.raspberry_pi._write_state") as write_state,
+            self.assertRaises(subprocess.CalledProcessError),
+            redirect_stdout(io.StringIO()),
+        ):
+            repair(assume_yes=True, state_path=Path("/state.json"))
+
+        restore_files.assert_called_once()
+        reload_systemd.assert_called_once_with(settings(), 1000, check=False)
+        write_state.assert_not_called()
+
+    @patch("provisioning.raspberry_pi._run")
+    def test_unit_verification_uses_systemd_analyze_user(self, run):
+        _verify_user_unit(settings())
+
+        command = run.call_args.args[0]
+        self.assertIn("systemd-analyze", command)
+        self.assertIn("--user", command)
+        self.assertIn("verify", command)
+        self.assertIn("/home/osyn/.config/systemd/user/osyn-ui.service", command)
+
+
 class ProvisioningCLITests(unittest.TestCase):
     def run_cli(self, *arguments):
         stdout = io.StringIO()
@@ -282,6 +495,24 @@ class ProvisioningCLITests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("OSYN RASPBERRY PI APPLIANCE PLAN", output)
         self.assertEqual(error, "")
+
+    @patch("provisioning.raspberry_pi.repair")
+    def test_repair_uses_existing_provisioning_state(self, repair_command):
+        code, output, error = self.run_cli("repair", "--yes")
+
+        self.assertEqual(code, 0)
+        self.assertEqual(output, "")
+        self.assertEqual(error, "")
+        repair_command.assert_called_once_with(assume_yes=True)
+
+    @patch("provisioning.raspberry_pi.repair")
+    def test_repair_never_accepts_force(self, repair_command):
+        code, output, error = self.run_cli("repair", "--force")
+
+        self.assertEqual(code, 2)
+        self.assertEqual(output, "")
+        self.assertIn("--force est reserve", error)
+        repair_command.assert_not_called()
 
     @patch("provisioning.raspberry_pi._require_root", side_effect=ProvisioningError("sudo requis"))
     def test_install_failure_is_controlled(self, _require_root):

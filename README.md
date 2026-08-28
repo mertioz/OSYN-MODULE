@@ -127,6 +127,13 @@ python3 scripts/provision_raspberry_pi.py plan
 
 Les commandes d'installation, de validation physique 1024x600, de diagnostic et de rollback sont détaillées dans [docs/raspberry-pi-appliance.md](docs/raspberry-pi-appliance.md). OSY-M-44 doit rester `in progress` tant que ce parcours n'a pas été exécuté sur le Raspberry Pi réel.
 
+Une appliance déjà provisionnée se met à jour sans perdre son état de rollback :
+
+```console
+sudo python3 scripts/provision_raspberry_pi.py repair
+systemd-analyze --user verify ~/.config/systemd/user/osyn-ui.service
+```
+
 Chaque sous-commande de diagnostic accepte `--json`. La sortie standard contient alors uniquement un document JSON exploitable :
 
 ```console
