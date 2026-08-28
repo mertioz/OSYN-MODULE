@@ -12,6 +12,17 @@ __pycache__/
 logs/*
 !logs/.gitkeep
 
+data/*
+!data/.gitkeep
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal
+
 config/osyn.toml
 
 .vscode/

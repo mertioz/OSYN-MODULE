@@ -14,8 +14,9 @@ class CLITests(unittest.TestCase):
         self.temporary_directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary_directory.cleanup)
         self.config_path = Path(self.temporary_directory.name) / "osyn.toml"
+        self.database_path = Path(self.temporary_directory.name) / "runtime.db"
         self.config_path.write_text(
-            """
+            f"""
 device_name = "OSYN-CLI-TEST"
 
 [logging]
@@ -24,6 +25,14 @@ file_enabled = false
 
 [hardware]
 discovery_enabled = false
+
+[runtime]
+database_path = "{self.database_path.as_posix()}"
+max_workers = 1
+queue_capacity = 4
+event_capacity = 20
+job_retention = 50
+event_retention = 100
 """,
             encoding="utf-8",
         )
@@ -80,7 +89,16 @@ discovery_enabled = false
         self.assertIn("Diagnostic global", output)
 
     def test_all_json_commands_emit_valid_json_only(self):
-        for command in ("status", "modules", "hardware", "config", "doctor"):
+        for command in (
+            "status",
+            "modules",
+            "hardware",
+            "config",
+            "doctor",
+            "jobs",
+            "events",
+            "runtime",
+        ):
             with self.subTest(command=command):
                 exit_code, output, error = self.run_cli(command, "--json")
 
@@ -108,6 +126,8 @@ discovery_enabled = false
         self.assertIn("health", payload)
         self.assertIn("hardware", payload)
         self.assertIn("modules", payload)
+        self.assertEqual(payload["runtime"]["storage"]["status"], "AVAILABLE")
+        self.assertFalse(payload["runtime"]["simulation"]["enabled"])
 
     def test_hardware_command_displays_passive_inventory(self):
         exit_code, output, error = self.run_cli("hardware")
@@ -145,6 +165,80 @@ discovery_enabled = false
         self.assertEqual(exit_code, 2)
         self.assertEqual(json.loads(output)["error"]["type"], "configuration")
         self.assertEqual(error, "")
+
+    def test_runtime_command_is_human_readable_and_simulation_is_off(self):
+        exit_code, output, error = self.run_cli("runtime")
+
+        self.assertEqual(exit_code, 0)
+        self.assertIn("=== RUNTIME OSYN ===", output)
+        self.assertIn("Stockage      : AVAILABLE (sqlite)", output)
+        self.assertIn("Simulation    : DISABLED", output)
+        self.assertEqual(error, "")
+
+    def test_simulation_success_json_is_explicit_and_clean(self):
+        exit_code, output, error = self.run_cli("simulate", "success", "--json")
+
+        payload = json.loads(output)
+
+        self.assertEqual(exit_code, 0)
+        self.assertTrue(payload["simulation"])
+        self.assertEqual(payload["label"], "SIMULATION - AUCUN MATERIEL")
+        self.assertEqual(payload["job"]["state"], "SUCCEEDED")
+        self.assertEqual(payload["job"]["resources"], [])
+        self.assertEqual(error, "")
+
+    def test_simulation_progress_and_cancellation_scenarios(self):
+        for scenario, state in (("progress", "SUCCEEDED"), ("cancellation", "CANCELLED")):
+            with self.subTest(scenario=scenario):
+                exit_code, output, error = self.run_cli(
+                    "simulate", scenario, "--json"
+                )
+                self.assertEqual(exit_code, 0)
+                self.assertEqual(json.loads(output)["job"]["state"], state)
+                self.assertEqual(error, "")
+
+    def test_simulation_failure_returns_nonzero_with_structured_job(self):
+        exit_code, output, error = self.run_cli("simulate", "failure", "--json")
+
+        payload = json.loads(output)
+
+        self.assertEqual(exit_code, 1)
+        self.assertEqual(payload["job"]["state"], "FAILED")
+        self.assertEqual(payload["job"]["error"]["type"], "DemoFailure")
+        self.assertEqual(error, "")
+
+    def test_jobs_and_events_read_persisted_demo_history(self):
+        self.run_cli("simulate", "success", "--json")
+
+        jobs_code, jobs_output, jobs_error = self.run_cli("jobs", "--json")
+        events_code, events_output, events_error = self.run_cli("events", "--json")
+        jobs = json.loads(jobs_output)
+        events = json.loads(events_output)
+
+        self.assertEqual(jobs_code, 0)
+        self.assertEqual(jobs["jobs"][0]["name"], "simulation.success")
+        self.assertEqual(events_code, 0)
+        self.assertIn("job.succeeded", {event["type"] for event in events["events"]})
+        self.assertNotIn("job.progress", {event["type"] for event in events["events"]})
+        self.assertEqual(jobs_error, "")
+        self.assertEqual(events_error, "")
+
+    def test_category_purge_is_explicit_and_json_serializable(self):
+        self.run_cli("simulate", "success", "--json")
+
+        jobs_code, jobs_output, _error = self.run_cli("jobs", "--purge", "--json")
+        events_code, events_output, _error = self.run_cli(
+            "events", "--purge", "--json"
+        )
+
+        self.assertEqual(jobs_code, 0)
+        self.assertEqual(json.loads(jobs_output)["purged"], 1)
+        self.assertEqual(events_code, 0)
+        self.assertGreaterEqual(json.loads(events_output)["purged"], 3)
+
+    def test_runtime_list_limit_is_validated_by_parser(self):
+        with self.assertRaises(SystemExit):
+            self.run_cli("jobs", "--limit", "0")
 
 
 if __name__ == "__main__":

@@ -112,6 +112,36 @@ class ApplicationTests(unittest.TestCase):
         self.assertNotIn("source_path", config)
         self.assertNotIn("secret", str(config).lower())
 
+    def test_doctor_includes_runtime_and_storage_health(self):
+        runtime_health = lambda: {
+            "status": "AVAILABLE",
+            "storage": {"status": "AVAILABLE", "backend": "memory"},
+            "simulation": {"enabled": False},
+        }
+        application = OSYNApplication(
+            OSYNConfig(),
+            registry=ModuleRegistry(),
+            system_info_provider=fake_system_info,
+            system_health_provider=fake_system_health,
+            runtime_health_provider=runtime_health,
+        )
+
+        payload = application.doctor()
+
+        self.assertEqual(payload["runtime"]["storage"]["backend"], "memory")
+        self.assertEqual(payload["overall_status"], "AVAILABLE")
+
+    def test_runtime_health_error_marks_doctor_as_error(self):
+        application = OSYNApplication(
+            OSYNConfig(),
+            registry=ModuleRegistry(),
+            system_info_provider=fake_system_info,
+            system_health_provider=fake_system_health,
+            runtime_health_provider=lambda: {"status": "ERROR"},
+        )
+
+        self.assertEqual(application.doctor()["overall_status"], "ERROR")
+
 
 if __name__ == "__main__":
     unittest.main()

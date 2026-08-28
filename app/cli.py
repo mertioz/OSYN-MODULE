@@ -28,7 +28,56 @@ def build_parser() -> argparse.ArgumentParser:
             action="store_true",
             help="emettre uniquement du JSON sur stdout",
         )
+
+    jobs = subparsers.add_parser("jobs", help="afficher l'historique des jobs")
+    _add_runtime_list_arguments(jobs)
+    events = subparsers.add_parser(
+        "events", help="afficher l'historique des evenements"
+    )
+    _add_runtime_list_arguments(events)
+    runtime = subparsers.add_parser("runtime", help="afficher la sante du runtime")
+    runtime.add_argument("--json", action="store_true", help="emettre du JSON")
+    simulate = subparsers.add_parser(
+        "simulate",
+        help="executer explicitement un job logiciel sans materiel",
+    )
+    simulate.add_argument(
+        "kind",
+        choices=("success", "progress", "failure", "cancellation"),
+        help="scenario de demonstration",
+    )
+    simulate.add_argument(
+        "--timeout",
+        type=_positive_float,
+        default=5.0,
+        help="attente maximale en secondes (defaut: 5)",
+    )
+    simulate.add_argument("--json", action="store_true", help="emettre du JSON")
     return parser
+
+
+def _bounded_limit(value: str) -> int:
+    parsed = int(value)
+    if not 1 <= parsed <= 500:
+        raise argparse.ArgumentTypeError("la limite doit etre comprise entre 1 et 500")
+    return parsed
+
+
+def _positive_float(value: str) -> float:
+    parsed = float(value)
+    if not 0 < parsed <= 60:
+        raise argparse.ArgumentTypeError("le timeout doit etre compris entre 0 et 60")
+    return parsed
+
+
+def _add_runtime_list_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--json", action="store_true", help="emettre du JSON")
+    parser.add_argument("--limit", type=_bounded_limit, default=50)
+    parser.add_argument(
+        "--purge",
+        action="store_true",
+        help="supprimer explicitement l'historique de cette categorie",
+    )
 
 
 def format_json(payload: Any) -> str:
@@ -113,6 +162,7 @@ def format_modules(payload: Mapping[str, Any]) -> str:
 
 def format_config(payload: Mapping[str, Any]) -> str:
     logging_config = payload["logging"]
+    runtime_config = payload["runtime"]
     hardware_config = payload["hardware"]
     lines = [
         "=== CONFIGURATION OSYN ===",
@@ -128,6 +178,13 @@ def format_config(payload: Mapping[str, Any]) -> str:
         f"Dossier       : {logging_config['directory']}",
         f"Taille max    : {logging_config['max_bytes']} octets",
         f"Archives      : {logging_config['backup_count']}",
+        "",
+        "[RUNTIME]",
+        f"Base          : {runtime_config['database_path']}",
+        f"Workers       : {runtime_config['max_workers']}",
+        f"File jobs     : {runtime_config['queue_capacity']}",
+        f"Bus events    : {runtime_config['event_capacity']}",
+        f"Simulation    : {runtime_config['simulation_enabled']}",
         "",
         "[HARDWARE]",
         f"Decouverte    : {hardware_config['discovery_enabled']}",
@@ -207,8 +264,95 @@ def format_doctor(payload: Mapping[str, Any]) -> str:
     lines.extend(_format_system_and_health(diagnostic_payload))
     lines.extend(("", format_hardware(payload["hardware"]), ""))
     lines.extend(("", format_config(payload["configuration"]), ""))
+    lines.extend(("", format_runtime(payload["runtime"]), ""))
     lines.append(format_modules({"modules": payload["modules"]}))
     lines.extend(("", f"Diagnostic global : {payload['overall_status']}"))
+    return "\n".join(lines)
+
+
+def format_jobs(payload: Mapping[str, Any]) -> str:
+    if "purged" in payload:
+        error = payload.get("error")
+        return (
+            f"Purge jobs impossible : {error['message']}"
+            if error
+            else f"Historique jobs purge : {payload['purged']} entree(s)"
+        )
+    lines = ["=== JOBS OSYN ===", f"Total         : {payload['summary']['total']}"]
+    for job in payload["jobs"]:
+        label = "SIMULATION" if job["simulation"] else "RUNTIME"
+        lines.append(
+            f"[{job['state']}] {job['id']} - {job['name']} ({label})"
+        )
+        if job["progress"] is not None:
+            lines.append(
+                f"  Progression : {job['progress']['percent']}% - "
+                f"{job['progress']['message']}"
+            )
+        if job["error"] is not None:
+            lines.append(
+                f"  Erreur      : {job['error']['code']} - {job['error']['message']}"
+            )
+    if payload.get("storage_error"):
+        lines.append(f"Stockage      : ERROR - {payload['storage_error']['message']}")
+    return "\n".join(lines)
+
+
+def format_events(payload: Mapping[str, Any]) -> str:
+    if "purged" in payload:
+        error = payload.get("error")
+        return (
+            f"Purge evenements impossible : {error['message']}"
+            if error
+            else f"Historique evenements purge : {payload['purged']} entree(s)"
+        )
+    lines = [
+        "=== EVENEMENTS OSYN ===",
+        f"Total         : {payload['summary']['total']}",
+    ]
+    for event in payload["events"]:
+        label = "SIMULATION" if event["simulation"] else "RUNTIME"
+        lines.append(
+            f"[{event['type']}] {event['occurred_at']} - {event['source']} ({label})"
+        )
+    if payload.get("storage_error"):
+        lines.append(f"Stockage      : ERROR - {payload['storage_error']['message']}")
+    return "\n".join(lines)
+
+
+def format_runtime(payload: Mapping[str, Any]) -> str:
+    storage = payload.get("storage")
+    simulation = payload.get("simulation")
+    if storage is None or simulation is None:
+        return "=== RUNTIME OSYN ===\nEtat          : UNAVAILABLE"
+    lines = [
+        "=== RUNTIME OSYN ===",
+        f"Etat          : {payload['status']}",
+        f"Stockage      : {storage['status']} ({storage['backend']})",
+        f"Schema        : {storage['schema_version']}",
+        f"Jobs actifs   : {payload['jobs']['running']}",
+        f"Jobs en file  : {payload['jobs']['queued']}",
+        f"Evenements RAM: {payload['events']['in_memory']}/{payload['events']['capacity']}",
+        f"Simulation    : {simulation['label']}",
+        "Acces materiel: False",
+    ]
+    if storage.get("error"):
+        lines.append(f"Erreur        : {storage['error']}")
+    return "\n".join(lines)
+
+
+def format_simulation(payload: Mapping[str, Any]) -> str:
+    job = payload["job"]
+    lines = [
+        "=== SIMULATION OSYN - AUCUN MATERIEL ===",
+        f"Scenario      : {payload['scenario']}",
+        f"Job           : {job['id']}",
+        f"Etat          : {job['state']}",
+    ]
+    if job["progress"] is not None:
+        lines.append(f"Progression   : {job['progress']['percent']}%")
+    if job["error"] is not None:
+        lines.append(f"Erreur        : {job['error']['message']}")
     return "\n".join(lines)
 
 

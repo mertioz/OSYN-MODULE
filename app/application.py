@@ -28,6 +28,7 @@ class OSYNApplication:
         system_health_provider: DiagnosticProvider = get_system_health,
         hardware_discovery: SerialDiscovery | None = None,
         hardware_inventory: HardwareInventory | None = None,
+        runtime_health_provider: DiagnosticProvider | None = None,
     ) -> None:
         self.config = config
         self._registry = registry
@@ -39,6 +40,7 @@ class OSYNApplication:
             else SerialDiscovery()
         )
         self._hardware_inventory = hardware_inventory
+        self._runtime_health_provider = runtime_health_provider
         self._hardware_candidates: dict[str, tuple[SerialDevice, ...]] | None = None
         self._logger = logging.getLogger("osyn.application")
 
@@ -158,10 +160,20 @@ class OSYNApplication:
         health = self._collect("sante", self._system_health_provider)
         hardware = self.hardware()
         reports = self.registry.refresh_all()
+        runtime = (
+            self._collect("runtime", self._runtime_health_provider)
+            if self._runtime_health_provider is not None
+            else {
+                "status": "UNAVAILABLE",
+                "message": "runtime non initialise dans ce contexte",
+            }
+        )
         has_error = (
             "error" in system
             or "error" in health
             or any(report.status is ModuleStatus.ERROR for report in reports)
+            or runtime.get("status") == "ERROR"
+            or "error" in runtime
         )
         return {
             "overall_status": (
@@ -173,6 +185,7 @@ class OSYNApplication:
             "health": health,
             "hardware": hardware,
             "configuration": self.config.to_dict(),
+            "runtime": runtime,
             "module_summary": self._module_summary(reports),
             "modules": [report.to_dict() for report in reports],
         }

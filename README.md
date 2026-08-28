@@ -2,7 +2,7 @@
 
 Socle applicatif modulaire de la mallette OSYN. La cible principale est un Raspberry Pi 3 Model A+ sous Raspberry Pi OS Lite 32 bits / Debian 13 (`armv7l`) avec Python 3.13+. Le développement et les tests sans matériel fonctionnent aussi sous Windows.
 
-Ce socle ne contient encore aucun protocole matériel actif. Il fournit une découverte série/USB passive, des transports réutilisables et le codec logiciel JSONL du futur protocole Pico. Les déclarations Pico 2 W, Proxmark3, Sub-GHz, infrarouge et iButton n'exécutent aucune commande sur un périphérique.
+Ce socle ne contient encore aucun protocole matériel actif. Il fournit une découverte série/USB passive, des transports réutilisables, le codec logiciel JSONL du futur protocole Pico et un runtime léger pour les futurs traitements longs. Les déclarations Pico 2 W, Proxmark3, Sub-GHz, infrarouge et iButton n'exécutent aucune commande sur un périphérique.
 
 ## Architecture
 
@@ -26,6 +26,13 @@ app/
     fake.py               transport mémoire pour les tests
   protocols/
     pico_v1.py            enveloppes et codec JSON Lines V1
+  runtime/
+    models.py             états, horodatages, résultats, erreurs et événements
+    jobs.py               workers bornés, annulation et verrous logiques
+    events.py             bus thread-safe et abonnements bornés
+    storage.py            historique SQLite et store mémoire de test
+    simulation.py         jobs de démonstration sans matériel
+    service.py            assemblage, historique et santé du runtime
 modules/
   base.py                 contrat OSYNModule, états et rapports
   registry.py             enregistrement et isolation des erreurs
@@ -75,9 +82,12 @@ python -m app.main modules
 python -m app.main hardware
 python -m app.main config
 python -m app.main doctor
+python -m app.main jobs
+python -m app.main events
+python -m app.main runtime
 ```
 
-`hardware` affiche l'inventaire série/USB, les profils reconnus et les erreurs non fatales. `status` regroupe le système, la santé et un résumé des modules. `doctor` ajoute l'inventaire matériel, la configuration effective et le diagnostic détaillé de tous les modules.
+`hardware` affiche l'inventaire série/USB, les profils reconnus et les erreurs non fatales. `status` regroupe le système, la santé et un résumé des modules. `runtime` expose la santé des workers, du bus, du stockage et le statut de simulation. `jobs` et `events` lisent l'historique borné; `--limit` limite le rendu et `--purge` supprime explicitement uniquement la catégorie demandée. `doctor` ajoute l'inventaire matériel, la configuration effective, le runtime et le diagnostic détaillé de tous les modules.
 
 Chaque sous-commande accepte `--json`. La sortie standard contient alors uniquement un document JSON exploitable :
 
@@ -87,13 +97,44 @@ python -m app.main modules --json
 python -m app.main hardware --json
 python -m app.main config --json
 python -m app.main doctor --json
+python -m app.main jobs --json
+python -m app.main events --json
+python -m app.main runtime --json
 ```
+
+## Runtime et persistance
+
+Le gestionnaire utilise par défaut deux threads workers et une file bornée. Un job traverse uniquement les états `QUEUED`, `RUNNING`, puis `SUCCEEDED`, `FAILED` ou `CANCELLED`. Il conserve ses horodatages, sa dernière progression, son résultat JSON ou une erreur structurée. L'annulation est coopérative : le code du job utilise son contexte pour vérifier la demande ou attendre de façon interruptible.
+
+Les ressources logiques `pico`, `proxmark`, `subghz`, `infrared` et `ibutton` sont réservées atomiquement et exclusivement pendant un job. Il s'agit uniquement de verrous logiciels : ce sprint ne contient ni handshake ni commande matérielle.
+
+Le bus d'événements et ses abonnements sont thread-safe et bornés. SQLite conserve par défaut l'historique dans `data/osyn.db`, avec un schéma versionné et des rétentions configurables. Les jobs ne sont écrits qu'à leur état terminal; les événements de progression restent en mémoire afin d'éviter des écritures répétées sur la microSD. `MemoryStore` fournit le même contrat sans fichier pour les tests.
+
+Les fichiers `.db`, WAL et SHM sont ignorés par Git. Les purges sont ciblées :
+
+```console
+python -m app.main jobs --purge
+python -m app.main events --purge
+```
+
+## Simulation explicite
+
+La simulation est désactivée par défaut et ne représente jamais un périphérique réel. La commande `simulate` constitue une activation explicite limitée à son exécution; chaque résultat et événement porte le label `SIMULATION - AUCUN MATERIEL` ou le marqueur `simulation=true`.
+
+```console
+python -m app.main simulate success
+python -m app.main simulate progress --json
+python -m app.main simulate failure --json
+python -m app.main simulate cancellation --json
+```
+
+Ces quatre scénarios couvrent le succès, la progression, l'échec structuré et l'annulation coopérative. Ils n'acquièrent aucune ressource matérielle et n'ouvrent aucun transport.
 
 ## Configuration
 
 OSYN utilise TOML, lu avec `tomllib` de la bibliothèque standard. Copier `config/osyn.toml.example` vers `config/osyn.toml`, puis adapter les valeurs. Le fichier local `config/osyn.toml` est ignoré par Git.
 
-Les sections disponibles couvrent le nom de l'appareil, la langue, les logs, la découverte matérielle, le timeout et le baudrate série, les profils Pico/Proxmark et l'activation logique des cinq modules. Aucun secret n'est attendu ni stocké. Un fichier absent ou partiel est complété par des valeurs sûres; une valeur ou une clé invalide produit une erreur contrôlée.
+Les sections disponibles couvrent le nom de l'appareil, la langue, les logs, le runtime, les rétentions SQLite, la simulation, la découverte matérielle, le timeout et le baudrate série, les profils Pico/Proxmark et l'activation logique des cinq modules. Aucun secret n'est attendu ni stocké. Un fichier absent ou partiel est complété par des valeurs sûres; une valeur ou une clé invalide produit une erreur contrôlée.
 
 Les profils acceptent `vid`, `pid`, `serial_number`, `manufacturer`, `product`, `description` et une regex `pattern`. Tous les critères renseignés doivent correspondre. Le numéro de série est comparé exactement sans tenir compte de la casse; fabricant, produit et description utilisent une sous-chaîne insensible à la casse. Un profil vide ne correspond à rien. Aucun VID/PID Pico ou Proxmark arbitraire n'est fourni dans l'exemple.
 
@@ -109,7 +150,7 @@ Le logger `osyn` écrit par défaut sur la console et dans `logs/osyn.log`. Le f
 
 Si le dossier de logs n'est pas accessible, OSYN reste fonctionnel et signale le problème sur la console. Les tests utilisent des dossiers temporaires ou désactivent l'écriture fichier.
 
-Un lancement normal écrit désormais des événements INFO utiles : démarrage, source de configuration, fin de découverte et nombre de ports. Les erreurs de découverte et les futures ouvertures/fermetures de transport sont journalisées sans enregistrer les payloads.
+Un lancement normal écrit désormais des événements INFO utiles : démarrage, source de configuration, fin de découverte et nombre de ports. Le runtime journalise aussi son démarrage/arrêt, les transitions terminales des jobs, les purges et les erreurs de persistance sans enregistrer les résultats ni les payloads. Les erreurs de découverte et les futures ouvertures/fermetures de transport sont journalisées sans enregistrer les payloads.
 
 ## Transports et protocole Pico V1
 
@@ -127,7 +168,7 @@ python -m compileall app tests modules
 git diff --check
 ```
 
-La suite simule notamment l'absence de `vcgencmd`, `/proc/meminfo` et pyserial, les inventaires USB, les erreurs de pilotes, les matchers, les transports, le protocole JSONL, la configuration invalide, la rotation des logs et les sorties CLI/JSON. Elle ne dépend pas du hostname ni d'un périphérique connecté.
+La suite simule notamment l'absence de `vcgencmd`, `/proc/meminfo` et pyserial, les inventaires USB, les erreurs de pilotes, les matchers, les transports, le protocole JSONL, les jobs et leurs verrous, le bus concurrent, SQLite, la rétention, la simulation explicite, la configuration invalide, la rotation des logs et les sorties CLI/JSON. Elle ne dépend pas du hostname ni d'un périphérique connecté.
 
 ## Workflow Codex vers Raspberry Pi
 

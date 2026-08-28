@@ -22,6 +22,9 @@ class ConfigurationTests(unittest.TestCase):
         self.assertEqual(config.device_name, "OSYN")
         self.assertEqual(config.logging.level, "INFO")
         self.assertTrue(config.logging.file_enabled)
+        self.assertEqual(config.runtime.database_path, "data/osyn.db")
+        self.assertEqual(config.runtime.max_workers, 2)
+        self.assertFalse(config.runtime.simulation_enabled)
         self.assertEqual(config.modules, {
             "pico": False,
             "proxmark": False,
@@ -143,11 +146,54 @@ ibutton = true
         self.assertEqual(config.logging.backup_count, 2)
         self.assertTrue(config.modules["subghz"])
 
+    def test_reads_bounded_runtime_configuration(self):
+        path = self.write_config(
+            """
+[runtime]
+database_path = "data/test-runtime.db"
+max_workers = 3
+queue_capacity = 24
+event_capacity = 300
+job_retention = 700
+event_retention = 3000
+simulation_enabled = true
+"""
+        )
+
+        runtime = load_config(path).runtime
+
+        self.assertEqual(runtime.database_path, "data/test-runtime.db")
+        self.assertEqual(runtime.max_workers, 3)
+        self.assertEqual(runtime.queue_capacity, 24)
+        self.assertEqual(runtime.event_capacity, 300)
+        self.assertEqual(runtime.job_retention, 700)
+        self.assertEqual(runtime.event_retention, 3000)
+        self.assertTrue(runtime.simulation_enabled)
+
+    def test_excessive_runtime_worker_count_is_rejected(self):
+        path = self.write_config("[runtime]\nmax_workers = 100\n")
+
+        with self.assertRaisesRegex(ConfigError, "max_workers"):
+            load_config(path)
+
+    def test_invalid_runtime_retention_is_rejected(self):
+        path = self.write_config("[runtime]\nevent_retention = 0\n")
+
+        with self.assertRaisesRegex(ConfigError, "event_retention"):
+            load_config(path)
+
+    def test_runtime_simulation_requires_boolean(self):
+        path = self.write_config("[runtime]\nsimulation_enabled = 'yes'\n")
+
+        with self.assertRaisesRegex(ConfigError, "simulation_enabled"):
+            load_config(path)
+
     def test_effective_config_is_serializable_data(self):
         effective = load_config(self.directory / "missing.toml").to_dict()
 
         self.assertNotIn("source_path", effective)
         self.assertEqual(effective["logging"]["directory"], "logs")
+        self.assertFalse(effective["runtime"]["simulation_enabled"])
 
     def test_invalid_toml_has_controlled_error(self):
         path = self.write_config("[logging\nlevel = 'INFO'")

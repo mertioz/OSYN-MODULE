@@ -10,6 +10,18 @@ directory = "logs"
 max_bytes = 1048576
 backup_count = 3
 
+[runtime]
+# SQLite local borne : aucun serveur ni processus externe.
+database_path = "data/osyn.db"
+max_workers = 2
+queue_capacity = 16
+event_capacity = 200
+job_retention = 500
+event_retention = 2000
+
+# Le mode simulation reste desactive sauf activation volontaire.
+simulation_enabled = false
+
 [hardware]
 discovery_enabled = true
 serial_timeout = 1.0

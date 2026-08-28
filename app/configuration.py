@@ -36,6 +36,28 @@ class LoggingSettings:
         }
 
 
+@dataclass(frozen=True, slots=True)
+class RuntimeSettings:
+    database_path: str = "data/osyn.db"
+    max_workers: int = 2
+    queue_capacity: int = 16
+    event_capacity: int = 200
+    job_retention: int = 500
+    event_retention: int = 2_000
+    simulation_enabled: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "database_path": self.database_path,
+            "max_workers": self.max_workers,
+            "queue_capacity": self.queue_capacity,
+            "event_capacity": self.event_capacity,
+            "job_retention": self.job_retention,
+            "event_retention": self.event_retention,
+            "simulation_enabled": self.simulation_enabled,
+        }
+
+
 def default_hardware_profiles() -> dict[str, DeviceMatcher]:
     return {"pico": DeviceMatcher(), "proxmark": DeviceMatcher()}
 
@@ -72,6 +94,7 @@ class OSYNConfig:
     device_name: str = "OSYN"
     language: str = "fr"
     logging: LoggingSettings = field(default_factory=LoggingSettings)
+    runtime: RuntimeSettings = field(default_factory=RuntimeSettings)
     modules: Mapping[str, bool] = field(default_factory=default_module_settings)
     hardware: HardwareSettings = field(default_factory=HardwareSettings)
     source_path: Path | None = field(default=None, repr=False, compare=False)
@@ -84,6 +107,7 @@ class OSYNConfig:
             "device_name": self.device_name,
             "language": self.language,
             "logging": self.logging.to_dict(),
+            "runtime": self.runtime.to_dict(),
             "hardware": self.hardware.to_dict(),
             "modules": dict(self.modules),
         }
@@ -194,7 +218,7 @@ def _read_table(values: Mapping[str, Any], key: str) -> Mapping[str, Any]:
 def _parse_config(values: Mapping[str, Any], source_path: Path | None) -> OSYNConfig:
     _reject_unknown_keys(
         values,
-        {"device_name", "language", "logging", "hardware", "modules"},
+        {"device_name", "language", "logging", "runtime", "hardware", "modules"},
         "la racine",
     )
 
@@ -232,6 +256,44 @@ def _parse_config(values: Mapping[str, Any], source_path: Path | None) -> OSYNCo
         ),
         backup_count=_read_int(
             logging_values, "backup_count", 3, 1, 5, "logging"
+        ),
+    )
+
+    runtime_values = _read_table(values, "runtime")
+    _reject_unknown_keys(
+        runtime_values,
+        {
+            "database_path",
+            "max_workers",
+            "queue_capacity",
+            "event_capacity",
+            "job_retention",
+            "event_retention",
+            "simulation_enabled",
+        },
+        "[runtime]",
+    )
+    runtime_settings = RuntimeSettings(
+        database_path=_read_string(
+            runtime_values, "database_path", "data/osyn.db", "runtime"
+        ),
+        max_workers=_read_int(
+            runtime_values, "max_workers", 2, 1, 4, "runtime"
+        ),
+        queue_capacity=_read_int(
+            runtime_values, "queue_capacity", 16, 1, 128, "runtime"
+        ),
+        event_capacity=_read_int(
+            runtime_values, "event_capacity", 200, 10, 2_000, "runtime"
+        ),
+        job_retention=_read_int(
+            runtime_values, "job_retention", 500, 10, 5_000, "runtime"
+        ),
+        event_retention=_read_int(
+            runtime_values, "event_retention", 2_000, 10, 20_000, "runtime"
+        ),
+        simulation_enabled=_read_bool(
+            runtime_values, "simulation_enabled", False, "runtime"
         ),
     )
 
@@ -312,6 +374,7 @@ def _parse_config(values: Mapping[str, Any], source_path: Path | None) -> OSYNCo
         device_name=_read_string(values, "device_name", "OSYN", "configuration"),
         language=_read_string(values, "language", "fr", "configuration"),
         logging=logging_settings,
+        runtime=runtime_settings,
         modules=module_settings,
         hardware=hardware_settings,
         source_path=source_path,
