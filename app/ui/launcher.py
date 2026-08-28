@@ -18,6 +18,7 @@ def launch_ui(
     *,
     fullscreen: bool = False,
     simulation: bool = False,
+    hide_cursor: bool = False,
     refresh_ms: int = 2_000,
     auto_close_ms: int | None = None,
 ) -> int:
@@ -46,6 +47,7 @@ def launch_ui(
                 controller,
                 refresh_ms=refresh_ms,
                 fullscreen=fullscreen,
+                hide_cursor=hide_cursor,
                 auto_close_ms=auto_close_ms,
             )
         except tk.TclError as exc:
@@ -53,9 +55,10 @@ def launch_ui(
                 f"Environnement graphique indisponible : {exc}"
             ) from exc
         logger.info(
-            "Interface OSYN demarree : 1024x600, fullscreen=%s, simulation=%s",
+            "Interface OSYN demarree : 1024x600, fullscreen=%s, simulation=%s, curseur_masque=%s",
             fullscreen,
             simulation or config.runtime.simulation_enabled,
+            hide_cursor,
         )
         try:
             window.run()

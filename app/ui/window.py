@@ -41,6 +41,7 @@ class OSYNWindow:
         *,
         refresh_ms: int = 2_000,
         fullscreen: bool = False,
+        hide_cursor: bool = False,
         auto_close_ms: int | None = None,
     ) -> None:
         if not 500 <= refresh_ms <= 60_000:
@@ -51,12 +52,15 @@ class OSYNWindow:
         self.root.title("OSYN · Control Surface")
         self.root.geometry(f"{WINDOW_WIDTH}x{WINDOW_HEIGHT}+0+0")
         self.root.minsize(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
+        if hide_cursor:
+            self.root.configure(cursor="none")
         if fullscreen:
             self.root.attributes("-fullscreen", True)
-            self.root.bind(
-                "<Escape>",
-                lambda _event: self.root.attributes("-fullscreen", False),
-            )
+            if not hide_cursor:
+                self.root.bind(
+                    "<Escape>",
+                    lambda _event: self.root.attributes("-fullscreen", False),
+                )
         configure_osyn_theme(self.root)
         self.navigation = NavigationState()
         self._next_refresh = time.monotonic()

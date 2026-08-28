@@ -53,6 +53,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 config,
                 fullscreen=args.fullscreen,
                 simulation=args.simulation,
+                hide_cursor=args.hide_cursor,
                 refresh_ms=args.refresh_ms,
             )
         except UIUnavailableError as exc:

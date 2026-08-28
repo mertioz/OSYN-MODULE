@@ -41,6 +41,10 @@ app/
     screens.py            cinq écrans de l'interface
     window.py             fenêtre, navigation et boucle Tk
     launcher.py           démarrage et erreurs graphiques contrôlées
+provisioning/
+  raspberry_pi.py         plan, installation sûre, état et rollback appliance
+scripts/
+  provision_raspberry_pi.py  point d'entrée du provisioning Raspberry Pi
 modules/
   base.py                 contrat OSYNModule, états et rapports
   registry.py             enregistrement et isolation des erreurs
@@ -106,9 +110,22 @@ L'interface 1024x600 utilise Tkinter/ttk et un thème OSYN sur mesure, sans mote
 python -m app.main ui
 python -m app.main ui --fullscreen
 python -m app.main ui --simulation
+python -m app.main ui --fullscreen --hide-cursor
 ```
 
-Le mode normal est fenêtré pour le développement Windows; `--fullscreen` active le mode embarqué. `--simulation` est une activation explicite et affiche en permanence `SIMULATION · AUCUN MATÉRIEL`. Les données sont chargées par un contrôleur mono-worker; la boucle Tk ne lance aucun diagnostic et n'accède jamais directement au matériel. Sans Tk ou environnement graphique, la commande retourne une erreur contrôlée. Sur Linux, Tk reste un composant système à fournir avec l'environnement graphique choisi; ce projet n'installe ni bureau ni serveur d'affichage.
+Le mode normal est fenêtré pour le développement Windows; `--fullscreen` active le mode embarqué et `--hide-cursor` masque le pointeur dans l'appliance tactile. `--simulation` est une activation explicite et affiche en permanence `SIMULATION · AUCUN MATÉRIEL`. Les données sont chargées par un contrôleur mono-worker; la boucle Tk ne lance aucun diagnostic et n'accède jamais directement au matériel. Sans Tk ou environnement graphique, la commande retourne une erreur contrôlée.
+
+## Appliance Raspberry Pi OS Lite
+
+Le provisioning OSY-M-44 prépare une session Wayland/labwc sans bureau complet : autologin console officiel via `raspi-config`, démarrage de labwc uniquement sur `tty1`, service utilisateur systemd pour l'UI plein écran, reprise bornée après crash, journaux consultables en SSH et rollback conservateur. Il n'exécute aucun reboot, ne touche pas au firmware d'affichage et refuse une installation hors Raspberry Pi OS.
+
+Inspecter le plan avant toute exécution :
+
+```console
+python3 scripts/provision_raspberry_pi.py plan
+```
+
+Les commandes d'installation, de validation physique 1024x600, de diagnostic et de rollback sont détaillées dans [docs/raspberry-pi-appliance.md](docs/raspberry-pi-appliance.md). OSY-M-44 doit rester `in progress` tant que ce parcours n'a pas été exécuté sur le Raspberry Pi réel.
 
 Chaque sous-commande de diagnostic accepte `--json`. La sortie standard contient alors uniquement un document JSON exploitable :
 

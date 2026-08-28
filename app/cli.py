@@ -68,6 +68,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="activer explicitement la simulation sans materiel",
     )
     ui.add_argument(
+        "--hide-cursor",
+        action="store_true",
+        help="masquer le curseur (mode appliance tactile)",
+    )
+    ui.add_argument(
         "--refresh-ms",
         type=_refresh_interval,
         default=2_000,

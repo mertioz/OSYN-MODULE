@@ -35,6 +35,7 @@ class UILauncherTests(unittest.TestCase):
             OSYNConfig(),
             fullscreen=True,
             simulation=True,
+            hide_cursor=True,
             refresh_ms=750,
         )
 
@@ -42,6 +43,7 @@ class UILauncherTests(unittest.TestCase):
         window.run.assert_called_once_with()
         runtime_class.assert_called_once()
         self.assertTrue(runtime_class.call_args.kwargs["simulation_enabled"])
+        self.assertTrue(window_class.call_args.kwargs["hide_cursor"])
         runtime.close.assert_called_once_with()
 
     @patch("app.ui.launcher.RuntimeService")

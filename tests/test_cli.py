@@ -248,6 +248,7 @@ event_retention = 100
             "ui",
             "--simulation",
             "--fullscreen",
+            "--hide-cursor",
             "--refresh-ms",
             "750",
         )
@@ -259,7 +260,12 @@ event_retention = 100
         self.assertEqual(_config.device_name, "OSYN-CLI-TEST")
         self.assertEqual(
             launch_ui.call_args.kwargs,
-            {"fullscreen": True, "simulation": True, "refresh_ms": 750},
+            {
+                "fullscreen": True,
+                "simulation": True,
+                "hide_cursor": True,
+                "refresh_ms": 750,
+            },
         )
 
     @patch(
