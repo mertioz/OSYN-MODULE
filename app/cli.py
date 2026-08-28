@@ -21,6 +21,7 @@ def build_parser() -> argparse.ArgumentParser:
         ("hardware", "afficher l'inventaire materiel passif"),
         ("config", "afficher la configuration effective"),
         ("doctor", "executer le diagnostic global"),
+        ("network", "afficher l'etat du Centre reseau"),
     ):
         subparser = subparsers.add_parser(command, help=help_text)
         subparser.add_argument(
@@ -387,6 +388,25 @@ def format_simulation(payload: Mapping[str, Any]) -> str:
         lines.append(f"Progression   : {job['progress']['percent']}%")
     if job["error"] is not None:
         lines.append(f"Erreur        : {job['error']['message']}")
+    return "\n".join(lines)
+
+
+def format_network(payload: Mapping[str, Any]) -> str:
+    wifi = payload.get("wifi", {})
+    bluetooth = payload.get("bluetooth", {})
+    lan = payload.get("lan", {})
+    lines = [
+        "=== CENTRE RESEAU OSYN ===",
+        f"Etat          : {payload.get('status', 'UNAVAILABLE')}",
+        f"Wi-Fi        : {'AVAILABLE' if wifi.get('available') else 'UNAVAILABLE'}",
+        f"Interfaces   : {len(wifi.get('interfaces', []))}",
+        f"Reseaux      : {len(wifi.get('access_points', []))}",
+        f"Enregistres  : {len(wifi.get('saved', []))}",
+        f"Bluetooth    : {bluetooth.get('status', 'UNAVAILABLE')}",
+        f"Peripheriques: {len(bluetooth.get('devices', []))}",
+        f"LAN          : {'AVAILABLE' if lan.get('available') else 'UNAVAILABLE'}",
+        f"Interfaces   : {len(lan.get('interfaces', []))}",
+    ]
     return "\n".join(lines)
 
 

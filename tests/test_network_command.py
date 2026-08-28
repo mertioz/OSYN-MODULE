@@ -1,0 +1,105 @@
+import logging
+import subprocess
+import unittest
+from unittest.mock import patch
+
+from app.network.command import SubprocessCommandRunner
+from app.network.errors import NetworkBackendError
+from app.network.models import SecretText
+
+
+class CommandRunnerTests(unittest.TestCase):
+    @patch("app.network.command.subprocess.run")
+    def test_secret_uses_stdin_is_redacted_and_is_cleared(self, run):
+        secret = SecretText("ultra-secret-45")
+        run.return_value = subprocess.CompletedProcess(
+            ["nmcli"],
+            0,
+            stdout="connected ultra-secret-45",
+            stderr="",
+        )
+        runner = SubprocessCommandRunner()
+
+        with self.assertLogs("osyn.network.command", logging.INFO) as logs:
+            result = runner.run(
+                ("nmcli", "connection", "up", "passwd-file", "/dev/stdin"),
+                timeout=5,
+                backend="NetworkManager",
+                operation="wifi.connect",
+                secret_input=secret,
+                secret_format="wifi-sec.psk:{}\n",
+            )
+
+        self.assertEqual(run.call_args.kwargs["input"], "wifi-sec.psk:ultra-secret-45\n")
+        self.assertNotIn("ultra-secret-45", run.call_args.args[0])
+        self.assertEqual(result.stdout, "connected <redacted>")
+        self.assertEqual(secret.reveal(), "")
+        self.assertNotIn("ultra-secret-45", "\n".join(logs.output))
+
+    @patch("app.network.command.subprocess.run", side_effect=subprocess.TimeoutExpired("nmcli", 2))
+    def test_timeout_becomes_structured_retryable_error(self, _run):
+        with self.assertRaises(NetworkBackendError) as raised:
+            SubprocessCommandRunner().run(
+                ("nmcli", "device", "status"),
+                timeout=2,
+                backend="NetworkManager",
+                operation="status",
+            )
+
+        self.assertEqual(raised.exception.code, "TIMEOUT")
+        self.assertTrue(raised.exception.retryable)
+        self.assertEqual(raised.exception.details["timeout_seconds"], 2)
+
+    @patch("app.network.command.subprocess.run", side_effect=FileNotFoundError())
+    def test_missing_tool_is_backend_unavailable(self, _run):
+        with self.assertRaises(NetworkBackendError) as raised:
+            SubprocessCommandRunner().run(
+                ("bluetoothctl", "show"),
+                timeout=2,
+                backend="BlueZ",
+                operation="status",
+            )
+
+        self.assertEqual(raised.exception.code, "BACKEND_UNAVAILABLE")
+
+    @patch("app.network.command.subprocess.run")
+    def test_polkit_denial_is_structured_without_command_arguments(self, run):
+        run.return_value = subprocess.CompletedProcess(
+            ["nmcli"],
+            4,
+            stdout="",
+            stderr="Not authorized to control networking",
+        )
+
+        with self.assertRaises(NetworkBackendError) as raised:
+            SubprocessCommandRunner().run(
+                ("nmcli", "radio", "wifi", "off"),
+                timeout=2,
+                backend="NetworkManager",
+                operation="wifi.power",
+            )
+
+        self.assertEqual(raised.exception.code, "PRIVILEGE_DENIED")
+        self.assertFalse(raised.exception.retryable)
+
+    def test_timeout_and_stdin_sources_are_validated(self):
+        runner = SubprocessCommandRunner()
+        with self.assertRaises(ValueError):
+            runner.run((), timeout=1, backend="x", operation="x")
+        with self.assertRaises(ValueError):
+            runner.run(("nmcli",), timeout=121, backend="x", operation="x")
+        with self.assertRaises(ValueError):
+            runner.run(
+                ("nmcli",),
+                timeout=1,
+                backend="x",
+                operation="x",
+                secret_input=SecretText("secret"),
+                input_text="other",
+            )
+        with self.assertRaises(ValueError):
+            SecretText("line-one\nsetting.injection:value")
+
+
+if __name__ == "__main__":
+    unittest.main()

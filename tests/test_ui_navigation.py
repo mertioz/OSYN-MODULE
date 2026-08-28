@@ -13,6 +13,7 @@ class NavigationTests(unittest.TestCase):
             [
                 ScreenId.DASHBOARD,
                 ScreenId.MODULES,
+                ScreenId.NETWORK,
                 ScreenId.JOBS,
                 ScreenId.EVENTS,
                 ScreenId.SYSTEM,

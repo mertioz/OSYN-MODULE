@@ -1,16 +1,23 @@
 from __future__ import annotations
 
 import logging
+import os
 
 from app.application import OSYNApplication
 from app.configuration import OSYNConfig
 from app.runtime.service import RuntimeService
+from app.network.controller import NetworkActionController
+from app.network.service import NetworkService
 from app.ui.controller import RefreshController
 from app.ui.data import OSYNUIDataProvider
 
 
 class UIUnavailableError(RuntimeError):
     """Tk or a graphical display is unavailable."""
+
+
+def _running_as_root() -> bool:
+    return os.name == "posix" and hasattr(os, "geteuid") and os.geteuid() == 0
 
 
 def launch_ui(
@@ -22,6 +29,10 @@ def launch_ui(
     refresh_ms: int = 2_000,
     auto_close_ms: int | None = None,
 ) -> int:
+    if _running_as_root():
+        raise UIUnavailableError(
+            "l'interface tactile refuse de s'executer avec les privileges root"
+        )
     try:
         import tkinter as tk
         from app.ui.window import OSYNWindow
@@ -38,7 +49,13 @@ def launch_ui(
         config,
         runtime_health_provider=runtime.health,
     )
-    provider = OSYNUIDataProvider(application, runtime)
+    network_service = NetworkService(runtime)
+    network_actions = NetworkActionController(network_service)
+    provider = OSYNUIDataProvider(
+        application,
+        runtime,
+        network_provider=network_service.snapshot,
+    )
     controller = RefreshController(provider.load)
     logger = logging.getLogger("osyn.ui")
     try:
@@ -48,6 +65,7 @@ def launch_ui(
                 refresh_ms=refresh_ms,
                 fullscreen=fullscreen,
                 hide_cursor=hide_cursor,
+                network_actions=network_actions,
                 auto_close_ms=auto_close_ms,
             )
         except tk.TclError as exc:

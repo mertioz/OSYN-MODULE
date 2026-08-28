@@ -30,6 +30,8 @@ SYSTEM_PACKAGES = (
     "xwayland",
     "dbus-user-session",
     "dbus-daemon",
+    "network-manager",
+    "bluez",
     "wlr-randr",
     "fonts-dejavu-core",
     "git",

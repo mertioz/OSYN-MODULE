@@ -1,0 +1,314 @@
+from __future__ import annotations
+
+import re
+from collections.abc import Sequence
+from typing import Any
+
+from app.network.command import CommandExecutor, SubprocessCommandRunner
+from app.network.models import (
+    BluetoothController,
+    BluetoothDevice,
+    BluetoothPairingRequest,
+    PairingMode,
+    normalize_mac,
+)
+
+
+ANSI_PATTERN = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+DEVICE_PATTERN = re.compile(
+    r"(?:Device|\[NEW\]\s+Device|\[CHG\]\s+Device)\s+"
+    r"((?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2})(?:\s+(.+))?"
+)
+RSSI_PATTERN = re.compile(
+    r"(?:\[CHG\]\s+Device\s+)?((?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2})\s+RSSI:\s*(-?\d+)"
+)
+MAX_BLUETOOTH_DEVICES = 24
+MAX_ENRICHED_DEVICES = 8
+
+
+def parse_bluetooth_controller(value: str) -> BluetoothController:
+    address: str | None = None
+    name = "Bluetooth"
+    properties: dict[str, str] = {}
+    for raw_line in _clean(value).splitlines():
+        line = raw_line.strip()
+        if line.startswith("Controller "):
+            fields = line.split(maxsplit=2)
+            if len(fields) >= 2:
+                try:
+                    address = normalize_mac(fields[1])
+                except ValueError:
+                    address = None
+            if len(fields) == 3:
+                name = fields[2]
+        elif ":" in line:
+            key, item = line.split(":", 1)
+            properties[key.strip()] = item.strip()
+    return BluetoothController(
+        address=address,
+        name=properties.get("Alias") or properties.get("Name") or name,
+        powered=_boolean(properties.get("Powered")),
+        discovering=_boolean(properties.get("Discovering")),
+        pairable=_boolean(properties.get("Pairable")),
+        discoverable=_boolean(properties.get("Discoverable")),
+    )
+
+
+def parse_bluetooth_device(value: str, address: str | None = None) -> BluetoothDevice:
+    properties: dict[str, str] = {}
+    uuids: list[str] = []
+    manufacturer: dict[str, str] = {}
+    service_data: dict[str, str] = {}
+    resolved_address = address
+    current_metadata: tuple[str, str] | None = None
+    for raw_line in _clean(value).splitlines():
+        line = raw_line.strip()
+        match = DEVICE_PATTERN.search(line)
+        if match and resolved_address is None:
+            resolved_address = match.group(1)
+        if ":" not in line:
+            continue
+        key, item = line.split(":", 1)
+        key = key.strip()
+        item = item.strip()
+        if key == "UUID":
+            uuid_value = item.rsplit("(", 1)[-1].rstrip(")") if "(" in item else item
+            if uuid_value:
+                uuids.append(uuid_value)
+        elif key in {"ManufacturerData Key", "ManufacturerData.Key"}:
+            current_metadata = ("manufacturer", item)
+        elif key in {"ServiceData Key", "ServiceData.Key"}:
+            current_metadata = ("service", item)
+        elif key in {"ManufacturerData Value", "ManufacturerData.Value", "ServiceData Value", "ServiceData.Value"}:
+            if current_metadata is not None:
+                target = manufacturer if current_metadata[0] == "manufacturer" else service_data
+                target[current_metadata[1]] = item[:256]
+        else:
+            properties[key] = item
+    if resolved_address is None:
+        raise ValueError("adresse Bluetooth absente")
+    address_type = properties.get("AddressType", "").casefold()
+    has_class = bool(properties.get("Class"))
+    if address_type == "random" and not has_class:
+        device_type = "BLE"
+    elif has_class and address_type != "random":
+        device_type = "CLASSIC"
+    elif address_type or has_class:
+        device_type = "DUAL"
+    else:
+        device_type = "UNKNOWN"
+    return BluetoothDevice(
+        address=resolved_address,
+        name=properties.get("Alias") or properties.get("Name") or resolved_address,
+        rssi=_optional_int(properties.get("RSSI")),
+        device_type=device_type,
+        icon=properties.get("Icon"),
+        paired=_boolean(properties.get("Paired")),
+        trusted=_boolean(properties.get("Trusted")),
+        connected=_boolean(properties.get("Connected")),
+        blocked=_boolean(properties.get("Blocked")),
+        legacy_pairing=_boolean(properties.get("LegacyPairing")),
+        uuids=tuple(dict.fromkeys(uuids)),
+        manufacturer_data=manufacturer,
+        service_data=service_data,
+    )
+
+
+def parse_scan_addresses(value: str) -> tuple[tuple[str, str], ...]:
+    devices: dict[str, str] = {}
+    rssi: dict[str, int] = {}
+    for line in _clean(value).splitlines():
+        rssi_match = RSSI_PATTERN.search(line)
+        if rssi_match:
+            rssi[rssi_match.group(1).upper()] = int(rssi_match.group(2))
+        match = DEVICE_PATTERN.search(line)
+        if match:
+            address = match.group(1).upper()
+            label = (match.group(2) or address).strip()
+            if not label.startswith(("RSSI:", "ManufacturerData", "ServiceData")):
+                devices[address] = label
+    return tuple(devices.items())[:MAX_BLUETOOTH_DEVICES]
+
+
+class BlueZBackend:
+    backend_name = "BlueZ"
+
+    def __init__(self, runner: CommandExecutor | None = None) -> None:
+        self._runner = runner or SubprocessCommandRunner()
+
+    def status(self) -> dict[str, Any]:
+        controller = parse_bluetooth_controller(
+            self._run(("bluetoothctl", "--timeout", "4", "show"), "controller.status", 6)
+        )
+        devices = (
+            self.list_known_devices(limit=12, enrich=False)
+            if controller.address
+            else ()
+        )
+        return {
+            "status": "AVAILABLE" if controller.address else "UNAVAILABLE",
+            "backend": self.backend_name,
+            "controller": controller.to_dict(),
+            "devices": [item.to_dict() for item in devices],
+        }
+
+    def scan(self, duration: int = 8) -> tuple[BluetoothDevice, ...]:
+        if not 3 <= duration <= 30:
+            raise ValueError("duree de scan Bluetooth attendue entre 3 et 30 secondes")
+        output = self._run(
+            ("bluetoothctl", "--timeout", str(duration), "scan", "on"),
+            "discovery.scan",
+            duration + 4,
+        )
+        discovered = dict(parse_scan_addresses(output))
+        devices_output = self._run(
+            ("bluetoothctl", "--timeout", "4", "devices"),
+            "devices.list",
+            6,
+        )
+        discovered.update(dict(parse_scan_addresses(devices_output)))
+        devices: list[BluetoothDevice] = []
+        for index, (address, name) in enumerate(
+            tuple(discovered.items())[:MAX_BLUETOOTH_DEVICES]
+        ):
+            if index < MAX_ENRICHED_DEVICES:
+                try:
+                    devices.append(self.info(address))
+                    continue
+                except Exception:
+                    pass
+            devices.append(BluetoothDevice(address=address, name=name))
+        return tuple(devices)
+
+    def list_known_devices(
+        self,
+        limit: int = 24,
+        *,
+        enrich: bool = True,
+    ) -> tuple[BluetoothDevice, ...]:
+        if not 1 <= limit <= MAX_BLUETOOTH_DEVICES:
+            raise ValueError("limite Bluetooth invalide")
+        output = self._run(
+            ("bluetoothctl", "--timeout", "4", "devices"),
+            "devices.list",
+            6,
+        )
+        devices = []
+        for index, (address, name) in enumerate(parse_scan_addresses(output)[:limit]):
+            if enrich and index < MAX_ENRICHED_DEVICES:
+                try:
+                    devices.append(self.info(address))
+                    continue
+                except Exception:
+                    pass
+            devices.append(BluetoothDevice(address=address, name=name))
+        return tuple(devices)
+
+    def info(self, address: str) -> BluetoothDevice:
+        normalized = normalize_mac(address)
+        output = self._run(
+            ("bluetoothctl", "--timeout", "4", "info", normalized),
+            "device.info",
+            6,
+        )
+        return parse_bluetooth_device(output, normalized)
+
+    def set_powered(self, powered: bool) -> dict[str, Any]:
+        self._run(
+            ("bluetoothctl", "--timeout", "8", "power", "on" if powered else "off"),
+            "controller.power",
+            10,
+        )
+        return {"operation": "bluetooth.power", "powered": powered}
+
+    def pair(self, request: BluetoothPairingRequest) -> dict[str, Any]:
+        if not request.accepted:
+            if request.secret is not None:
+                request.secret.clear()
+            return {"operation": "bluetooth.pair", "status": "CANCELLED", "address": request.address}
+        capability = {
+            PairingMode.JUST_WORKS: "NoInputNoOutput",
+            PairingMode.CONFIRM: "DisplayYesNo",
+            PairingMode.PIN: "KeyboardOnly",
+            PairingMode.PASSKEY: "KeyboardOnly",
+        }[request.mode]
+        secret = request.secret
+        input_text = None if secret is not None else "yes\n"
+        try:
+            self._runner.run(
+                (
+                    "bluetoothctl",
+                    "--agent",
+                    capability,
+                    "--timeout",
+                    "60",
+                    "pair",
+                    request.address,
+                ),
+                timeout=65,
+                backend=self.backend_name,
+                operation="device.pair",
+                secret_input=secret,
+                secret_format="{}\n",
+                input_text=input_text,
+            )
+        finally:
+            if secret is not None:
+                secret.clear()
+        return {"operation": "bluetooth.pair", "status": "PAIRED", "address": request.address}
+
+    def trust(self, address: str, trusted: bool) -> dict[str, Any]:
+        normalized = normalize_mac(address)
+        self._run(
+            ("bluetoothctl", "--timeout", "10", "trust" if trusted else "untrust", normalized),
+            "device.trust",
+            12,
+        )
+        return {"operation": "bluetooth.trust", "trusted": trusted, "address": normalized}
+
+    def connect(self, address: str, connected: bool) -> dict[str, Any]:
+        normalized = normalize_mac(address)
+        self._run(
+            ("bluetoothctl", "--timeout", "25", "connect" if connected else "disconnect", normalized),
+            "device.connect" if connected else "device.disconnect",
+            30,
+        )
+        return {
+            "operation": "bluetooth.connect" if connected else "bluetooth.disconnect",
+            "connected": connected,
+            "address": normalized,
+        }
+
+    def remove(self, address: str) -> dict[str, Any]:
+        normalized = normalize_mac(address)
+        self._run(
+            ("bluetoothctl", "--timeout", "12", "remove", normalized),
+            "device.remove",
+            15,
+        )
+        return {"operation": "bluetooth.remove", "status": "REMOVED", "address": normalized}
+
+    def _run(self, args: Sequence[str], operation: str, timeout: float) -> str:
+        return self._runner.run(
+            args,
+            timeout=timeout,
+            backend=self.backend_name,
+            operation=operation,
+        ).stdout
+
+
+def _clean(value: str) -> str:
+    return ANSI_PATTERN.sub("", value).replace("\r", "")
+
+
+def _boolean(value: str | None) -> bool:
+    return (value or "").strip().casefold() in {"yes", "true", "1", "on"}
+
+
+def _optional_int(value: str | None) -> int | None:
+    if value is None:
+        return None
+    try:
+        return int(value.strip())
+    except ValueError:
+        return None

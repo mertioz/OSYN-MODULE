@@ -11,6 +11,7 @@ from app.cli import (
     format_jobs,
     format_json,
     format_modules,
+    format_network,
     format_status,
     format_runtime,
     format_simulation,
@@ -61,7 +62,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 2
 
     runtime = None
-    runtime_commands = {"jobs", "events", "runtime", "simulate", "doctor"}
+    runtime_commands = {"jobs", "events", "runtime", "simulate", "doctor", "network"}
     if args.command in runtime_commands:
         runtime = RuntimeService(
             config.runtime,
@@ -73,6 +74,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         config,
         runtime_health_provider=runtime.health if runtime is not None else None,
     )
+    network_service = None
+    if args.command == "network":
+        from app.network.service import NetworkService
+
+        assert runtime is not None
+        network_service = NetworkService(runtime)
 
     try:
         if args.command is None:
@@ -93,7 +100,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             "config": format_config,
             "doctor": format_doctor,
         }
-        if args.command in payloads:
+        if args.command == "network":
+            assert network_service is not None
+            payload = network_service.snapshot()
+            formatter = format_network
+        elif args.command in payloads:
             payload = payloads[args.command]()
             formatter = formatters[args.command]
         elif args.command == "jobs":

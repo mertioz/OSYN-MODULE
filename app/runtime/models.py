@@ -51,6 +51,9 @@ class LogicalResource(str, Enum):
     SUBGHZ = "subghz"
     INFRARED = "infrared"
     IBUTTON = "ibutton"
+    WIFI = "wifi"
+    BLUETOOTH = "bluetooth"
+    LAN = "lan"
 
 
 @dataclass(frozen=True, slots=True)

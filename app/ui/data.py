@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
+from typing import Any
+
 from app.application import OSYNApplication
 from app.runtime.service import RuntimeService
 from app.ui.viewmodels import UISnapshot, build_ui_snapshot
@@ -14,12 +17,14 @@ class OSYNUIDataProvider:
         runtime: RuntimeService,
         *,
         history_limit: int = 12,
+        network_provider: Callable[[], Mapping[str, Any]] | None = None,
     ) -> None:
         if history_limit < 1:
             raise ValueError("history_limit doit etre positif")
         self._application = application
         self._runtime = runtime
         self._history_limit = history_limit
+        self._network_provider = network_provider
 
     def load(self) -> UISnapshot:
         return build_ui_snapshot(
@@ -29,4 +34,7 @@ class OSYNUIDataProvider:
             jobs_payload=self._runtime.list_jobs(self._history_limit),
             events_payload=self._runtime.list_events(self._history_limit),
             config_payload=self._application.effective_config(),
+            network_payload=(
+                self._network_provider() if self._network_provider is not None else None
+            ),
         )

@@ -5,6 +5,7 @@ import tkinter as tk
 from tkinter import ttk
 from typing import Any
 
+from app.network.controller import NetworkActionController
 from app.ui.components import StatusBadge
 from app.ui.controller import RefreshController
 from app.ui.design import (
@@ -14,6 +15,7 @@ from app.ui.design import (
     WINDOW_WIDTH,
 )
 from app.ui.navigation import NAVIGATION_ITEMS, NavigationState, ScreenId
+from app.ui.network_screen import NetworkScreen
 from app.ui.screens import (
     DashboardScreen,
     EventsScreen,
@@ -28,6 +30,7 @@ from app.ui.viewmodels import UISnapshot
 SCREEN_TITLES = {
     ScreenId.DASHBOARD: "Dashboard",
     ScreenId.MODULES: "Modules",
+    ScreenId.NETWORK: "Centre réseau",
     ScreenId.JOBS: "Jobs",
     ScreenId.EVENTS: "Événements",
     ScreenId.SYSTEM: "Système",
@@ -42,11 +45,13 @@ class OSYNWindow:
         refresh_ms: int = 2_000,
         fullscreen: bool = False,
         hide_cursor: bool = False,
+        network_actions: NetworkActionController | None = None,
         auto_close_ms: int | None = None,
     ) -> None:
         if not 500 <= refresh_ms <= 60_000:
             raise ValueError("refresh_ms doit etre compris entre 500 et 60000")
         self.controller = controller
+        self.network_actions = network_actions
         self.refresh_ms = refresh_ms
         self.root = tk.Tk()
         self.root.title("OSYN · Control Surface")
@@ -157,6 +162,7 @@ class OSYNWindow:
         self._screens = {
             ScreenId.DASHBOARD: DashboardScreen(container),
             ScreenId.MODULES: ModulesScreen(container),
+            ScreenId.NETWORK: NetworkScreen(container, self.network_actions),
             ScreenId.JOBS: JobsScreen(container),
             ScreenId.EVENTS: EventsScreen(container),
             ScreenId.SYSTEM: SystemScreen(container),

@@ -1,0 +1,203 @@
+import logging
+import unittest
+
+from app.configuration import RuntimeSettings
+from app.network.controller import NetworkActionController
+from app.network.errors import NetworkBackendError
+from app.network.models import (
+    BluetoothController,
+    BluetoothDevice,
+    BluetoothPairingRequest,
+    PairingMode,
+    WifiAccessPoint,
+)
+from app.network.service import NetworkService
+from app.runtime.models import JobState
+from app.runtime.service import RuntimeService
+from app.runtime.storage import MemoryStore
+
+
+class FakeNetworkManager:
+    def __init__(self):
+        self.password_seen = None
+        self.fail_status = None
+
+    def status(self):
+        if self.fail_status:
+            raise self.fail_status
+        return {
+            "status": "AVAILABLE",
+            "wifi": {"available": True, "interfaces": [], "saved": []},
+            "lan": {"available": False, "interfaces": [], "profiles": []},
+        }
+
+    def scan_wifi(self):
+        return (
+            WifiAccessPoint("Home", "AA:BB:CC:DD:EE:FF", 90, 2412, 1, "2.4 GHz", "WPA2"),
+        )
+
+    def connect_wifi(self, **kwargs):
+        password = kwargs["password"]
+        self.password_seen = password.reveal() if password else None
+        return {"operation": "wifi.connect", "status": "CONNECTED", "ssid": kwargs["ssid"]}
+
+    def disconnect(self, interface):
+        return {"operation": "wifi.disconnect", "interface": interface}
+
+    def activate_profile(self, profile_uuid, interface):
+        return {"operation": "activate", "uuid": profile_uuid, "interface": interface}
+
+    def forget_profile(self, profile_uuid):
+        return {"operation": "forget", "uuid": profile_uuid}
+
+    def configure_ethernet(self, **kwargs):
+        return {"operation": "lan", "name": kwargs["profile_name"]}
+
+
+class FakeBlueZ:
+    def status(self):
+        return {
+            "status": "AVAILABLE",
+            "controller": BluetoothController(
+                "B8:27:EB:11:22:33", "OSYN", True, False, True, False
+            ).to_dict(),
+            "devices": [],
+        }
+
+    def scan(self, duration):
+        return (BluetoothDevice("11:22:33:44:55:66", "Headphones", -50, "CLASSIC"),)
+
+    def set_powered(self, powered):
+        return {"operation": "power", "powered": powered}
+
+    def pair(self, request):
+        return {"operation": "pair", "address": request.address}
+
+    def trust(self, address, trusted):
+        return {"operation": "trust", "trusted": trusted}
+
+    def connect(self, address, connected):
+        return {"operation": "connect", "connected": connected}
+
+    def remove(self, address):
+        return {"operation": "remove", "address": address}
+
+
+class NetworkServiceTests(unittest.TestCase):
+    def setUp(self):
+        self.runtime = RuntimeService(
+            RuntimeSettings(max_workers=2, queue_capacity=8),
+            store=MemoryStore(),
+        )
+        self.addCleanup(self.runtime.close)
+        self.network_manager = FakeNetworkManager()
+        self.service = NetworkService(
+            self.runtime,
+            network_manager=self.network_manager,
+            bluez=FakeBlueZ(),
+        )
+
+    def wait(self, record):
+        return self.runtime.jobs_manager.wait(record.id, timeout=3)
+
+    def test_scans_run_as_runtime_jobs_and_results_stay_in_memory(self):
+        wifi = self.wait(self.service.submit_wifi_scan())
+        bluetooth = self.wait(self.service.submit_bluetooth_scan(3))
+        snapshot = self.service.snapshot()
+
+        self.assertEqual(wifi.state, JobState.SUCCEEDED)
+        self.assertEqual(bluetooth.state, JobState.SUCCEEDED)
+        self.assertEqual(snapshot["wifi"]["access_points"][0]["ssid"], "Home")
+        self.assertEqual(snapshot["bluetooth"]["devices"][0]["name"], "Headphones")
+        persisted = self.runtime.store.list_jobs(10)
+        self.assertTrue(all("access_points" not in str(item.result) for item in persisted))
+
+    def test_wifi_password_is_not_in_job_event_store_or_logs(self):
+        password = "never-persist-this-password"
+        with self.assertLogs("osyn.network", logging.INFO) as logs:
+            job = self.wait(
+                self.service.submit_wifi_connect(
+                    ssid="Home",
+                    bssid="AA:BB:CC:DD:EE:FF",
+                    interface="wlan0",
+                    security="WPA2",
+                    password=password,
+                    acknowledge_disconnect=True,
+                )
+            )
+
+        serialized = str(job.to_dict())
+        serialized += str([item.to_dict() for item in self.runtime.store.list_jobs(10)])
+        serialized += str([item.to_dict() for item in self.runtime.store.list_events(30)])
+        serialized += "\n".join(logs.output)
+        self.assertEqual(self.network_manager.password_seen, password)
+        self.assertNotIn(password, serialized)
+
+    def test_disruptive_actions_require_explicit_confirmation(self):
+        with self.assertRaises(ValueError):
+            self.service.submit_wifi_disconnect("wlan0", acknowledge_disconnect=False)
+        with self.assertRaises(ValueError):
+            self.service.submit_lan_profile(
+                interface="enx1",
+                profile_name="LAN",
+                method="auto",
+                acknowledge_disconnect=False,
+            )
+        self.assertEqual(self.runtime.list_jobs()["summary"]["total"], 0)
+
+    def test_backend_failure_becomes_structured_failed_job(self):
+        class FailingManager(FakeNetworkManager):
+            def scan_wifi(self):
+                raise NetworkBackendError(
+                    "TIMEOUT", "NetworkManager", "wifi.scan", "scan expired", True
+                )
+
+        service = NetworkService(
+            self.runtime,
+            network_manager=FailingManager(),
+            bluez=FakeBlueZ(),
+        )
+
+        job = self.wait(service.submit_wifi_scan())
+
+        self.assertEqual(job.state, JobState.FAILED)
+        self.assertEqual(job.error.error_type, "NetworkBackendError")
+        self.assertNotIn("password", str(job.error.to_dict()).casefold())
+
+    def test_absent_backend_is_visible_without_crashing_snapshot(self):
+        self.network_manager.fail_status = NetworkBackendError(
+            "BACKEND_UNAVAILABLE",
+            "NetworkManager",
+            "status",
+            "nmcli absent",
+        )
+
+        snapshot = self.service.snapshot()
+
+        self.assertEqual(snapshot["wifi"]["access_points"], [])
+        self.assertEqual(snapshot["lan"]["available"], False)
+        self.assertEqual(snapshot["status"], "AVAILABLE")  # Bluetooth is still available.
+
+    def test_controller_forwards_pairing_and_lan_actions(self):
+        controller = NetworkActionController(self.service)
+        paired = self.wait(
+            controller.pair_bluetooth(
+                "11:22:33:44:55:66",
+                mode=PairingMode.JUST_WORKS.value,
+                accepted=True,
+            )
+        )
+        lan = self.wait(
+            controller.configure_lan(
+                interface="enx1",
+                profile_name="OSYN LAN",
+                method="auto",
+                confirmed=True,
+            )
+        )
+        self.assertEqual(paired.state, JobState.SUCCEEDED)
+        self.assertEqual(lan.state, JobState.SUCCEEDED)
+
+
+if __name__ == "__main__":
+    unittest.main()

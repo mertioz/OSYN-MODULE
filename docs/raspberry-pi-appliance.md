@@ -37,6 +37,7 @@ Le plan installe avec `--no-install-recommends` :
 - `python3-tk` et `python3-venv` pour Tk et le venv du projet ;
 - `labwc` et `xwayland` pour le compositeur Wayland et l'application Tk/X11 ;
 - `dbus-user-session` et `dbus-daemon` pour la session utilisateur ;
+- `network-manager` et `bluez` pour le Centre réseau interactif ;
 - `wlr-randr` pour diagnostiquer le mode réel de l'écran ;
 - `fonts-dejavu-core` pour un rendu de texte prévisible ;
 - `git` pour le workflow de mise à jour du checkout.

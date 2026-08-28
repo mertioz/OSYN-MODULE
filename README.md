@@ -26,6 +26,12 @@ app/
     fake.py               transport mémoire pour les tests
   protocols/
     pico_v1.py            enveloppes et codec JSON Lines V1
+  network/
+    command.py            subprocess bornés, environnement propre et secrets stdin
+    networkmanager.py     Wi-Fi/LAN via l'API NetworkManager exposée par nmcli
+    bluez.py              contrôleur, découverte et appareils via BlueZ/bluetoothctl
+    service.py            jobs réseau, état mémoire et isolation des backends
+    controller.py         actions explicites consommables par l'UI
   runtime/
     models.py             états, horodatages, résultats, erreurs et événements
     jobs.py               workers bornés, annulation et verrous logiques
@@ -38,7 +44,9 @@ app/
     viewmodels.py         adaptation testable des données applicatives
     controller.py         rafraîchissement mono-worker non bloquant
     components.py         cartes, badges, métriques et listes tactiles
-    screens.py            cinq écrans de l'interface
+    screens.py            écrans historiques de l'interface
+    network_screen.py     Centre réseau tactile Wi-Fi, Bluetooth et LAN
+    network_viewmodels.py adaptation testable des états réseau
     window.py             fenêtre, navigation et boucle Tk
     launcher.py           démarrage et erreurs graphiques contrôlées
 provisioning/
@@ -97,6 +105,7 @@ python -m app.main doctor
 python -m app.main jobs
 python -m app.main events
 python -m app.main runtime
+python -m app.main network
 python -m app.main ui
 ```
 
@@ -104,7 +113,7 @@ python -m app.main ui
 
 ## Interface tactile
 
-L'interface 1024x600 utilise Tkinter/ttk et un thème OSYN sur mesure, sans moteur web, Qt ni dépendance graphique Python supplémentaire. Le rendu sombre graphite propose cinq écrans : Dashboard, Modules, Jobs, Événements et Système. Les cartes, badges d'état, métriques, listes tactiles et états vides sont réutilisables.
+L'interface 1024x600 utilise Tkinter/ttk et un thème OSYN sur mesure, sans moteur web, Qt ni dépendance graphique Python supplémentaire. Le rendu sombre graphite propose six écrans : Dashboard, Modules, Réseau, Jobs, Événements et Système. Les cartes, badges d'état, métriques, listes tactiles et états vides sont réutilisables.
 
 ```console
 python -m app.main ui
@@ -114,6 +123,30 @@ python -m app.main ui --fullscreen --hide-cursor
 ```
 
 Le mode normal est fenêtré pour le développement Windows; `--fullscreen` active le mode embarqué et `--hide-cursor` masque le pointeur dans l'appliance tactile. `--simulation` est une activation explicite et affiche en permanence `SIMULATION · AUCUN MATÉRIEL`. Les données sont chargées par un contrôleur mono-worker; la boucle Tk ne lance aucun diagnostic et n'accède jamais directement au matériel. Sans Tk ou environnement graphique, la commande retourne une erreur contrôlée.
+
+## Centre réseau interactif
+
+L'écran Réseau utilise les clients système officiels `nmcli` (NetworkManager) et `bluetoothctl` (BlueZ). Ils communiquent avec les services système et polkit; Tk reste exécuté par l'utilisateur appliance et jamais par `root`. Toutes les commandes ont un timeout fini, un environnement non localisé et des erreurs structurées. Les scans et modifications sont soumis au runtime OSY-M-42 avec des verrous distincts `wifi`, `bluetooth` et `lan`, donc la boucle Tk ne bloque jamais.
+
+Le Centre réseau fournit :
+
+- scan Wi-Fi avec SSID/BSSID, signal, fréquence, canal/bande et sécurité ;
+- connexion ouverte/WPA, changement et déconnexion avec avertissement SSH/IP ;
+- profils Wi-Fi enregistrés, activation et oubli explicite ;
+- contrôleur BlueZ, découverte Classic + BLE bornée, RSSI et métadonnées annoncées ;
+- pairing Just Works, confirmation ou PIN/passkey, confiance, connexion et suppression ;
+- découverte dynamique des interfaces Ethernet, notamment USB, sans supposer `eth0` ;
+- IPv4/IPv6, MAC, DHCP/statique, passerelles, DNS, routes et profils LAN.
+
+Les mots de passe Wi-Fi et PIN Bluetooth sont masqués dans l'UI, envoyés uniquement sur le flux standard du client système et effacés après l'action. Ils ne figurent jamais dans les argv, logs, événements, résultats de jobs ou SQLite OSYN. NetworkManager reste seul responsable de son stockage système de profils.
+
+La commande de diagnostic est également disponible en JSON :
+
+```console
+python -m app.main network --json
+```
+
+Les réseaux 802.1X nécessitant certificats/identité et WEP sont refusés clairement dans cette première version plutôt que d'être configurés partiellement.
 
 ## Appliance Raspberry Pi OS Lite
 
@@ -209,7 +242,7 @@ Aucun matériel OSYN n'est nécessaire :
 
 ```console
 python -m unittest discover -v
-python -m compileall app tests modules
+python -m compileall app tests modules provisioning scripts
 git diff --check
 ```
 

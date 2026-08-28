@@ -3,13 +3,14 @@ from __future__ import annotations
 import logging
 import time
 from collections import Counter
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
 from app.configuration import PROJECT_ROOT, RuntimeSettings
 from app.runtime.events import EventBus
-from app.runtime.jobs import JobManager
-from app.runtime.models import JobRecord, JobState, RuntimeEvent
+from app.runtime.jobs import JobFunction, JobManager
+from app.runtime.models import JobRecord, JobState, LogicalResource, RuntimeEvent
 from app.runtime.simulation import DemoKind, build_demo_job
 from app.runtime.storage import RuntimeStore, SQLiteStore, StoreError
 
@@ -147,6 +148,22 @@ class RuntimeService:
             demo.name,
             demo.function,
             simulation=True,
+        )
+
+    def submit_job(
+        self,
+        name: str,
+        function: JobFunction,
+        *,
+        resources: Iterable[str | LogicalResource] = (),
+    ) -> JobRecord:
+        """Public application boundary for non-simulation background work."""
+
+        return self.jobs_manager.submit(
+            name,
+            function,
+            resources=resources,
+            simulation=False,
         )
 
     def run_demo(

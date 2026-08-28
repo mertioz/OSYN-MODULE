@@ -121,6 +121,34 @@ class DataProviderTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             OSYNUIDataProvider(Mock(), Mock(), history_limit=0)
 
+    def test_provider_includes_optional_network_center_data(self):
+        status, modules, runtime_health, jobs, events, config = sample_payloads()
+        application = Mock()
+        application.status.return_value = status
+        application.modules.return_value = modules
+        application.effective_config.return_value = config
+        runtime = Mock()
+        runtime.health.return_value = runtime_health
+        runtime.list_jobs.return_value = jobs
+        runtime.list_events.return_value = events
+        network_provider = Mock(
+            return_value={
+                "status": "AVAILABLE",
+                "wifi": {"available": True},
+                "bluetooth": {"status": "UNAVAILABLE"},
+                "lan": {"available": False},
+            }
+        )
+
+        snapshot = OSYNUIDataProvider(
+            application,
+            runtime,
+            network_provider=network_provider,
+        ).load()
+
+        self.assertTrue(snapshot.network.wifi_available)
+        network_provider.assert_called_once_with()
+
 
 if __name__ == "__main__":
     unittest.main()

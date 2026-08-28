@@ -1,0 +1,307 @@
+from __future__ import annotations
+
+import logging
+import os
+import threading
+from collections.abc import Callable, Mapping, Sequence
+from typing import Any
+
+from app.network.bluez import BlueZBackend
+from app.network.errors import NetworkBackendError
+from app.network.models import BluetoothPairingRequest, SecretText
+from app.network.networkmanager import NetworkManagerBackend
+from app.runtime.jobs import JobContext
+from app.runtime.models import JobRecord, LogicalResource
+from app.runtime.service import RuntimeService
+
+
+class NetworkService:
+    """Coordinates unprivileged system backends through bounded runtime jobs."""
+
+    def __init__(
+        self,
+        runtime: RuntimeService,
+        *,
+        network_manager: NetworkManagerBackend | None = None,
+        bluez: BlueZBackend | None = None,
+    ) -> None:
+        self.runtime = runtime
+        self.network_manager = network_manager or NetworkManagerBackend()
+        self.bluez = bluez or BlueZBackend()
+        self._wifi_scan: list[dict[str, Any]] = []
+        self._bluetooth_scan: list[dict[str, Any]] = []
+        self._lock = threading.RLock()
+        self._logger = logging.getLogger("osyn.network")
+
+    def snapshot(self) -> dict[str, Any]:
+        manager = self._safe_status("NetworkManager", self.network_manager.status)
+        bluez = self._safe_status("BlueZ", self.bluez.status)
+        with self._lock:
+            wifi_scan = [dict(item) for item in self._wifi_scan]
+            bluetooth_scan = [dict(item) for item in self._bluetooth_scan]
+        wifi = dict(manager.get("wifi", {})) if isinstance(manager.get("wifi"), Mapping) else {}
+        wifi["access_points"] = wifi_scan
+        active_access_point = next(
+            (item for item in wifi_scan if item.get("active")),
+            None,
+        )
+        if active_access_point:
+            wifi["current"] = dict(active_access_point)
+        bluetooth = dict(bluez)
+        known_devices = {
+            str(item.get("address")): dict(item)
+            for item in bluez.get("devices", ())
+            if isinstance(item, Mapping)
+        }
+        known_devices.update(
+            {
+                str(item.get("address")): dict(item)
+                for item in bluetooth_scan
+                if isinstance(item, Mapping)
+            }
+        )
+        bluetooth["devices"] = list(known_devices.values())
+        overall = (
+            "AVAILABLE"
+            if manager.get("status") == "AVAILABLE" or bluez.get("status") == "AVAILABLE"
+            else "UNAVAILABLE"
+        )
+        return {
+            "status": overall,
+            "wifi": wifi,
+            "bluetooth": bluetooth,
+            "lan": manager.get("lan", {"available": False, "interfaces": [], "profiles": []}),
+            "privilege": {
+                "ui_runs_as_root": (
+                    os.name == "posix"
+                    and hasattr(os, "geteuid")
+                    and os.geteuid() == 0
+                ),
+                "mechanism": "NetworkManager/BlueZ D-Bus via system clients and polkit",
+            },
+        }
+
+    def submit_wifi_scan(self) -> JobRecord:
+        def job(context: JobContext) -> dict[str, Any]:
+            context.progress(1, 3, "Demande de scan NetworkManager")
+            results = self.network_manager.scan_wifi()
+            context.progress(2, 3, "Normalisation des points d'accès")
+            with self._lock:
+                self._wifi_scan = [item.to_dict() for item in results]
+            context.progress(3, 3, "Scan Wi-Fi terminé")
+            return {"operation": "wifi.scan", "count": len(results)}
+
+        return self._submit("network.wifi.scan", job, LogicalResource.WIFI)
+
+    def submit_wifi_connect(
+        self,
+        *,
+        ssid: str,
+        bssid: str,
+        interface: str,
+        security: str,
+        password: str | None,
+        profile_uuid: str | None = None,
+        acknowledge_disconnect: bool,
+    ) -> JobRecord:
+        if not acknowledge_disconnect:
+            raise ValueError("confirmation de coupure SSH/IP requise")
+        secret = SecretText(password) if password else None
+
+        def job(context: JobContext) -> dict[str, Any]:
+            context.progress(1, 2, "Activation explicite du réseau Wi-Fi")
+            try:
+                result = self.network_manager.connect_wifi(
+                    ssid=ssid,
+                    bssid=bssid,
+                    interface=interface,
+                    security=security,
+                    password=secret,
+                    profile_uuid=profile_uuid,
+                )
+            finally:
+                if secret is not None:
+                    secret.clear()
+            context.progress(2, 2, "Connexion Wi-Fi traitée")
+            return result
+
+        return self._submit("network.wifi.connect", job, LogicalResource.WIFI)
+
+    def submit_wifi_disconnect(self, interface: str, *, acknowledge_disconnect: bool) -> JobRecord:
+        if not acknowledge_disconnect:
+            raise ValueError("confirmation de coupure SSH/IP requise")
+        return self._submit_action(
+            "network.wifi.disconnect",
+            LogicalResource.WIFI,
+            lambda: self.network_manager.disconnect(interface),
+        )
+
+    def submit_profile_activate(
+        self,
+        profile_uuid: str,
+        interface: str,
+        *,
+        acknowledge_disconnect: bool,
+    ) -> JobRecord:
+        if not acknowledge_disconnect:
+            raise ValueError("confirmation de changement réseau requise")
+        return self._submit_action(
+            "network.profile.activate",
+            LogicalResource.WIFI,
+            lambda: self.network_manager.activate_profile(profile_uuid, interface),
+        )
+
+    def submit_profile_forget(self, profile_uuid: str) -> JobRecord:
+        return self._submit_action(
+            "network.profile.forget",
+            LogicalResource.WIFI,
+            lambda: self.network_manager.forget_profile(profile_uuid),
+        )
+
+    def submit_bluetooth_scan(self, duration: int = 8) -> JobRecord:
+        def job(context: JobContext) -> dict[str, Any]:
+            context.progress(1, 2, "Découverte Bluetooth Classic + BLE")
+            results = self.bluez.scan(duration)
+            with self._lock:
+                self._bluetooth_scan = [item.to_dict() for item in results]
+            context.progress(2, 2, "Découverte Bluetooth terminée")
+            return {"operation": "bluetooth.scan", "count": len(results)}
+
+        return self._submit("network.bluetooth.scan", job, LogicalResource.BLUETOOTH)
+
+    def submit_bluetooth_power(self, powered: bool) -> JobRecord:
+        return self._submit_action(
+            "network.bluetooth.power",
+            LogicalResource.BLUETOOTH,
+            lambda: self.bluez.set_powered(powered),
+        )
+
+    def submit_bluetooth_pair(self, request: BluetoothPairingRequest) -> JobRecord:
+        return self._submit_action(
+            "network.bluetooth.pair",
+            LogicalResource.BLUETOOTH,
+            lambda: self.bluez.pair(request),
+        )
+
+    def submit_bluetooth_trust(self, address: str, trusted: bool) -> JobRecord:
+        return self._submit_action(
+            "network.bluetooth.trust",
+            LogicalResource.BLUETOOTH,
+            lambda: self.bluez.trust(address, trusted),
+        )
+
+    def submit_bluetooth_connect(self, address: str, connected: bool) -> JobRecord:
+        return self._submit_action(
+            "network.bluetooth.connect" if connected else "network.bluetooth.disconnect",
+            LogicalResource.BLUETOOTH,
+            lambda: self.bluez.connect(address, connected),
+        )
+
+    def submit_bluetooth_remove(self, address: str) -> JobRecord:
+        return self._submit_action(
+            "network.bluetooth.remove",
+            LogicalResource.BLUETOOTH,
+            lambda: self.bluez.remove(address),
+        )
+
+    def submit_lan_profile(
+        self,
+        *,
+        interface: str,
+        profile_name: str,
+        method: str,
+        address: str | None = None,
+        gateway: str | None = None,
+        dns: Sequence[str] = (),
+        acknowledge_disconnect: bool,
+    ) -> JobRecord:
+        if not acknowledge_disconnect:
+            raise ValueError("confirmation de changement d'adresse requise")
+        return self._submit_action(
+            "network.lan.profile",
+            LogicalResource.LAN,
+            lambda: self.network_manager.configure_ethernet(
+                interface=interface,
+                profile_name=profile_name,
+                method=method,
+                address=address,
+                gateway=gateway,
+                dns=dns,
+            ),
+        )
+
+    def submit_lan_activate(
+        self,
+        profile_uuid: str,
+        interface: str,
+        *,
+        acknowledge_disconnect: bool,
+    ) -> JobRecord:
+        if not acknowledge_disconnect:
+            raise ValueError("confirmation de changement d'adresse requise")
+        return self._submit_action(
+            "network.lan.activate",
+            LogicalResource.LAN,
+            lambda: self.network_manager.activate_profile(profile_uuid, interface),
+        )
+
+    def submit_lan_forget(self, profile_uuid: str) -> JobRecord:
+        return self._submit_action(
+            "network.lan.forget",
+            LogicalResource.LAN,
+            lambda: self.network_manager.forget_profile(profile_uuid),
+        )
+
+    def _submit_action(
+        self,
+        name: str,
+        resource: LogicalResource,
+        action: Callable[[], dict[str, Any]],
+    ) -> JobRecord:
+        def job(context: JobContext) -> dict[str, Any]:
+            context.progress(1, 2, "Action réseau en cours")
+            result = action()
+            context.progress(2, 2, "Action réseau terminée")
+            return result
+
+        return self._submit(name, job, resource)
+
+    def _submit(
+        self,
+        name: str,
+        job: Callable[[JobContext], dict[str, Any]],
+        resource: LogicalResource,
+    ) -> JobRecord:
+        if any(
+            not record.state.terminal and resource.value in record.resources
+            for record in self.runtime.jobs_manager.list()
+        ):
+            raise RuntimeError(
+                f"une action {resource.value} est deja en cours ou en attente"
+            )
+        self._logger.info("Soumission action reseau %s", name)
+        return self.runtime.submit_job(name, job, resources=(resource,))
+
+    @staticmethod
+    def _safe_status(backend: str, provider: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+        try:
+            return provider()
+        except NetworkBackendError as exc:
+            return {
+                "status": "UNAVAILABLE" if exc.code == "BACKEND_UNAVAILABLE" else "ERROR",
+                "backend": backend,
+                "error": exc.to_dict(),
+            }
+        except Exception as exc:
+            return {
+                "status": "ERROR",
+                "backend": backend,
+                "error": {
+                    "code": "UNEXPECTED_FAILURE",
+                    "backend": backend,
+                    "operation": "status",
+                    "message": f"{type(exc).__name__}: {exc}",
+                    "retryable": False,
+                    "details": {},
+                },
+            }

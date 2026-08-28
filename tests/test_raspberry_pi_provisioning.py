@@ -189,6 +189,8 @@ class ConfigurationGenerationTests(unittest.TestCase):
         self.assertIn("python3-tk", SYSTEM_PACKAGES)
         self.assertIn("labwc", SYSTEM_PACKAGES)
         self.assertIn("xwayland", SYSTEM_PACKAGES)
+        self.assertIn("network-manager", SYSTEM_PACKAGES)
+        self.assertIn("bluez", SYSTEM_PACKAGES)
         for heavy in ("rpd-wayland-core", "lightdm", "chromium", "wayfire"):
             self.assertNotIn(heavy, SYSTEM_PACKAGES)
 

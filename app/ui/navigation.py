@@ -7,6 +7,7 @@ from enum import Enum
 class ScreenId(str, Enum):
     DASHBOARD = "dashboard"
     MODULES = "modules"
+    NETWORK = "network"
     JOBS = "jobs"
     EVENTS = "events"
     SYSTEM = "system"
@@ -22,9 +23,10 @@ class NavigationItem:
 NAVIGATION_ITEMS = (
     NavigationItem(ScreenId.DASHBOARD, "Dashboard", "01"),
     NavigationItem(ScreenId.MODULES, "Modules", "02"),
-    NavigationItem(ScreenId.JOBS, "Jobs", "03"),
-    NavigationItem(ScreenId.EVENTS, "Événements", "04"),
-    NavigationItem(ScreenId.SYSTEM, "Système", "05"),
+    NavigationItem(ScreenId.NETWORK, "Réseau", "03"),
+    NavigationItem(ScreenId.JOBS, "Jobs", "04"),
+    NavigationItem(ScreenId.EVENTS, "Événements", "05"),
+    NavigationItem(ScreenId.SYSTEM, "Système", "06"),
 )
 
 

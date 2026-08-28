@@ -1,0 +1,128 @@
+import unittest
+
+from app.ui.network_viewmodels import build_network_center_view
+
+
+class NetworkViewModelTests(unittest.TestCase):
+    def test_maps_wifi_bluetooth_and_dynamic_lan_data(self):
+        view = build_network_center_view(
+            {
+                "status": "AVAILABLE",
+                "wifi": {
+                    "available": True,
+                    "interfaces": [
+                        {
+                            "name": "wlan0",
+                            "state": "connected",
+                            "connection": "Maison",
+                            "mac": "AA:BB:CC:DD:EE:FF",
+                            "ipv4": ["192.0.2.10/24"],
+                            "dns": ["1.1.1.1"],
+                        }
+                    ],
+                    "access_points": [
+                        {
+                            "ssid": "Maison",
+                            "bssid": "11:22:33:44:55:66",
+                            "signal": 88,
+                            "channel": 1,
+                            "band": "2.4 GHz",
+                            "security": "WPA2",
+                            "active": True,
+                            "saved": True,
+                        }
+                    ],
+                    "saved": [
+                        {
+                            "name": "Maison",
+                            "uuid": "uuid-wifi",
+                            "ssid": "Maison",
+                            "interface": "wlan0",
+                        }
+                    ],
+                },
+                "bluetooth": {
+                    "status": "AVAILABLE",
+                    "controller": {
+                        "name": "OSYN",
+                        "address": "B8:27:EB:11:22:33",
+                        "powered": True,
+                    },
+                    "devices": [
+                        {
+                            "name": "Capteur",
+                            "address": "22:33:44:55:66:77",
+                            "rssi": -60,
+                            "type": "BLE",
+                            "paired": True,
+                            "uuids": ["180f"],
+                            "manufacturer_data": {"0x004c": "01"},
+                        }
+                    ],
+                },
+                "lan": {
+                    "available": True,
+                    "interfaces": [
+                        {
+                            "name": "enx123",
+                            "state": "connected",
+                            "connection": "USB LAN",
+                            "mac": "00:E0:4C:01:02:03",
+                            "ipv4": ["198.51.100.2/24"],
+                            "ipv6": ["fe80::1/64"],
+                            "gateway4": "198.51.100.1",
+                            "dns": ["9.9.9.9"],
+                            "routes": ["0.0.0.0/0"],
+                            "ip_method": "auto",
+                        }
+                    ],
+                    "profiles": [],
+                },
+            }
+        )
+
+        self.assertEqual(view.access_points[0].signal, 88)
+        self.assertEqual(view.current_wifi.bssid, "11:22:33:44:55:66")
+        self.assertTrue(view.saved_wifi[0].active)
+        self.assertEqual(view.bluetooth_devices[0].device_type, "BLE")
+        self.assertIn("fabricant", view.bluetooth_devices[0].metadata)
+        self.assertEqual(view.lan_interfaces[0].name, "enx123")
+        self.assertEqual(view.lan_interfaces[0].ip_method, "AUTO")
+
+    def test_absent_hardware_and_errors_have_clear_empty_state(self):
+        view = build_network_center_view(
+            {
+                "status": "UNAVAILABLE",
+                "wifi": {
+                    "available": False,
+                    "error": {"message": "nmcli absent"},
+                },
+                "bluetooth": {
+                    "status": "UNAVAILABLE",
+                    "error": {"message": "aucun controleur"},
+                },
+                "lan": {"available": False},
+            }
+        )
+
+        self.assertFalse(view.wifi_available)
+        self.assertFalse(view.bluetooth.available)
+        self.assertFalse(view.lan_available)
+        self.assertEqual(view.access_points, ())
+        self.assertEqual(view.errors, ("nmcli absent", "aucun controleur"))
+
+    def test_malformed_payload_is_bounded_and_safe(self):
+        view = build_network_center_view(
+            {
+                "wifi": {"access_points": [{"signal": "bad"}]},
+                "bluetooth": {"devices": [None]},
+                "lan": {"interfaces": "not-a-list"},
+            }
+        )
+
+        self.assertEqual(view.access_points[0].signal, 0)
+        self.assertEqual(view.lan_interfaces, ())
+
+
+if __name__ == "__main__":
+    unittest.main()

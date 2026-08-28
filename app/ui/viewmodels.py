@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from app.ui.design import StatusVisual, normalize_status, status_visual
+from app.ui.network_viewmodels import NetworkCenterView, build_network_center_view
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,6 +86,7 @@ class UISnapshot:
     jobs: tuple[JobView, ...]
     events: tuple[EventView, ...]
     system_panels: tuple[PanelView, ...]
+    network: NetworkCenterView
     simulation_enabled: bool
 
 
@@ -96,6 +98,7 @@ def build_ui_snapshot(
     jobs_payload: Mapping[str, Any],
     events_payload: Mapping[str, Any],
     config_payload: Mapping[str, Any],
+    network_payload: Mapping[str, Any] | None = None,
     now: datetime | None = None,
 ) -> UISnapshot:
     application = _mapping(status_payload.get("application"))
@@ -158,6 +161,7 @@ def build_ui_snapshot(
             storage=storage,
             config=config_payload,
         ),
+        network=build_network_center_view(network_payload),
         simulation_enabled=simulation_enabled,
     )
 

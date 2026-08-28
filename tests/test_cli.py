@@ -100,6 +100,7 @@ event_retention = 100
             "jobs",
             "events",
             "runtime",
+            "network",
         ):
             with self.subTest(command=command):
                 exit_code, output, error = self.run_cli(command, "--json")
@@ -175,6 +176,15 @@ event_retention = 100
         self.assertIn("=== RUNTIME OSYN ===", output)
         self.assertIn("Stockage      : AVAILABLE (sqlite)", output)
         self.assertIn("Simulation    : DISABLED", output)
+        self.assertEqual(error, "")
+
+    def test_network_command_is_safe_when_system_backends_are_absent(self):
+        exit_code, output, error = self.run_cli("network")
+
+        self.assertEqual(exit_code, 0)
+        self.assertIn("=== CENTRE RESEAU OSYN ===", output)
+        self.assertIn("Wi-Fi", output)
+        self.assertIn("Bluetooth", output)
         self.assertEqual(error, "")
 
     def test_simulation_success_json_is_explicit_and_clean(self):

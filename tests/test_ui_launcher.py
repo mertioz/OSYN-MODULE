@@ -7,6 +7,14 @@ from app.ui.launcher import UIUnavailableError, launch_ui
 
 
 class UILauncherTests(unittest.TestCase):
+    @patch("app.ui.launcher._running_as_root", return_value=True)
+    @patch("app.ui.launcher.RuntimeService")
+    def test_ui_refuses_to_run_as_root(self, runtime_class, _root):
+        with self.assertRaisesRegex(UIUnavailableError, "privileges root"):
+            launch_ui(OSYNConfig())
+
+        runtime_class.assert_not_called()
+
     @patch("app.ui.launcher.RuntimeService")
     @patch("app.ui.window.OSYNWindow", side_effect=tk.TclError("no display"))
     def test_tcl_startup_error_is_normalized_and_runtime_is_closed(
@@ -44,6 +52,7 @@ class UILauncherTests(unittest.TestCase):
         runtime_class.assert_called_once()
         self.assertTrue(runtime_class.call_args.kwargs["simulation_enabled"])
         self.assertTrue(window_class.call_args.kwargs["hide_cursor"])
+        self.assertIsNotNone(window_class.call_args.kwargs["network_actions"])
         runtime.close.assert_called_once_with()
 
     @patch("app.ui.launcher.RuntimeService")
