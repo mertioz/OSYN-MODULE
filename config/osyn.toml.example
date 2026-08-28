@@ -1,0 +1,20 @@
+# Copier ce fichier vers config/osyn.toml pour personnaliser OSYN.
+device_name = "OSYN"
+language = "fr"
+
+[logging]
+level = "INFO"
+console_enabled = true
+file_enabled = true
+directory = "logs"
+max_bytes = 1048576
+backup_count = 3
+
+[modules]
+# false : module declare mais desactive.
+# true  : module active logiquement, mais indisponible tant qu'aucun pilote n'existe.
+pico = false
+proxmark = false
+subghz = false
+infrared = false
+ibutton = false

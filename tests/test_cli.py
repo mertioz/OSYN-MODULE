@@ -1,0 +1,128 @@
+import io
+import json
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+
+from app.core.logging_setup import shutdown_logging
+from app.main import main
+
+
+class CLITests(unittest.TestCase):
+    def setUp(self):
+        self.temporary_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary_directory.cleanup)
+        self.config_path = Path(self.temporary_directory.name) / "osyn.toml"
+        self.config_path.write_text(
+            """
+device_name = "OSYN-CLI-TEST"
+
+[logging]
+console_enabled = false
+file_enabled = false
+""",
+            encoding="utf-8",
+        )
+
+    def tearDown(self):
+        shutdown_logging()
+
+    def run_cli(self, *arguments: str):
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            exit_code = main(["--config", str(self.config_path), *arguments])
+        return exit_code, stdout.getvalue(), stderr.getvalue()
+
+    def test_no_argument_preserves_human_system_display(self):
+        exit_code, output, error = self.run_cli()
+
+        self.assertEqual(exit_code, 0)
+        self.assertTrue(output.startswith("=== OSYN MODULE V1 ==="))
+        self.assertIn("[SYSTEM]", output)
+        self.assertIn("[HEALTH]", output)
+        self.assertIn("Status        : OSYN core OK", output)
+        self.assertEqual(error, "")
+
+    def test_status_command_has_module_summary(self):
+        exit_code, output, _error = self.run_cli("status")
+
+        self.assertEqual(exit_code, 0)
+        self.assertIn("=== OSYN STATUS ===", output)
+        self.assertIn("Total         : 5", output)
+
+    def test_modules_command_lists_every_placeholder(self):
+        exit_code, output, _error = self.run_cli("modules")
+
+        self.assertEqual(exit_code, 0)
+        for identifier in ("pico", "proxmark", "subghz", "infrared", "ibutton"):
+            self.assertIn(identifier, output)
+        self.assertNotIn("[AVAILABLE]", output)
+
+    def test_config_command_shows_effective_device_name(self):
+        exit_code, output, _error = self.run_cli("config")
+
+        self.assertEqual(exit_code, 0)
+        self.assertIn("OSYN-CLI-TEST", output)
+        self.assertIn("Fichier       : False", output)
+
+    def test_doctor_command_aggregates_all_sections(self):
+        exit_code, output, _error = self.run_cli("doctor")
+
+        self.assertEqual(exit_code, 0)
+        self.assertIn("=== OSYN DOCTOR ===", output)
+        self.assertIn("=== CONFIGURATION OSYN ===", output)
+        self.assertIn("=== MODULES OSYN ===", output)
+        self.assertIn("Diagnostic global", output)
+
+    def test_all_json_commands_emit_valid_json_only(self):
+        for command in ("status", "modules", "config", "doctor"):
+            with self.subTest(command=command):
+                exit_code, output, error = self.run_cli(command, "--json")
+
+                self.assertEqual(exit_code, 0)
+                self.assertIsInstance(json.loads(output), dict)
+                self.assertTrue(output.lstrip().startswith("{"))
+                self.assertEqual(error, "")
+
+    def test_modules_json_contains_five_non_available_modules(self):
+        _exit_code, output, _error = self.run_cli("modules", "--json")
+
+        payload = json.loads(output)
+
+        self.assertEqual(payload["summary"]["total"], 5)
+        self.assertEqual(
+            {module["status"] for module in payload["modules"]}, {"DISABLED"}
+        )
+
+    def test_doctor_json_contains_configuration_and_health(self):
+        _exit_code, output, _error = self.run_cli("doctor", "--json")
+
+        payload = json.loads(output)
+
+        self.assertEqual(payload["configuration"]["device_name"], "OSYN-CLI-TEST")
+        self.assertIn("health", payload)
+        self.assertIn("modules", payload)
+
+    def test_invalid_config_returns_controlled_human_error(self):
+        self.config_path.write_text("[invalid\n", encoding="utf-8")
+
+        exit_code, output, error = self.run_cli("status")
+
+        self.assertEqual(exit_code, 2)
+        self.assertEqual(output, "")
+        self.assertIn("Erreur de configuration", error)
+
+    def test_invalid_config_in_json_mode_stays_valid_json(self):
+        self.config_path.write_text("[invalid\n", encoding="utf-8")
+
+        exit_code, output, error = self.run_cli("doctor", "--json")
+
+        self.assertEqual(exit_code, 2)
+        self.assertEqual(json.loads(output)["error"]["type"], "configuration")
+        self.assertEqual(error, "")
+
+
+if __name__ == "__main__":
+    unittest.main()

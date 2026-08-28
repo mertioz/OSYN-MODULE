@@ -1,29 +1,60 @@
-from app.core.system_health import get_system_health
-from app.core.system_info import get_system_info
+import sys
+from collections.abc import Sequence
+
+from app.application import OSYNApplication
+from app.cli import (
+    format_config,
+    format_default_status,
+    format_doctor,
+    format_json,
+    format_modules,
+    format_status,
+    parse_arguments,
+)
+from app.configuration import ConfigError, load_config
+from app.core.logging_setup import configure_logging
 
 
-def main():
-    print("=== OSYN MODULE V1 ===")
-    print()
+def main(argv: Sequence[str] | None = None) -> int:
+    args = parse_arguments(argv)
+    json_mode = getattr(args, "json", False)
 
-    print("[SYSTEM]")
-    for key, value in get_system_info().items():
-        print(f"{key:<14}: {value}")
+    try:
+        config = load_config(args.config)
+    except ConfigError as exc:
+        if json_mode:
+            print(
+                format_json(
+                    {"error": {"type": "configuration", "message": str(exc)}}
+                )
+            )
+        else:
+            print(f"Erreur de configuration : {exc}", file=sys.stderr)
+        return 2
 
-    print()
-    print("[HEALTH]")
+    configure_logging(config.logging)
+    application = OSYNApplication(config)
 
-    health = get_system_health()
+    if args.command is None:
+        print(format_default_status(application.status()))
+        return 0
 
-    print(f"{'Temperature':<14}: {health['temperature']}")
-    print(f"{'Throttling':<14}: {health['throttled']}")
-    print(f"{'Disque libre':<14}: {health['disk_free_gb']} Go")
-    print(f"{'RAM totale':<14}: {health['ram_total_mb']} Mo")
-    print(f"{'RAM disponible':<14}: {health['ram_available_mb']} Mo")
-
-    print()
-    print("Status        : OSYN core OK")
+    payloads = {
+        "status": application.status,
+        "modules": application.modules,
+        "config": application.effective_config,
+        "doctor": application.doctor,
+    }
+    formatters = {
+        "status": format_status,
+        "modules": format_modules,
+        "config": format_config,
+        "doctor": format_doctor,
+    }
+    payload = payloads[args.command]()
+    print(format_json(payload) if json_mode else formatters[args.command](payload))
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

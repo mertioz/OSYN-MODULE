@@ -9,6 +9,10 @@ __pycache__/
 .ruff_cache/
 
 *.log
+logs/*
+!logs/.gitkeep
+
+config/osyn.toml
 
 .vscode/
 .idea/
