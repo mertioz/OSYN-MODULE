@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from app.configuration import ConfigError, load_config
+from app.configuration import ConfigError, PROJECT_ROOT, load_config
 
 
 class ConfigurationTests(unittest.TestCase):
@@ -42,7 +42,74 @@ class ConfigurationTests(unittest.TestCase):
         self.assertTrue(config.modules["pico"])
         self.assertFalse(config.modules["proxmark"])
         self.assertEqual(config.logging.max_bytes, 1_048_576)
+        self.assertTrue(config.hardware.discovery_enabled)
+        self.assertFalse(config.hardware.profiles["pico"].has_criteria)
         self.assertEqual(config.source_path, path)
+
+    def test_reads_hardware_configuration_and_matchers(self):
+        path = self.write_config(
+            """
+[hardware]
+discovery_enabled = false
+serial_timeout = 2.5
+serial_baudrate = 9600
+
+[hardware.profiles.pico]
+vid = 0x1234
+pid = 0x5678
+manufacturer = "OSYN"
+pattern = "ttyACM[0-9]+"
+
+[hardware.profiles.proxmark]
+serial_number = "PM3-001"
+"""
+        )
+
+        config = load_config(path)
+
+        self.assertFalse(config.hardware.discovery_enabled)
+        self.assertEqual(config.hardware.serial_timeout, 2.5)
+        self.assertEqual(config.hardware.serial_baudrate, 9600)
+        self.assertEqual(config.hardware.profiles["pico"].vid, 0x1234)
+        self.assertTrue(config.hardware.profiles["pico"].has_criteria)
+        self.assertEqual(
+            config.hardware.profiles["proxmark"].serial_number, "PM3-001"
+        )
+
+    def test_repository_example_configuration_is_valid(self):
+        config = load_config(PROJECT_ROOT / "config" / "osyn.toml.example")
+
+        self.assertTrue(config.hardware.discovery_enabled)
+        self.assertFalse(config.hardware.profiles["pico"].has_criteria)
+        self.assertFalse(config.hardware.profiles["proxmark"].has_criteria)
+
+    def test_invalid_hardware_regex_is_controlled(self):
+        path = self.write_config(
+            '[hardware.profiles.pico]\npattern = "["\n'
+        )
+
+        with self.assertRaisesRegex(ConfigError, "regex invalide"):
+            load_config(path)
+
+    def test_invalid_usb_id_is_rejected(self):
+        path = self.write_config(
+            "[hardware.profiles.pico]\nvid = 999999\n"
+        )
+
+        with self.assertRaisesRegex(ConfigError, "entre 0 et 65535"):
+            load_config(path)
+
+    def test_invalid_serial_timeout_is_rejected(self):
+        path = self.write_config("[hardware]\nserial_timeout = 0\n")
+
+        with self.assertRaisesRegex(ConfigError, "serial_timeout"):
+            load_config(path)
+
+    def test_unknown_hardware_profile_is_rejected(self):
+        path = self.write_config("[hardware.profiles.unknown]\nvid = 1\n")
+
+        with self.assertRaisesRegex(ConfigError, "unknown"):
+            load_config(path)
 
     def test_reads_complete_logging_configuration(self):
         path = self.write_config(

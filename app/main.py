@@ -6,6 +6,7 @@ from app.cli import (
     format_config,
     format_default_status,
     format_doctor,
+    format_hardware,
     format_json,
     format_modules,
     format_status,
@@ -32,7 +33,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"Erreur de configuration : {exc}", file=sys.stderr)
         return 2
 
-    configure_logging(config.logging)
+    logger = configure_logging(config.logging)
+    logger.info("Demarrage OSYN pour l'appareil %s", config.device_name)
+    logger.info(
+        "Configuration chargee : %s",
+        config.source_path if config.source_path is not None else "valeurs par defaut",
+    )
     application = OSYNApplication(config)
 
     if args.command is None:
@@ -42,12 +48,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     payloads = {
         "status": application.status,
         "modules": application.modules,
+        "hardware": application.hardware,
         "config": application.effective_config,
         "doctor": application.doctor,
     }
     formatters = {
         "status": format_status,
         "modules": format_modules,
+        "hardware": format_hardware,
         "config": format_config,
         "doctor": format_doctor,
     }

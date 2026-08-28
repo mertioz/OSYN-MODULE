@@ -14,6 +14,10 @@ OSYN cible en priorité le Raspberry Pi 3 Model A+, sous Linux `armv7l`, avec Py
 
 Ne jamais supposer qu'un périphérique ou qu'une commande propre au Raspberry Pi existe. `vcgencmd`, le Pico, le Proxmark, les radios et l'écran peuvent être absents. Toute fonctionnalité matérielle doit échouer proprement et retourner une erreur exploitable sans faire planter l'ensemble de l'application.
 
+- La découverte matérielle doit rester passive et ne jamais ouvrir automatiquement un port.
+- Un périphérique découvert ou correspondant à un profil est seulement un candidat ; seul un futur pilote avec handshake peut le déclarer disponible.
+- Les transports matériels doivent utiliser des timeouts finis, normaliser leurs erreurs et rester remplaçables par un fake en test.
+
 ## Sécurité des données
 
 Ne jamais versionner de mots de passe, tokens, clés API, secrets, clés SSH ou identifiants personnels inutiles.

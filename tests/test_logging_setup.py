@@ -2,13 +2,14 @@ import io
 import logging
 import tempfile
 import unittest
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from unittest.mock import patch
 
 from app.configuration import LoggingSettings
 from app.core.logging_setup import configure_logging, shutdown_logging
+from app.main import main
 
 
 class LoggingSetupTests(unittest.TestCase):
@@ -105,6 +106,31 @@ class LoggingSetupTests(unittest.TestCase):
         self.assertTrue(
             any(isinstance(handler, RotatingFileHandler) for handler in logger.handlers)
         )
+
+    def test_normal_cli_launch_writes_real_startup_events(self):
+        log_directory = self.directory / "cli-logs"
+        config_path = self.directory / "osyn.toml"
+        config_path.write_text(
+            f"""
+[logging]
+console_enabled = false
+file_enabled = true
+directory = "{log_directory.as_posix()}"
+
+[hardware]
+discovery_enabled = false
+""",
+            encoding="utf-8",
+        )
+
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            exit_code = main(["--config", str(config_path), "config"])
+        shutdown_logging()
+        content = (log_directory / "osyn.log").read_text(encoding="utf-8")
+
+        self.assertEqual(exit_code, 0)
+        self.assertIn("Demarrage OSYN", content)
+        self.assertIn("Configuration chargee", content)
 
 
 if __name__ == "__main__":

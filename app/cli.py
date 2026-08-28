@@ -18,6 +18,7 @@ def build_parser() -> argparse.ArgumentParser:
     for command, help_text in (
         ("status", "afficher l'etat du socle OSYN"),
         ("modules", "afficher les modules enregistres"),
+        ("hardware", "afficher l'inventaire materiel passif"),
         ("config", "afficher la configuration effective"),
         ("doctor", "executer le diagnostic global"),
     ):
@@ -112,6 +113,7 @@ def format_modules(payload: Mapping[str, Any]) -> str:
 
 def format_config(payload: Mapping[str, Any]) -> str:
     logging_config = payload["logging"]
+    hardware_config = payload["hardware"]
     lines = [
         "=== CONFIGURATION OSYN ===",
         "",
@@ -127,12 +129,72 @@ def format_config(payload: Mapping[str, Any]) -> str:
         f"Taille max    : {logging_config['max_bytes']} octets",
         f"Archives      : {logging_config['backup_count']}",
         "",
-        "[MODULES]",
+        "[HARDWARE]",
+        f"Decouverte    : {hardware_config['discovery_enabled']}",
+        f"Timeout serie : {hardware_config['serial_timeout']} s",
+        f"Baudrate      : {hardware_config['serial_baudrate']}",
+        "",
+        "[HARDWARE PROFILES]",
     ]
+    for profile_name, matcher in hardware_config["profiles"].items():
+        criteria = ", ".join(
+            f"{key}={value}" for key, value in matcher.items() if value is not None
+        )
+        lines.append(f"{profile_name:<14}: {criteria or 'aucun critere'}")
+    lines.extend(
+        (
+            "",
+            "[MODULES]",
+        )
+    )
     lines.extend(
         f"{identifier:<14}: {enabled}"
         for identifier, enabled in payload["modules"].items()
     )
+    return "\n".join(lines)
+
+
+def format_hardware(payload: Mapping[str, Any]) -> str:
+    inventory = payload["inventory"]
+    summary = payload["summary"]
+    lines = [
+        "=== INVENTAIRE MATERIEL OSYN ===",
+        "",
+        f"Etat          : {inventory['status']}",
+        f"Plateforme    : {inventory['platform']}",
+        f"Decouverte    : {inventory['discovery_enabled']}",
+        f"Horodatage    : {inventory['discovered_at']}",
+        f"Ports serie   : {summary['serial_ports']}",
+    ]
+    for device in inventory["serial_devices"]:
+        label = device["device"] or device["name"] or "port inconnu"
+        lines.extend(("", f"[PORT] {label}"))
+        for field, title in (
+            ("description", "Description"),
+            ("manufacturer", "Fabricant"),
+            ("product", "Produit"),
+            ("serial_number", "Numero serie"),
+            ("location", "Emplacement"),
+            ("interface", "Interface"),
+            ("hwid", "HWID"),
+        ):
+            if device[field] is not None:
+                lines.append(f"  {title:<12}: {device[field]}")
+        if device["vid"] is not None or device["pid"] is not None:
+            vid = f"{device['vid']:04X}" if device["vid"] is not None else "????"
+            pid = f"{device['pid']:04X}" if device["pid"] is not None else "????"
+            lines.append(f"  VID:PID     : {vid}:{pid}")
+
+    lines.extend(("", "[CANDIDATS]"))
+    for profile_name, count in summary["profile_candidate_counts"].items():
+        lines.append(f"{profile_name:<14}: {count}")
+    lines.append(f"Valides       : {summary['validated_devices']}")
+    if inventory["errors"]:
+        lines.extend(("", "[ERREURS NON FATALES]"))
+        for error in inventory["errors"]:
+            lines.append(
+                f"{error['backend']} ({error['error_type']}) : {error['message']}"
+            )
     return "\n".join(lines)
 
 
@@ -143,6 +205,7 @@ def format_doctor(payload: Mapping[str, Any]) -> str:
     }
     lines = ["=== OSYN DOCTOR ===", ""]
     lines.extend(_format_system_and_health(diagnostic_payload))
+    lines.extend(("", format_hardware(payload["hardware"]), ""))
     lines.extend(("", format_config(payload["configuration"]), ""))
     lines.append(format_modules({"modules": payload["modules"]}))
     lines.extend(("", f"Diagnostic global : {payload['overall_status']}"))

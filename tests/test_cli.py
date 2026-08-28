@@ -21,6 +21,9 @@ device_name = "OSYN-CLI-TEST"
 [logging]
 console_enabled = false
 file_enabled = false
+
+[hardware]
+discovery_enabled = false
 """,
             encoding="utf-8",
         )
@@ -77,7 +80,7 @@ file_enabled = false
         self.assertIn("Diagnostic global", output)
 
     def test_all_json_commands_emit_valid_json_only(self):
-        for command in ("status", "modules", "config", "doctor"):
+        for command in ("status", "modules", "hardware", "config", "doctor"):
             with self.subTest(command=command):
                 exit_code, output, error = self.run_cli(command, "--json")
 
@@ -103,7 +106,27 @@ file_enabled = false
 
         self.assertEqual(payload["configuration"]["device_name"], "OSYN-CLI-TEST")
         self.assertIn("health", payload)
+        self.assertIn("hardware", payload)
         self.assertIn("modules", payload)
+
+    def test_hardware_command_displays_passive_inventory(self):
+        exit_code, output, error = self.run_cli("hardware")
+
+        self.assertEqual(exit_code, 0)
+        self.assertIn("=== INVENTAIRE MATERIEL OSYN ===", output)
+        self.assertIn("Etat          : DISABLED", output)
+        self.assertIn("Ports serie   : 0", output)
+        self.assertEqual(error, "")
+
+    def test_hardware_json_is_valid_and_unpolluted(self):
+        exit_code, output, error = self.run_cli("hardware", "--json")
+
+        payload = json.loads(output)
+
+        self.assertEqual(exit_code, 0)
+        self.assertFalse(payload["inventory"]["discovery_enabled"])
+        self.assertEqual(payload["summary"]["serial_ports"], 0)
+        self.assertEqual(error, "")
 
     def test_invalid_config_returns_controlled_human_error(self):
         self.config_path.write_text("[invalid\n", encoding="utf-8")

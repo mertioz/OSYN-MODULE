@@ -10,6 +10,25 @@ directory = "logs"
 max_bytes = 1048576
 backup_count = 3
 
+[hardware]
+discovery_enabled = true
+serial_timeout = 1.0
+serial_baudrate = 115200
+
+# Aucun VID/PID n'est defini par defaut : un profil vide ne correspond a rien.
+[hardware.profiles.pico]
+# Exemples a renseigner uniquement apres observation du vrai materiel :
+# vid = 0x0000
+# pid = 0x0000
+# serial_number = "..."
+# manufacturer = "..."
+# product = "..."
+# description = "..."
+# pattern = "regex optionnelle"
+
+[hardware.profiles.proxmark]
+# Meme principe : aucun matcher arbitraire n'est fourni.
+
 [modules]
 # false : module declare mais desactive.
 # true  : module active logiquement, mais indisponible tant qu'aucun pilote n'existe.

@@ -2,7 +2,7 @@
 
 Socle applicatif modulaire de la mallette OSYN. La cible principale est un Raspberry Pi 3 Model A+ sous Raspberry Pi OS Lite 32 bits / Debian 13 (`armv7l`) avec Python 3.13+. Le développement et les tests sans matériel fonctionnent aussi sous Windows.
 
-Ce socle ne contient encore aucun protocole matériel. Les déclarations Pico 2 W, Proxmark3, Sub-GHz, infrarouge et iButton sont des emplacements destinés à de futurs pilotes et n'accèdent à aucun périphérique.
+Ce socle ne contient encore aucun protocole matériel actif. Il fournit une découverte série/USB passive, des transports réutilisables et le codec logiciel JSONL du futur protocole Pico. Les déclarations Pico 2 W, Proxmark3, Sub-GHz, infrarouge et iButton n'exécutent aucune commande sur un périphérique.
 
 ## Architecture
 
@@ -11,10 +11,21 @@ app/
   application.py          agrégation des diagnostics et des modules
   cli.py                  analyse des commandes et rendus humain/JSON
   configuration.py        lecture et validation de config/osyn.toml
+  errors.py               erreurs OSYN normalisées
   core/
     logging_setup.py      console et fichiers rotatifs
     system_info.py        informations système portables
     system_health.py      santé Raspberry avec fallback hors Raspberry
+  hardware/
+    discovery.py          inventaire passif via pyserial
+    inventory.py          modèle série/USB sérialisable
+    matching.py           profils de reconnaissance configurables
+  transports/
+    base.py               contrat de transport synchrone
+    serial.py             transport série pyserial
+    fake.py               transport mémoire pour les tests
+  protocols/
+    pico_v1.py            enveloppes et codec JSON Lines V1
 modules/
   base.py                 contrat OSYNModule, états et rapports
   registry.py             enregistrement et isolation des erreurs
@@ -34,7 +45,19 @@ Les états communs sont :
 | `ERROR` | Le diagnostic du module a échoué. |
 | `UNKNOWN` | L'état n'a pas encore pu être déterminé. |
 
-Les cinq placeholders sont désactivés par défaut. Les activer dans la configuration les fait passer à `UNAVAILABLE`, jamais à `AVAILABLE`, tant qu'aucun vrai pilote n'existe.
+Les cinq placeholders sont désactivés par défaut. Pico et Proxmark suivent une distinction stricte :
+
+```text
+port découvert -> profil correspondant -> candidat UNKNOWN -> futur handshake -> AVAILABLE
+```
+
+Ce sprint s'arrête à l'étape candidat. Un port correspondant ne devient donc jamais `AVAILABLE`. Sans candidat, un module activé reste `UNAVAILABLE`. Sub-GHz, infrarouge et iButton conservent leur comportement précédent.
+
+## Découverte matérielle
+
+La découverte appelle passivement `serial.tools.list_ports.comports()`. Elle n'ouvre aucun port, ne transmet rien et ne suppose aucun nom comme `/dev/ttyACM0`. L'inventaire normalise le port, la description, le HWID, VID/PID, le numéro de série, le fabricant, le produit, l'emplacement et l'interface. Toutes ces valeurs peuvent être absentes.
+
+Les ports sont triés de façon déterministe. Une absence de pyserial, une erreur backend ou zéro port produit toujours un inventaire exploitable; les éventuelles erreurs sont non fatales et le reste d'OSYN continue de fonctionner.
 
 ## Commandes
 
@@ -49,17 +72,19 @@ La CLI structurée propose :
 ```console
 python -m app.main status
 python -m app.main modules
+python -m app.main hardware
 python -m app.main config
 python -m app.main doctor
 ```
 
-`status` regroupe le système, la santé et un résumé des modules. `doctor` ajoute la configuration effective et le diagnostic détaillé de tous les modules.
+`hardware` affiche l'inventaire série/USB, les profils reconnus et les erreurs non fatales. `status` regroupe le système, la santé et un résumé des modules. `doctor` ajoute l'inventaire matériel, la configuration effective et le diagnostic détaillé de tous les modules.
 
 Chaque sous-commande accepte `--json`. La sortie standard contient alors uniquement un document JSON exploitable :
 
 ```console
 python -m app.main status --json
 python -m app.main modules --json
+python -m app.main hardware --json
 python -m app.main config --json
 python -m app.main doctor --json
 ```
@@ -68,7 +93,9 @@ python -m app.main doctor --json
 
 OSYN utilise TOML, lu avec `tomllib` de la bibliothèque standard. Copier `config/osyn.toml.example` vers `config/osyn.toml`, puis adapter les valeurs. Le fichier local `config/osyn.toml` est ignoré par Git.
 
-Les sections disponibles couvrent le nom de l'appareil, la langue, le niveau et la rétention des logs, ainsi que l'activation logique des cinq modules. Aucun secret n'est attendu ni stocké. Un fichier absent ou partiel est complété par des valeurs sûres; une valeur ou une clé invalide produit une erreur contrôlée.
+Les sections disponibles couvrent le nom de l'appareil, la langue, les logs, la découverte matérielle, le timeout et le baudrate série, les profils Pico/Proxmark et l'activation logique des cinq modules. Aucun secret n'est attendu ni stocké. Un fichier absent ou partiel est complété par des valeurs sûres; une valeur ou une clé invalide produit une erreur contrôlée.
+
+Les profils acceptent `vid`, `pid`, `serial_number`, `manufacturer`, `product`, `description` et une regex `pattern`. Tous les critères renseignés doivent correspondre. Le numéro de série est comparé exactement sans tenir compte de la casse; fabricant, produit et description utilisent une sous-chaîne insensible à la casse. Un profil vide ne correspond à rien. Aucun VID/PID Pico ou Proxmark arbitraire n'est fourni dans l'exemple.
 
 Un fichier alternatif peut être sélectionné avant la sous-commande :
 
@@ -82,6 +109,14 @@ Le logger `osyn` écrit par défaut sur la console et dans `logs/osyn.log`. Le f
 
 Si le dossier de logs n'est pas accessible, OSYN reste fonctionnel et signale le problème sur la console. Les tests utilisent des dossiers temporaires ou désactivent l'écriture fichier.
 
+Un lancement normal écrit désormais des événements INFO utiles : démarrage, source de configuration, fin de découverte et nombre de ports. Les erreurs de découverte et les futures ouvertures/fermetures de transport sont journalisées sans enregistrer les payloads.
+
+## Transports et protocole Pico V1
+
+`Transport` expose ouverture, fermeture, état, lecture, écriture, lignes, timeout fini et context manager. `SerialTransport` utilise pyserial uniquement lors de `open()` et normalise les erreurs de connexion et de timeout. `MemoryTransport` simule RX, TX, timeout et erreurs sans matériel.
+
+Le protocole logiciel Pico V1 encode un objet JSON UTF-8 par ligne. L'enveloppe versionnée contient `protocol`, `version`, `id`, `type`, `command`, `payload`, `ok` et `error`. Les types disponibles sont `request`, `response` et `event`. La taille maximale est de 16 Kio et les réponses sont corrélées par identifiant et commande. Aucune commande GPIO, radio, IR, iButton ou autre n'est implémentée.
+
 ## Tests et contrôles locaux
 
 Aucun matériel OSYN n'est nécessaire :
@@ -92,7 +127,7 @@ python -m compileall app tests modules
 git diff --check
 ```
 
-La suite simule notamment l'absence de `vcgencmd` et de `/proc/meminfo`, les erreurs de pilotes, la configuration invalide, la rotation des logs et les sorties CLI/JSON. Elle ne dépend pas du hostname ni d'un périphérique connecté.
+La suite simule notamment l'absence de `vcgencmd`, `/proc/meminfo` et pyserial, les inventaires USB, les erreurs de pilotes, les matchers, les transports, le protocole JSONL, la configuration invalide, la rotation des logs et les sorties CLI/JSON. Elle ne dépend pas du hostname ni d'un périphérique connecté.
 
 ## Workflow Codex vers Raspberry Pi
 
@@ -105,4 +140,4 @@ Codex sur PC Windows
     -> tests logiciels puis validations physiques
 ```
 
-Sur le Raspberry réel, vérifier ensuite la température, le statut de throttling, le disque et la RAM. L'absence de Pico, Proxmark3, radio, interface IR ou iButton doit rester sans effet sur le démarrage du socle.
+Sur le Raspberry réel, vérifier ensuite la température, le statut de throttling, le disque, la RAM et `hardware --json`. Quand un câble DATA Pico sera disponible, relever les métadonnées réellement exposées avant de renseigner le profil, confirmer que le port devient seulement candidat `UNKNOWN`, puis vérifier qu'aucun octet n'est envoyé par la découverte. L'absence de Pico, Proxmark3, radio, interface IR ou iButton doit rester sans effet sur le démarrage du socle.

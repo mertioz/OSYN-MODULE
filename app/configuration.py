@@ -1,8 +1,9 @@
+import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
-import tomllib
 
+from app.hardware.matching import DeviceMatcher
 from modules.placeholders import DEFAULT_MODULES
 
 
@@ -35,6 +36,33 @@ class LoggingSettings:
         }
 
 
+def default_hardware_profiles() -> dict[str, DeviceMatcher]:
+    return {"pico": DeviceMatcher(), "proxmark": DeviceMatcher()}
+
+
+@dataclass(frozen=True, slots=True)
+class HardwareSettings:
+    discovery_enabled: bool = True
+    serial_timeout: float = 1.0
+    serial_baudrate: int = 115200
+    profiles: Mapping[str, DeviceMatcher] = field(
+        default_factory=default_hardware_profiles
+    )
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "profiles", dict(self.profiles))
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "discovery_enabled": self.discovery_enabled,
+            "serial_timeout": self.serial_timeout,
+            "serial_baudrate": self.serial_baudrate,
+            "profiles": {
+                name: matcher.to_dict() for name, matcher in self.profiles.items()
+            },
+        }
+
+
 def default_module_settings() -> dict[str, bool]:
     return {definition.identifier: False for definition in DEFAULT_MODULES}
 
@@ -45,6 +73,7 @@ class OSYNConfig:
     language: str = "fr"
     logging: LoggingSettings = field(default_factory=LoggingSettings)
     modules: Mapping[str, bool] = field(default_factory=default_module_settings)
+    hardware: HardwareSettings = field(default_factory=HardwareSettings)
     source_path: Path | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -55,6 +84,7 @@ class OSYNConfig:
             "device_name": self.device_name,
             "language": self.language,
             "logging": self.logging.to_dict(),
+            "hardware": self.hardware.to_dict(),
             "modules": dict(self.modules),
         }
 
@@ -107,6 +137,53 @@ def _read_int(
     return value
 
 
+def _read_float(
+    values: Mapping[str, Any],
+    key: str,
+    default: float,
+    minimum: float,
+    maximum: float,
+    section: str,
+) -> float:
+    value = values.get(key, default)
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or value < minimum
+        or value > maximum
+    ):
+        raise ConfigError(
+            f"{section}.{key} doit etre un nombre entre {minimum} et {maximum}"
+        )
+    return float(value)
+
+
+def _read_optional_string(
+    values: Mapping[str, Any], key: str, section: str
+) -> str | None:
+    value = values.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise ConfigError(f"{section}.{key} doit etre une chaine non vide")
+    return value.strip()
+
+
+def _read_optional_usb_id(
+    values: Mapping[str, Any], key: str, section: str
+) -> int | None:
+    value = values.get(key)
+    if value is None:
+        return None
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int)
+        or not 0 <= value <= 0xFFFF
+    ):
+        raise ConfigError(f"{section}.{key} doit etre un entier entre 0 et 65535")
+    return value
+
+
 def _read_table(values: Mapping[str, Any], key: str) -> Mapping[str, Any]:
     table = values.get(key, {})
     if not isinstance(table, dict):
@@ -117,7 +194,7 @@ def _read_table(values: Mapping[str, Any], key: str) -> Mapping[str, Any]:
 def _parse_config(values: Mapping[str, Any], source_path: Path | None) -> OSYNConfig:
     _reject_unknown_keys(
         values,
-        {"device_name", "language", "logging", "modules"},
+        {"device_name", "language", "logging", "hardware", "modules"},
         "la racine",
     )
 
@@ -158,6 +235,69 @@ def _parse_config(values: Mapping[str, Any], source_path: Path | None) -> OSYNCo
         ),
     )
 
+    hardware_values = _read_table(values, "hardware")
+    _reject_unknown_keys(
+        hardware_values,
+        {"discovery_enabled", "serial_timeout", "serial_baudrate", "profiles"},
+        "[hardware]",
+    )
+    profile_values = _read_table(hardware_values, "profiles")
+    profile_defaults = default_hardware_profiles()
+    _reject_unknown_keys(
+        profile_values,
+        set(profile_defaults),
+        "[hardware.profiles]",
+    )
+    parsed_profiles: dict[str, DeviceMatcher] = {}
+    matcher_keys = {
+        "vid",
+        "pid",
+        "serial_number",
+        "manufacturer",
+        "product",
+        "description",
+        "pattern",
+    }
+    for profile_name in profile_defaults:
+        profile = _read_table(profile_values, profile_name)
+        section = f"hardware.profiles.{profile_name}"
+        _reject_unknown_keys(profile, matcher_keys, f"[{section}]")
+        try:
+            parsed_profiles[profile_name] = DeviceMatcher(
+                vid=_read_optional_usb_id(profile, "vid", section),
+                pid=_read_optional_usb_id(profile, "pid", section),
+                serial_number=_read_optional_string(
+                    profile, "serial_number", section
+                ),
+                manufacturer=_read_optional_string(
+                    profile, "manufacturer", section
+                ),
+                product=_read_optional_string(profile, "product", section),
+                description=_read_optional_string(
+                    profile, "description", section
+                ),
+                pattern=_read_optional_string(profile, "pattern", section),
+            )
+        except ValueError as exc:
+            raise ConfigError(f"Profil {profile_name} invalide : {exc}") from exc
+    hardware_settings = HardwareSettings(
+        discovery_enabled=_read_bool(
+            hardware_values, "discovery_enabled", True, "hardware"
+        ),
+        serial_timeout=_read_float(
+            hardware_values, "serial_timeout", 1.0, 0.05, 60.0, "hardware"
+        ),
+        serial_baudrate=_read_int(
+            hardware_values,
+            "serial_baudrate",
+            115200,
+            300,
+            4_000_000,
+            "hardware",
+        ),
+        profiles=parsed_profiles,
+    )
+
     module_values = _read_table(values, "modules")
     module_defaults = default_module_settings()
     _reject_unknown_keys(module_values, set(module_defaults), "[modules]")
@@ -173,6 +313,7 @@ def _parse_config(values: Mapping[str, Any], source_path: Path | None) -> OSYNCo
         language=_read_string(values, "language", "fr", "configuration"),
         logging=logging_settings,
         modules=module_settings,
+        hardware=hardware_settings,
         source_path=source_path,
     )
 

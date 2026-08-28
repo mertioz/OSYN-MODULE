@@ -16,6 +16,10 @@ def _close_handlers(logger: logging.Logger) -> None:
         handler.close()
 
 
+def _add_null_handler(logger: logging.Logger) -> None:
+    logger.addHandler(logging.NullHandler())
+
+
 def configure_logging(
     settings: LoggingSettings,
     base_directory: str | Path = PROJECT_ROOT,
@@ -61,8 +65,13 @@ def configure_logging(
             logger.addHandler(fallback_handler)
         logger.warning("Journal fichier indisponible : %s", file_error)
 
+    if not logger.handlers:
+        _add_null_handler(logger)
+
     return logger
 
 
 def shutdown_logging() -> None:
-    _close_handlers(logging.getLogger(LOGGER_NAME))
+    logger = logging.getLogger(LOGGER_NAME)
+    _close_handlers(logger)
+    _add_null_handler(logger)
