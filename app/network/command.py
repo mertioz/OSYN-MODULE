@@ -142,6 +142,7 @@ def _routine_operation(operation: str) -> bool:
     return operation in {
         "status",
         "profiles.list",
+        "profile.details",
         "device.details",
         "wifi.current",
         "controller.status",

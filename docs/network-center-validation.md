@@ -69,7 +69,7 @@ après l'action :
 
 ```console
 nmcli -t -f DEVICE,TYPE,STATE,CONNECTION device status
-nmcli -t -f NAME,UUID,TYPE,DEVICE connection show
+nmcli -t -e yes -f NAME,UUID,TYPE,DEVICE,AUTOCONNECT connection show
 journalctl --user -u osyn-ui.service -b --no-pager -n 200
 tail -n 200 logs/osyn.log
 ```

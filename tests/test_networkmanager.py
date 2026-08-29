@@ -4,7 +4,9 @@ from app.network.command import CommandResult
 from app.network.errors import NetworkBackendError
 from app.network.models import NetworkInterface, SecretText
 from app.network.networkmanager import (
+    PROFILE_LIST_FIELDS,
     NetworkManagerBackend,
+    parse_connection_profile_list,
     parse_connection_profiles,
     parse_device_details,
     parse_device_status,
@@ -53,6 +55,20 @@ class NetworkManagerParsingTests(unittest.TestCase):
         self.assertEqual(results[1].security, "OPEN")
         self.assertEqual(results[1].band, "5 GHz")
 
+    def test_generic_profile_rows_preserve_escaped_names(self):
+        profiles = parse_connection_profile_list(
+            "Maison\\: fibre:11111111-1111-1111-1111-111111111111:"
+            "802-11-wireless:wlan0:yes\n"
+            "USB\\\\LAN:22222222-2222-2222-2222-222222222222:"
+            "802-3-ethernet:--:no\n"
+        )
+
+        self.assertEqual(profiles[0].name, "Maison: fibre")
+        self.assertEqual(profiles[0].interface, "wlan0")
+        self.assertTrue(profiles[0].autoconnect)
+        self.assertEqual(profiles[1].name, r"USB\LAN")
+        self.assertIsNone(profiles[1].interface)
+
     def test_multiline_profiles_include_wifi_and_lan_settings(self):
         output = (
             "connection.id:Maison\nconnection.uuid:11111111-1111-1111-1111-111111111111\n"
@@ -98,6 +114,89 @@ class NetworkManagerParsingTests(unittest.TestCase):
 
 
 class NetworkManagerActionTests(unittest.TestCase):
+    def test_pi_profile_table_rejects_setting_fields_but_explicit_scan_succeeds(self):
+        exact_error = (
+            "Error: invalid field 'connection.id'; allowed fields: "
+            "NAME,UUID,TYPE,TIMESTAMP,TIMESTAMP-REAL,AUTOCONNECT,"
+            "AUTOCONNECT-PRIORITY,READONLY,DBUS-PATH,ACTIVE,DEVICE,STATE,"
+            "ACTIVE-PATH,SLAVE,FILENAME."
+        )
+
+        class RaspberryPiNmcliRunner:
+            def __init__(self):
+                self.calls = []
+
+            def run(self, args, **kwargs):
+                command = tuple(args)
+                self.calls.append((command, dict(kwargs)))
+                selected_fields = (
+                    command[command.index("-f") + 1]
+                    if "-f" in command
+                    else ""
+                )
+                if command[-2:] == ("connection", "show"):
+                    if "connection.id" in selected_fields:
+                        raise NetworkBackendError(
+                            "COMMAND_FAILED",
+                            "NetworkManager",
+                            "profiles.list",
+                            exact_error,
+                        )
+                    return CommandResult(
+                        "Profil\\: maison:11111111-1111-1111-1111-111111111111:"
+                        "802-11-wireless:wlan0:yes\n"
+                    )
+                if "uuid" in command and "connection" in command:
+                    return CommandResult(
+                        "connection.id:Profil\\: maison\n"
+                        "connection.uuid:11111111-1111-1111-1111-111111111111\n"
+                        "connection.type:802-11-wireless\n"
+                        "connection.interface-name:wlan0\n"
+                        "connection.autoconnect:yes\n"
+                        "802-11-wireless.ssid:Maison\\: 5G\n"
+                        "ipv4.method:auto\n"
+                    )
+                if "wifi" in command and "list" in command:
+                    return CommandResult(
+                        ":Maison\\: 5G:AA\\:BB\\:CC\\:DD\\:EE\\:FF:"
+                        "73:5180:36:WPA2\n"
+                    )
+                return CommandResult("")
+
+        runner = RaspberryPiNmcliRunner()
+        with self.assertRaises(NetworkBackendError) as raised:
+            runner.run(
+                (
+                    "nmcli",
+                    "-t",
+                    "-f",
+                    "connection.id,connection.uuid,connection.type",
+                    "connection",
+                    "show",
+                ),
+                operation="profiles.list",
+            )
+        self.assertEqual(str(raised.exception), exact_error)
+        runner.calls.clear()
+
+        access_points = NetworkManagerBackend(runner).scan_wifi()
+
+        self.assertEqual(len(access_points), 1)
+        self.assertEqual(access_points[0].ssid, "Maison: 5G")
+        self.assertTrue(access_points[0].saved)
+        profile_list = runner.calls[0][0]
+        self.assertEqual(profile_list[profile_list.index("-f") + 1], PROFILE_LIST_FIELDS)
+        self.assertNotIn("connection.id", PROFILE_LIST_FIELDS)
+        self.assertIn("-t", profile_list)
+        self.assertEqual(profile_list[profile_list.index("-e") + 1], "yes")
+        self.assertNotIn("--show-secrets", profile_list)
+        detail_command = runner.calls[1][0]
+        self.assertEqual(detail_command[-2:], ("uuid", "11111111-1111-1111-1111-111111111111"))
+        self.assertNotIn("--show-secrets", detail_command)
+        self.assertNotIn("802-11-wireless-security.psk", detail_command)
+        self.assertIn("--rescan", runner.calls[2][0])
+        self.assertIn("yes", runner.calls[2][0])
+
     def test_secured_wifi_secret_never_appears_in_argv(self):
         runner = FakeRunner(("added", "modified", "activated"))
         backend = NetworkManagerBackend(runner)

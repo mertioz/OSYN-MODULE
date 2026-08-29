@@ -187,6 +187,33 @@ event_retention = 100
         self.assertIn("Bluetooth", output)
         self.assertEqual(error, "")
 
+    @patch("app.network.networkmanager.NetworkManagerBackend.scan_wifi")
+    @patch(
+        "app.network.networkmanager.NetworkManagerBackend.status",
+        return_value={
+            "status": "AVAILABLE",
+            "wifi": {"available": True, "interfaces": [], "saved": []},
+            "lan": {"available": False, "interfaces": [], "profiles": []},
+        },
+    )
+    @patch(
+        "app.network.bluez.BlueZBackend.status",
+        return_value={"status": "UNAVAILABLE", "devices": []},
+    )
+    def test_network_json_fresh_process_is_passive(
+        self,
+        _bluez_status,
+        _network_status,
+        scan_wifi,
+    ):
+        exit_code, output, error = self.run_cli("network", "--json")
+
+        payload = json.loads(output)
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(payload["wifi"]["access_points"], [])
+        scan_wifi.assert_not_called()
+        self.assertEqual(error, "")
+
     def test_simulation_success_json_is_explicit_and_clean(self):
         exit_code, output, error = self.run_cli("simulate", "success", "--json")
 

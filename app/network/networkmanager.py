@@ -4,6 +4,7 @@ import ipaddress
 import re
 import uuid as uuid_module
 from collections.abc import Iterable, Sequence
+from dataclasses import replace
 from typing import Any
 
 from app.network.command import CommandExecutor, SubprocessCommandRunner
@@ -18,6 +19,16 @@ from app.network.models import (
 
 INTERFACE_PATTERN = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
 MAX_PROFILES = 100
+MAX_PROFILE_DETAILS = 8
+# Generic `connection show` accepts table columns, not setting.property names.
+PROFILE_LIST_FIELDS = "NAME,UUID,TYPE,DEVICE,AUTOCONNECT"
+# Per-profile details are requested by UUID and deliberately exclude secrets.
+PROFILE_DETAIL_FIELDS = (
+    "connection.id,connection.uuid,connection.type,"
+    "connection.interface-name,connection.autoconnect,"
+    "802-11-wireless.ssid,ipv4.method,ipv4.addresses,"
+    "ipv4.gateway,ipv4.dns"
+)
 
 
 def split_nmcli_escaped(value: str, separator: str = ":") -> list[str]:
@@ -147,6 +158,29 @@ def parse_connection_profiles(value: str) -> tuple[SavedNetwork, ...]:
     return tuple(profiles)
 
 
+def parse_connection_profile_list(value: str) -> tuple[SavedNetwork, ...]:
+    profiles: list[SavedNetwork] = []
+    for line in value.splitlines()[:MAX_PROFILES]:
+        if not line.strip():
+            continue
+        fields = split_nmcli_escaped(line)
+        if len(fields) != 5:
+            continue
+        name, identifier, network_type, device, autoconnect = fields
+        if not name or not identifier or not network_type:
+            continue
+        profiles.append(
+            SavedNetwork(
+                name=name,
+                uuid=identifier,
+                network_type=network_type,
+                interface=_none_value(device),
+                autoconnect=autoconnect.casefold() in {"yes", "true", "1"},
+            )
+        )
+    return tuple(profiles)
+
+
 def parse_device_details(
     base: NetworkInterface,
     value: str,
@@ -183,7 +217,7 @@ class NetworkManagerBackend:
         self._runner = runner or SubprocessCommandRunner()
 
     def status(self) -> dict[str, Any]:
-        profiles = self.list_profiles()
+        profiles = self._enrich_active_profiles(self.list_profiles())
         base_interfaces = parse_device_status(
             self._run(
                 ("nmcli", "-t", "-e", "yes", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device", "status"),
@@ -250,7 +284,7 @@ class NetworkManagerBackend:
 
     def scan_wifi(self) -> tuple[WifiAccessPoint, ...]:
         profiles = self.list_profiles()
-        saved_ssids = tuple(item.ssid or "" for item in profiles)
+        saved_ssids = self._saved_wifi_ssids(profiles)
         output = self._run(
             (
                 "nmcli",
@@ -279,22 +313,49 @@ class NetworkManagerBackend:
                 "-t",
                 "-e",
                 "yes",
-                "-m",
-                "multiline",
                 "-f",
-                (
-                    "connection.id,connection.uuid,connection.type,"
-                    "connection.interface-name,connection.autoconnect,"
-                    "802-11-wireless.ssid,ipv4.method,ipv4.addresses,"
-                    "ipv4.gateway,ipv4.dns"
-                ),
+                PROFILE_LIST_FIELDS,
                 "connection",
                 "show",
             ),
             operation="profiles.list",
             timeout=5,
         )
-        return parse_connection_profiles(output)
+        return parse_connection_profile_list(output)
+
+    def profile_details(self, profile: SavedNetwork) -> SavedNetwork:
+        """Read non-secret settings for one unambiguous profile UUID."""
+
+        _validate_uuid(profile.uuid)
+        output = self._run(
+            (
+                "nmcli",
+                "-t",
+                "-e",
+                "yes",
+                "-m",
+                "multiline",
+                "-f",
+                PROFILE_DETAIL_FIELDS,
+                "connection",
+                "show",
+                "uuid",
+                profile.uuid,
+            ),
+            operation="profile.details",
+            timeout=5,
+        )
+        parsed = parse_connection_profiles(output)
+        if not parsed:
+            return profile
+        details = parsed[0]
+        return replace(
+            details,
+            name=profile.name,
+            uuid=profile.uuid,
+            network_type=profile.network_type,
+            interface=details.interface or profile.interface,
+        )
 
     def connect_wifi(
         self,
@@ -519,6 +580,46 @@ class NetworkManagerBackend:
             timeout=4,
         )
         return parse_device_details(interface, output, profiles)
+
+    def _enrich_active_profiles(
+        self,
+        profiles: Sequence[SavedNetwork],
+    ) -> tuple[SavedNetwork, ...]:
+        enriched: list[SavedNetwork] = []
+        detail_count = 0
+        for profile in profiles:
+            if (
+                profile.interface is None
+                or detail_count >= MAX_PROFILE_DETAILS
+            ):
+                enriched.append(profile)
+                continue
+            detail_count += 1
+            try:
+                enriched.append(self.profile_details(profile))
+            except NetworkBackendError:
+                enriched.append(profile)
+        return tuple(enriched)
+
+    def _saved_wifi_ssids(
+        self,
+        profiles: Sequence[SavedNetwork],
+    ) -> tuple[str, ...]:
+        saved: list[str] = []
+        detail_count = 0
+        for profile in profiles:
+            if profile.network_type not in {"wifi", "802-11-wireless"}:
+                continue
+            if detail_count >= MAX_PROFILE_DETAILS:
+                break
+            detail_count += 1
+            try:
+                details = self.profile_details(profile)
+            except NetworkBackendError:
+                continue
+            if details.ssid:
+                saved.append(details.ssid)
+        return tuple(dict.fromkeys(saved))
 
     def _run(self, args: Sequence[str], *, operation: str, timeout: float) -> str:
         return self._runner.run(
