@@ -27,6 +27,9 @@ class SerialTransport(Transport):
         port: str,
         baudrate: int = 115200,
         timeout: float = 1.0,
+        bytesize: int = 8,
+        parity: str = "N",
+        stopbits: float = 1.0,
         serial_factory: SerialFactory | None = None,
     ) -> None:
         super().__init__(timeout=timeout)
@@ -34,8 +37,18 @@ class SerialTransport(Transport):
             raise ValueError("Le port serie doit etre une chaine non vide")
         if isinstance(baudrate, bool) or not isinstance(baudrate, int) or baudrate <= 0:
             raise ValueError("Le baudrate doit etre un entier strictement positif")
+        if bytesize not in {5, 6, 7, 8}:
+            raise ValueError("La taille de mot série doit être comprise entre 5 et 8 bits")
+        normalized_parity = parity.strip().upper() if isinstance(parity, str) else ""
+        if normalized_parity not in {"N", "E", "O", "M", "S"}:
+            raise ValueError("Parité série invalide")
+        if stopbits not in {1, 1.0, 1.5, 2, 2.0}:
+            raise ValueError("Nombre de bits de stop invalide")
         self.port = port
         self.baudrate = baudrate
+        self.bytesize = bytesize
+        self.parity = normalized_parity
+        self.stopbits = float(stopbits)
         self._serial_factory = serial_factory
         self._connection: Any | None = None
         self._logger = logging.getLogger("osyn.transport.serial")
@@ -57,11 +70,20 @@ class SerialTransport(Transport):
 
         self._logger.info("Ouverture du transport serie sur %s", self.port)
         try:
+            parameters = {
+                "port": self.port,
+                "baudrate": self.baudrate,
+                "timeout": self.timeout,
+                "write_timeout": self.timeout,
+            }
+            if self.bytesize != 8:
+                parameters["bytesize"] = self.bytesize
+            if self.parity != "N":
+                parameters["parity"] = self.parity
+            if self.stopbits != 1.0:
+                parameters["stopbits"] = self.stopbits
             connection = factory(
-                port=self.port,
-                baudrate=self.baudrate,
-                timeout=self.timeout,
-                write_timeout=self.timeout,
+                **parameters,
             )
         except Exception as exc:
             raise self._normalized_error(exc, "ouverture") from exc

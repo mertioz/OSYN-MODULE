@@ -177,6 +177,35 @@ class DataProviderTests(unittest.TestCase):
         self.assertEqual(snapshot.battery.display, "BAT 81%")
         battery_provider.assert_called_once_with()
 
+    def test_provider_includes_passive_usb_center_data(self):
+        status, modules, runtime_health, jobs, events, config = sample_payloads()
+        application = Mock()
+        application.status.return_value = status
+        application.modules.return_value = modules
+        application.effective_config.return_value = config
+        runtime = Mock()
+        runtime.health.return_value = runtime_health
+        runtime.list_jobs.return_value = jobs
+        runtime.list_events.return_value = events
+        usb_provider = Mock(
+            return_value={
+                "status": "AVAILABLE",
+                "available": True,
+                "devices": [],
+                "serial": {},
+            }
+        )
+
+        snapshot = OSYNUIDataProvider(
+            application,
+            runtime,
+            usb_provider=usb_provider,
+        ).load()
+
+        self.assertTrue(snapshot.usb.available)
+        self.assertEqual(snapshot.usb.devices, ())
+        usb_provider.assert_called_once_with()
+
 
 if __name__ == "__main__":
     unittest.main()

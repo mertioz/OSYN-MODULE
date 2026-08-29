@@ -294,6 +294,7 @@ def _routine_operation(operation: str) -> bool:
         "profile.details",
         "device.details",
         "wifi.current",
+        "wifi.radio.status",
         "wifi.scan.interfaces",
         "wifi.scan.device_path",
         "wifi.scan.last_scan",
@@ -301,5 +302,8 @@ def _routine_operation(operation: str) -> bool:
         "controller.status",
         "controller.rfkill_status",
         "devices.list",
+        "devices.paired",
+        "devices.trusted",
+        "devices.connected",
         "device.info",
     }

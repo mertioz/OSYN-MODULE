@@ -3,6 +3,7 @@ from __future__ import annotations
 from tkinter import Tk, ttk
 
 from app.ui.design import all_status_visuals, theme_palette
+from app.ui.rounded import install_rounded_button_style, install_rounded_frame_style
 
 
 def configure_osyn_theme(root: Tk, theme_id: str = "osyn") -> ttk.Style:
@@ -104,6 +105,10 @@ def configure_osyn_theme(root: Tk, theme_id: str = "osyn") -> ttk.Style:
     )
 
     _button_style(
+        style, "TButton", palette.surface_alt, palette.text,
+        palette.accent_dark, palette.accent, (12, 9), (family, 9, "bold"),
+    )
+    _button_style(
         style, "Home.TButton", palette.background, palette.text,
         palette.background, palette.accent, (0, 4), (family, 18, "bold"),
     )
@@ -140,6 +145,43 @@ def configure_osyn_theme(root: Tk, theme_id: str = "osyn") -> ttk.Style:
         palette.surface_alt, palette.text, (14, 9), (family, 9), anchor="w",
         bordercolor=palette.border, borderwidth=1,
     )
+    rounded_styles = {
+        "TButton": (palette.surface_alt, palette.accent_dark, palette.accent_dark),
+        "Home.TButton": (palette.background, palette.background, palette.background),
+        "Nav.TButton": (palette.header, palette.surface_alt, palette.accent_dark),
+        "Active.Nav.TButton": (palette.accent_dark, palette.accent_dark, palette.accent_dark),
+        "Dock.TButton": (palette.surface, palette.surface_alt, palette.accent_dark),
+        "Active.Dock.TButton": (palette.accent_dark, palette.accent_dark, palette.accent_dark),
+        "Accent.TButton": (palette.accent, palette.text_soft, palette.text_soft),
+        "Touch.TButton": (palette.surface_alt, palette.accent_dark, palette.accent_dark),
+        "Active.Touch.TButton": (palette.accent_dark, palette.accent_dark, palette.accent_dark),
+        "FileRow.TButton": (palette.surface, palette.surface_alt, palette.accent_dark),
+    }
+    for style_name, (normal, active, pressed) in rounded_styles.items():
+        install_rounded_button_style(
+            root,
+            style,
+            style_name,
+            normal=normal,
+            active=active,
+            pressed=pressed,
+            disabled=palette.header,
+            border=palette.border,
+            radius=10,
+        )
+        foreground_map = list(style.map(style_name, "foreground"))
+        style.map(
+            style_name,
+            foreground=[("disabled", palette.muted), *foreground_map],
+        )
+    install_rounded_frame_style(
+        root,
+        style,
+        "Card.TFrame",
+        fill=palette.surface,
+        border=palette.border,
+        radius=12,
+    )
 
     style.configure(
         "OSYN.Horizontal.TProgressbar", background=palette.accent,
@@ -151,6 +193,38 @@ def configure_osyn_theme(root: Tk, theme_id: str = "osyn") -> ttk.Style:
         troughcolor=palette.background, borderwidth=0, arrowcolor=palette.muted, width=12,
     )
     style.configure("OSYN.TSeparator", background=palette.border)
+    style.configure(
+        "OSYN.Treeview",
+        background=palette.surface,
+        fieldbackground=palette.surface,
+        foreground=palette.text_soft,
+        bordercolor=palette.border,
+        lightcolor=palette.border,
+        darkcolor=palette.border,
+        borderwidth=1,
+        relief="flat",
+        rowheight=38,
+        font=(family, 9),
+    )
+    style.map(
+        "OSYN.Treeview",
+        background=[("selected", palette.accent_dark)],
+        foreground=[("selected", palette.accent)],
+    )
+    style.configure(
+        "OSYN.Treeview.Heading",
+        background=palette.surface_alt,
+        foreground=palette.muted,
+        borderwidth=0,
+        relief="flat",
+        padding=(8, 7),
+        font=(family, 8, "bold"),
+    )
+    style.map(
+        "OSYN.Treeview.Heading",
+        background=[("active", palette.surface_alt)],
+        foreground=[("active", palette.text)],
+    )
 
     for visual in all_status_visuals():
         style.configure(

@@ -164,6 +164,15 @@ def parse_device_status(value: str) -> tuple[NetworkInterface, ...]:
     return tuple(interfaces)
 
 
+def parse_wifi_radio(value: str) -> bool | None:
+    normalized = value.strip().casefold()
+    if normalized in {"enabled", "on", "yes"}:
+        return True
+    if normalized in {"disabled", "off", "no"}:
+        return False
+    return None
+
+
 def parse_connection_profiles(value: str) -> tuple[SavedNetwork, ...]:
     profiles: list[SavedNetwork] = []
     for record in parse_nmcli_records(value)[:MAX_PROFILES]:
@@ -314,11 +323,25 @@ class NetworkManagerBackend:
                 (item.ssid or "" for item in saved_wifi),
             )
         current = next((item for item in cached_access_points if item.active), None)
+        radio_error = None
+        try:
+            radio_enabled = parse_wifi_radio(
+                self._run(
+                    ("nmcli", "radio", "wifi"),
+                    operation="wifi.radio.status",
+                    timeout=4,
+                )
+            )
+        except NetworkBackendError as exc:
+            radio_enabled = None
+            radio_error = exc.to_dict()
         return {
             "status": "AVAILABLE",
             "backend": self.backend_name,
             "wifi": {
                 "available": bool(wifi_interfaces),
+                "radio_enabled": radio_enabled,
+                **({"radio_error": radio_error} if radio_error else {}),
                 "interfaces": [item.to_dict() for item in wifi_interfaces],
                 "saved": [item.to_dict() for item in saved_wifi],
                 "current": current.to_dict() if current else None,
@@ -328,6 +351,27 @@ class NetworkManagerBackend:
                 "interfaces": [item.to_dict() for item in lan_interfaces],
                 "profiles": [item.to_dict() for item in saved_lan],
             },
+        }
+
+    def set_wifi_enabled(self, enabled: bool) -> dict[str, Any]:
+        if not isinstance(enabled, bool):
+            raise TypeError("enabled doit être un booléen")
+        self._run(
+            ("nmcli", "radio", "wifi", "on" if enabled else "off"),
+            operation="wifi.radio.set",
+            timeout=10,
+        )
+        actual = parse_wifi_radio(
+            self._run(
+                ("nmcli", "radio", "wifi"),
+                operation="wifi.radio.status",
+                timeout=4,
+            )
+        )
+        return {
+            "operation": "wifi.radio.set",
+            "enabled": actual,
+            "requested": enabled,
         }
 
     def scan_wifi(self) -> tuple[WifiAccessPoint, ...]:

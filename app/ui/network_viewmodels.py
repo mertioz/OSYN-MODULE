@@ -10,6 +10,7 @@ class WifiAccessPointView:
     ssid: str
     bssid: str
     signal: int
+    frequency_mhz: int | None
     channel_band: str
     security: str
     active: bool
@@ -73,6 +74,7 @@ class BluetoothDeviceView:
 class NetworkCenterView:
     status: str
     wifi_available: bool
+    wifi_radio_enabled: bool | None
     wifi_interfaces: tuple[NetworkInterfaceView, ...]
     access_points: tuple[WifiAccessPointView, ...]
     current_wifi: WifiAccessPointView | None
@@ -83,6 +85,58 @@ class NetworkCenterView:
     lan_interfaces: tuple[NetworkInterfaceView, ...]
     lan_profiles: tuple[SavedNetworkView, ...]
     errors: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ControlPresentation:
+    status: str
+    label: str
+    action: str | None
+
+
+def wifi_control_presentation(view: NetworkCenterView) -> ControlPresentation:
+    connected = view.current_wifi is not None or any(
+        "connected" in interface.state.casefold() for interface in view.wifi_interfaces
+    )
+    if view.wifi_radio_enabled is False:
+        return ControlPresentation("DISABLED", "DÉSACTIVÉ", "Activer")
+    if view.wifi_radio_enabled is True:
+        if connected:
+            return ControlPresentation("AVAILABLE", "CONNECTÉ", "Désactiver")
+        return ControlPresentation("AVAILABLE", "ACTIVÉ", "Désactiver")
+    if not view.wifi_available:
+        return ControlPresentation("UNAVAILABLE", "INDISPONIBLE", None)
+    if connected:
+        return ControlPresentation("AVAILABLE", "CONNECTÉ", None)
+    return ControlPresentation("UNKNOWN", "ÉTAT INCONNU", None)
+
+
+def bluetooth_control_presentation(
+    controller: BluetoothControllerView,
+) -> ControlPresentation:
+    if controller.state == "SOFT_BLOCKED":
+        return ControlPresentation("ERROR", "BLOCAGE LOGICIEL", "Débloquer")
+    if controller.state == "HARD_BLOCKED":
+        return ControlPresentation("ERROR", "BLOCAGE MATÉRIEL", None)
+    if controller.state == "POWERED_OFF":
+        return ControlPresentation("DISABLED", "DÉSACTIVÉ", "Allumer")
+    if controller.state == "POWERED_ON":
+        return ControlPresentation("AVAILABLE", "ACTIVÉ", "Éteindre")
+    return ControlPresentation("UNAVAILABLE", "INDISPONIBLE", None)
+
+
+def wifi_access_point_action(access_point: WifiAccessPointView) -> str:
+    return "Connecté" if access_point.active else "Connecter"
+
+
+def saved_network_action(profile: SavedNetworkView) -> str:
+    return "Connecté" if profile.active else "Connecter"
+
+
+def bluetooth_device_action(device: BluetoothDeviceView) -> str:
+    if not device.paired:
+        return "Pairer"
+    return "Déconnecter" if device.connected else "Connecter"
 
 
 def build_network_center_view(payload: Mapping[str, Any] | None) -> NetworkCenterView:
@@ -100,6 +154,12 @@ def build_network_center_view(payload: Mapping[str, Any] | None) -> NetworkCente
         error = _mapping(section.get("error"))
         if error.get("message"):
             errors.append(_backend_error_text(error))
+    radio_error = _mapping(wifi.get("radio_error"))
+    if radio_error.get("message"):
+        errors.append(_backend_error_text(radio_error))
+    for item in _mappings(bluetooth.get("device_state_errors")):
+        if item.get("message"):
+            errors.append(_backend_error_text(item))
     wifi_interfaces = tuple(_interface_view(item) for item in _mappings(wifi.get("interfaces")))
     lan_interfaces = tuple(_interface_view(item) for item in _mappings(lan.get("interfaces")))
     active_connections = {item.connection for item in wifi_interfaces if item.connection}
@@ -108,6 +168,7 @@ def build_network_center_view(payload: Mapping[str, Any] | None) -> NetworkCente
             ssid=str(item.get("ssid") or "Réseau masqué"),
             bssid=str(item.get("bssid") or ""),
             signal=_safe_signal(item.get("signal")),
+            frequency_mhz=_optional_int(item.get("frequency_mhz")),
             channel_band=_channel_band(item),
             security=str(item.get("security") or "INCONNU"),
             active=bool(item.get("active", False)),
@@ -122,6 +183,7 @@ def build_network_center_view(payload: Mapping[str, Any] | None) -> NetworkCente
             ssid=str(current_payload.get("ssid") or "Réseau masqué"),
             bssid=str(current_payload.get("bssid") or ""),
             signal=_safe_signal(current_payload.get("signal")),
+            frequency_mhz=_optional_int(current_payload.get("frequency_mhz")),
             channel_band=_channel_band(current_payload),
             security=str(current_payload.get("security") or "INCONNU"),
             active=True,
@@ -130,6 +192,7 @@ def build_network_center_view(payload: Mapping[str, Any] | None) -> NetworkCente
     return NetworkCenterView(
         status=str(root.get("status") or "UNAVAILABLE").upper(),
         wifi_available=bool(wifi.get("available", False)),
+        wifi_radio_enabled=_optional_bool(wifi.get("radio_enabled")),
         wifi_interfaces=wifi_interfaces,
         access_points=access_points,
         current_wifi=current_wifi,
@@ -259,6 +322,19 @@ def _safe_signal(value: object) -> int:
         return max(0, min(100, int(value)))
     except (TypeError, ValueError):
         return 0
+
+
+def _optional_int(value: object) -> int | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _optional_bool(value: object) -> bool | None:
+    return value if isinstance(value, bool) else None
 
 
 def _mapping(value: object) -> Mapping[str, Any]:

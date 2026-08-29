@@ -194,6 +194,26 @@ class BlueZBackend:
             if controller.address
             else ()
         )
+        if devices:
+            paired, paired_error = self._safe_filtered_addresses("Paired")
+            trusted, trusted_error = self._safe_filtered_addresses("Trusted")
+            connected, connected_error = self._safe_filtered_addresses("Connected")
+            devices = tuple(
+                replace(
+                    device,
+                    paired=device.address in paired if paired is not None else device.paired,
+                    trusted=device.address in trusted if trusted is not None else device.trusted,
+                    connected=device.address in connected if connected is not None else device.connected,
+                )
+                for device in devices
+            )
+            device_state_errors = tuple(
+                error
+                for error in (paired_error, trusted_error, connected_error)
+                if error is not None
+            )
+        else:
+            device_state_errors = ()
         return {
             "status": "AVAILABLE" if controller.address else "UNAVAILABLE",
             "backend": self.backend_name,
@@ -203,6 +223,7 @@ class BlueZBackend:
                 **({"error": rfkill_error} if rfkill_error else {}),
             },
             "devices": [item.to_dict() for item in devices],
+            **({"device_state_errors": list(device_state_errors)} if device_state_errors else {}),
         }
 
     def scan(self, duration: int = 8) -> tuple[BluetoothDevice, ...]:
@@ -265,6 +286,23 @@ class BlueZBackend:
             6,
         )
         return parse_bluetooth_device(output, normalized)
+
+    def _filtered_addresses(self, property_name: str) -> set[str]:
+        output = self._run(
+            ("bluetoothctl", "--timeout", "4", "devices", property_name),
+            f"devices.{property_name.casefold()}",
+            6,
+        )
+        return {address for address, _name in parse_scan_addresses(output)}
+
+    def _safe_filtered_addresses(
+        self,
+        property_name: str,
+    ) -> tuple[set[str] | None, dict[str, Any] | None]:
+        try:
+            return self._filtered_addresses(property_name), None
+        except NetworkBackendError as exc:
+            return None, exc.to_dict()
 
     def set_powered(self, powered: bool) -> dict[str, Any]:
         if powered:

@@ -24,13 +24,19 @@ class FakeNetworkManager:
     def __init__(self):
         self.password_seen = None
         self.fail_status = None
+        self.wifi_enabled = True
 
     def status(self):
         if self.fail_status:
             raise self.fail_status
         return {
             "status": "AVAILABLE",
-            "wifi": {"available": True, "interfaces": [], "saved": []},
+            "wifi": {
+                "available": True,
+                "radio_enabled": self.wifi_enabled,
+                "interfaces": [],
+                "saved": [],
+            },
             "lan": {"available": False, "interfaces": [], "profiles": []},
         }
 
@@ -38,6 +44,10 @@ class FakeNetworkManager:
         return (
             WifiAccessPoint("Home", "AA:BB:CC:DD:EE:FF", 90, 2412, 1, "2.4 GHz", "WPA2"),
         )
+
+    def set_wifi_enabled(self, enabled):
+        self.wifi_enabled = enabled
+        return {"operation": "wifi.radio.set", "enabled": enabled}
 
     def connect_wifi(self, **kwargs):
         password = kwargs["password"]
@@ -145,6 +155,18 @@ class NetworkServiceTests(unittest.TestCase):
         self.assertEqual(scan.result["count"], 1)
         self.assertEqual(manager.scan_calls, 1)
         self.assertEqual(updated["wifi"]["access_points"][0]["ssid"], "Home")
+
+    def test_wifi_radio_action_requires_confirmation_and_refreshes_state(self):
+        with self.assertRaises(ValueError):
+            self.service.submit_wifi_power(False, acknowledge_disconnect=False)
+
+        disabled = self.wait(
+            self.service.submit_wifi_power(False, acknowledge_disconnect=True)
+        )
+        snapshot = self.service.snapshot()
+
+        self.assertEqual(disabled.state, JobState.SUCCEEDED)
+        self.assertFalse(snapshot["wifi"]["radio_enabled"])
 
     def test_snapshot_reconciles_scan_cache_with_current_wifi_after_switch(self):
         class SwitchingManager(FakeNetworkManager):
@@ -382,6 +404,45 @@ class NetworkServiceTests(unittest.TestCase):
         self.wait(service.submit_bluetooth_remove(bluez.device.address))
         self.assertEqual(service.snapshot()["bluetooth"]["devices"], [])
 
+    def test_authoritative_bluetooth_state_overrides_stale_scan_cache(self):
+        class CurrentBlueZ(FakeBlueZ):
+            def status(self):
+                payload = super().status()
+                payload["devices"] = [
+                    BluetoothDevice(
+                        "11:22:33:44:55:66",
+                        "Headphones",
+                        paired=True,
+                        trusted=True,
+                        connected=False,
+                    ).to_dict()
+                ]
+                return payload
+
+            def scan(self, duration):
+                return (
+                    BluetoothDevice(
+                        "11:22:33:44:55:66",
+                        "Headphones",
+                        rssi=-44,
+                        paired=True,
+                        trusted=True,
+                        connected=True,
+                    ),
+                )
+
+        service = NetworkService(
+            self.runtime,
+            network_manager=self.network_manager,
+            bluez=CurrentBlueZ(),
+        )
+        self.wait(service.submit_bluetooth_scan(3))
+
+        device = service.snapshot()["bluetooth"]["devices"][0]
+
+        self.assertFalse(device["connected"])
+        self.assertEqual(device["rssi"], -44)
+
     def test_removed_bluetooth_device_stays_hidden_until_explicit_rescan(self):
         class StickyBlueZ(FakeBlueZ):
             def __init__(self):
@@ -449,6 +510,7 @@ class NetworkServiceTests(unittest.TestCase):
             )
         )
         unblock = self.wait(controller.unblock_bluetooth())
+        wifi = self.wait(controller.set_wifi_power(False, confirmed=True))
         confirmation = BluetoothPairingConfirmation()
         confirmed = self.wait(
             controller.pair_bluetooth(
@@ -463,6 +525,7 @@ class NetworkServiceTests(unittest.TestCase):
         self.assertTrue(confirmation.closed)
         self.assertEqual(lan.state, JobState.SUCCEEDED)
         self.assertEqual(unblock.state, JobState.SUCCEEDED)
+        self.assertEqual(wifi.state, JobState.SUCCEEDED)
         self.assertEqual(unblock.result["status"], "UNBLOCKED")
 
 

@@ -33,7 +33,9 @@ from app.ui.navigation import NAVIGATION_ITEMS, NavigationState, ScreenId
 from app.ui.network_screen import NetworkScreen
 from app.ui.preferences import UISettings, UISettingsStore
 from app.ui.theme import configure_osyn_theme
+from app.ui.usb_screen import USBScreen
 from app.ui.viewmodels import UISnapshot
+from app.usb.controller import USBActionController
 
 
 SCREEN_TITLES = {
@@ -56,6 +58,7 @@ class OSYNWindow:
         fullscreen: bool = False,
         hide_cursor: bool = False,
         network_actions: NetworkActionController | None = None,
+        usb_actions: USBActionController | None = None,
         settings_store: UISettingsStore | None = None,
         ui_settings: UISettings | None = None,
         file_explorer: FileExplorer | None = None,
@@ -65,6 +68,7 @@ class OSYNWindow:
             raise ValueError("refresh_ms doit etre compris entre 500 et 60000")
         self.controller = controller
         self.network_actions = network_actions
+        self.usb_actions = usb_actions
         self.refresh_ms = refresh_ms
         self.settings_store = settings_store or UISettingsStore()
         self.settings = ui_settings or self.settings_store.load()
@@ -91,11 +95,11 @@ class OSYNWindow:
         self._build_layout()
         self._select_screen(ScreenId.HOME)
         self._tick_clock()
-        self.root.protocol("WM_DELETE_WINDOW", self.root.destroy)
+        self.root.protocol("WM_DELETE_WINDOW", self._close_window)
         self.controller.request_refresh()
         self._poll_handle = self.root.after(80, self._poll_refresh)
         if auto_close_ms is not None:
-            self.root.after(auto_close_ms, self.root.destroy)
+            self.root.after(auto_close_ms, self._close_window)
 
     def _build_layout(self) -> None:
         shell = ttk.Frame(self.root, style="Root.TFrame")
@@ -133,7 +137,11 @@ class OSYNWindow:
         container.rowconfigure(0, weight=1)
         container.columnconfigure(0, weight=1)
         home = HomeScreen(container, self.settings)
-        network = NetworkScreen(container, self.network_actions)
+        network = NetworkScreen(
+            container,
+            self.network_actions,
+            request_refresh=self.controller.request_refresh,
+        )
         settings = SettingsScreen(
             container,
             self.settings,
@@ -154,14 +162,11 @@ class OSYNWindow:
             ),
             ScreenId.NETWORK: network,
             ScreenId.WIRELESS: WirelessScreen(container, self._open_network),
-            ScreenId.USB: PlaceholderScreen(
+            ScreenId.USB: USBScreen(
                 container,
-                eyebrow="LOCAL HARDWARE",
-                title="USB workspace",
-                message=(
-                    "USB devices remain passive candidates. OSYN does not open a port or "
-                    "declare hardware available until a future driver completes its handshake."
-                ),
+                self.usb_actions,
+                open_files=self._open_files,
+                request_refresh=self.controller.request_refresh,
             ),
             ScreenId.SETTINGS: settings,
         }
@@ -212,6 +217,12 @@ class OSYNWindow:
             network.select_section(section)
         self._select_screen(ScreenId.NETWORK)
 
+    def _open_files(self, path: str) -> None:
+        files = self._screens[ScreenId.FILES]
+        if isinstance(files, FilesScreen):
+            files.navigate(path)
+        self._select_screen(ScreenId.FILES)
+
     def _persist_appearance(self, settings: UISettings) -> UISettings:
         applied = self.settings_store.save(settings)
         self.settings = applied
@@ -254,7 +265,16 @@ class OSYNWindow:
                 )
             else:
                 self._system_state_label.configure(text="DATA UNAVAILABLE")
-            self._next_refresh = time.monotonic() + self.refresh_ms / 1000
+            active_action = (
+                result.snapshot is not None
+                and any(
+                    job.state in {"RUNNING", "QUEUED"}
+                    and job.name.startswith(("network.", "usb."))
+                    for job in result.snapshot.jobs
+                )
+            )
+            interval = 0.3 if active_action else self.refresh_ms / 1000
+            self._next_refresh = time.monotonic() + interval
         if time.monotonic() >= self._next_refresh:
             if self.controller.request_refresh():
                 self._next_refresh = time.monotonic() + self.refresh_ms / 1000
@@ -287,7 +307,18 @@ class OSYNWindow:
         }
 
     def run(self) -> None:
-        self.root.mainloop()
+        try:
+            self.root.mainloop()
+        finally:
+            files = self._screens.get(ScreenId.FILES)
+            if isinstance(files, FilesScreen):
+                files.close()
+
+    def _close_window(self) -> None:
+        files = self._screens.get(ScreenId.FILES)
+        if isinstance(files, FilesScreen):
+            files.close()
+        self.root.destroy()
 
 
 def _default_file_explorer() -> FileExplorer:

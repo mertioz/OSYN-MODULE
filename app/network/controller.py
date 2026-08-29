@@ -18,6 +18,12 @@ class NetworkActionController:
     def scan_wifi(self) -> JobRecord:
         return self.service.submit_wifi_scan()
 
+    def set_wifi_power(self, enabled: bool, *, confirmed: bool) -> JobRecord:
+        return self.service.submit_wifi_power(
+            enabled,
+            acknowledge_disconnect=confirmed,
+        )
+
     def connect_wifi(
         self,
         *,

@@ -1,14 +1,23 @@
 from __future__ import annotations
 
 import math
+import queue
 import tkinter as tk
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 from tkinter import filedialog, ttk
 from typing import Callable
 
 from app.filesystem.explorer import DirectoryView, FileEntryView, FileExplorer
-from app.ui.components import Card, EmptyState, ScrollableFrame, StatusBadge, clear_children
+from app.ui.components import (
+    Card,
+    DetailsDialog,
+    EmptyState,
+    ScrollableFrame,
+    StatusBadge,
+    clear_children,
+)
 from app.ui.design import THEME_PALETTES, ThemePalette, theme_palette
 from app.ui.preferences import BUILTIN_WALLPAPERS, UISettings
 from app.ui.viewmodels import UISnapshot
@@ -148,69 +157,242 @@ class FilesScreen(ttk.Frame):
     def __init__(self, parent, explorer: FileExplorer) -> None:
         super().__init__(parent, style="Root.TFrame", padding=(22, 8, 22, 12))
         self.explorer = explorer
+        self._entries: dict[str, FileEntryView] = {}
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="osyn-files")
+        self._results: queue.Queue[DirectoryView] = queue.Queue(maxsize=1)
+        self._pending = False
+        self._queued_operation: Callable[[], DirectoryView] | None = None
+        self._closed = False
+        self._poll_handle: str | None = None
         self.columnconfigure(0, weight=1)
         self.rowconfigure(2, weight=1)
         controls = ttk.Frame(self, style="Root.TFrame")
         controls.grid(row=0, column=0, sticky="ew", pady=(0, 8))
-        controls.columnconfigure(2, weight=1)
+        controls.columnconfigure(4, weight=1)
         self._back = ttk.Button(controls, text="← Back", style="Touch.TButton", command=self._go_back)
         self._back.grid(row=0, column=0, padx=(0, 7))
         self._up = ttk.Button(controls, text="↑ Up", style="Touch.TButton", command=self._go_up)
-        self._up.grid(row=0, column=1, padx=(0, 12))
+        self._up.grid(row=0, column=1, padx=(0, 7))
+        self._home = ttk.Button(controls, text="Home", style="Touch.TButton", command=self._go_home)
+        self._home.grid(row=0, column=2, padx=(0, 7))
+        self._root_button = ttk.Button(controls, text="/ Root", style="Touch.TButton", command=self._go_root)
+        self._root_button.grid(row=0, column=3, padx=(0, 12))
         self._path = ttk.Label(controls, style="ScreenMeta.TLabel", anchor="w")
-        self._path.grid(row=0, column=2, sticky="ew")
+        self._path.grid(row=0, column=4, sticky="ew")
         self._message = ttk.Label(self, style="ScreenMeta.TLabel")
         self._message.grid(row=1, column=0, sticky="ew", pady=(0, 5))
-        self._scroll = ScrollableFrame(self)
-        self._scroll.grid(row=2, column=0, sticky="nsew")
-        self._show(self.explorer.view())
+        table = ttk.Frame(self, style="Root.TFrame")
+        table.grid(row=2, column=0, sticky="nsew")
+        table.rowconfigure(0, weight=1)
+        table.columnconfigure(0, weight=1)
+        self._tree = ttk.Treeview(
+            table,
+            columns=("name", "kind", "size", "modified", "permissions"),
+            show="headings",
+            style="OSYN.Treeview",
+            selectmode="browse",
+        )
+        headings = (
+            ("name", "Nom", 330),
+            ("kind", "Type", 95),
+            ("size", "Taille", 85),
+            ("modified", "Modifié", 155),
+            ("permissions", "Droits", 110),
+        )
+        for identifier, label, width in headings:
+            self._tree.heading(identifier, text=label)
+            self._tree.column(identifier, width=width, minwidth=60, stretch=identifier == "name")
+        scrollbar = ttk.Scrollbar(
+            table,
+            orient="vertical",
+            command=self._tree.yview,
+            style="OSYN.Vertical.TScrollbar",
+        )
+        self._tree.configure(yscrollcommand=scrollbar.set)
+        self._tree.grid(row=0, column=0, sticky="nsew")
+        scrollbar.grid(row=0, column=1, sticky="ns", padx=(6, 0))
+        self._tree.bind("<<TreeviewSelect>>", self._selection_changed)
+        self._tree.bind("<Double-Button-1>", lambda _event: self._open_selected())
+        actions = ttk.Frame(self, style="Root.TFrame")
+        actions.grid(row=3, column=0, sticky="ew", pady=(7, 0))
+        actions.columnconfigure(0, weight=1)
+        self._open_button = ttk.Button(
+            actions, text="Ouvrir", style="Accent.TButton", command=self._open_selected
+        )
+        self._open_button.grid(row=0, column=1, padx=(7, 0))
+        self._details_button = ttk.Button(
+            actions, text="Détails", style="Touch.TButton", command=self._show_details
+        )
+        self._details_button.grid(row=0, column=2, padx=(7, 0))
+        self._request(self.explorer.view)
+        self._poll_handle = self.after(80, self._poll_results)
 
     def render(self, _snapshot: UISnapshot) -> None:
         return
 
     def _go_back(self) -> None:
-        self._show(self.explorer.back())
+        self._request(self.explorer.back)
 
     def _go_up(self) -> None:
-        self._show(self.explorer.up())
+        self._request(self.explorer.up)
 
-    def _open(self, entry: FileEntryView) -> None:
-        if entry.is_directory:
-            self._show(self.explorer.open_directory(entry.path))
+    def _go_home(self) -> None:
+        self._request(self.explorer.go_home)
+
+    def _go_root(self) -> None:
+        self._request(self.explorer.go_root)
+
+    def navigate(self, path: str | Path) -> None:
+        self._request(lambda: self.explorer.open_directory(path))
+
+    def _selected(self) -> FileEntryView | None:
+        selected = self._tree.selection()
+        return self._entries.get(selected[0]) if selected else None
+
+    def _selection_changed(self, _event=None) -> None:
+        entry = self._selected()
+        self._open_button.state(("!disabled",) if entry and entry.can_open_directory else ("disabled",))
+        self._details_button.state(("!disabled",) if entry else ("disabled",))
+        if entry is not None:
+            self._message.configure(
+                text=f"{entry.name} · {_kind_label(entry.kind)} · {entry.owner}:{entry.group} · {entry.permissions}"
+            )
+
+    def _open_selected(self) -> None:
+        entry = self._selected()
+        if entry is not None and entry.can_open_directory:
+            self._request(lambda: self.explorer.open_directory(entry.path))
+
+    def _show_details(self) -> None:
+        entry = self._selected()
+        if entry is None:
             return
-        permissions = "lecture" if entry.readable else "lecture refusée"
-        if entry.writable:
-            permissions += " · écriture"
-        self._message.configure(
-            text=f"{entry.name} · {_kind_label(entry.kind)} · {_format_size(entry.size_bytes)} · "
-            f"{entry.modified_at} · {permissions}"
+        DetailsDialog.show(
+            self,
+            entry.name,
+            str(entry.path),
+            (
+                (
+                    "Fichier",
+                    (
+                        ("Type", _kind_label(entry.kind)),
+                        ("Taille", _format_size(entry.size_bytes)),
+                        ("Modifié", entry.modified_at),
+                        ("Droits", entry.permissions),
+                        ("Propriétaire", entry.owner),
+                        ("Groupe", entry.group),
+                        ("Lecture", entry.readable),
+                        ("Écriture", entry.writable),
+                        ("Masqué", entry.hidden),
+                        ("Point de montage", entry.mount_point),
+                        ("Cible lien", entry.symlink_target),
+                        ("Lien cassé", entry.broken_symlink),
+                    ),
+                ),
+            ),
         )
+
+    def _request(self, operation: Callable[[], DirectoryView]) -> None:
+        if self._closed or self._pending:
+            if not self._closed:
+                self._queued_operation = operation
+            return
+        self._pending = True
+        self._message.configure(text="Chargement du dossier…")
+        self._set_navigation_enabled(False)
+        self._executor.submit(self._load, operation)
+
+    def _load(self, operation: Callable[[], DirectoryView]) -> None:
+        try:
+            view = operation()
+        except Exception as exc:
+            view = DirectoryView(
+                root=self.explorer.root,
+                home=self.explorer.home,
+                current=self.explorer.current,
+                entries=(),
+                can_go_back=False,
+                can_go_up=self.explorer.current != self.explorer.root,
+                error=f"{type(exc).__name__}: {exc}",
+            )
+        try:
+            self._results.put_nowait(view)
+        except queue.Full:
+            try:
+                self._results.get_nowait()
+            except queue.Empty:
+                pass
+            self._results.put_nowait(view)
+
+    def _poll_results(self) -> None:
+        try:
+            view = self._results.get_nowait()
+        except queue.Empty:
+            view = None
+        if view is not None:
+            self._pending = False
+            self._show(view)
+            queued = self._queued_operation
+            self._queued_operation = None
+            if queued is not None:
+                self._request(queued)
+        if not self._closed:
+            try:
+                self._poll_handle = self.after(80, self._poll_results)
+            except tk.TclError:
+                self._poll_handle = None
 
     def _show(self, view: DirectoryView) -> None:
         self._path.configure(text=view.relative_path)
+        self._set_navigation_enabled(True)
         self._back.state(("!disabled",) if view.can_go_back else ("disabled",))
         self._up.state(("!disabled",) if view.can_go_up else ("disabled",))
+        self._home.state(("!disabled",) if view.can_go_home else ("disabled",))
+        self._root_button.state(("!disabled",) if view.current != view.root else ("disabled",))
         if view.error:
-            self._message.configure(text=f"Indisponible · {view.error}")
+            self._message.configure(text=view.error)
         elif view.truncated:
             self._message.configure(text=f"Affichage limité aux {len(view.entries)} premiers éléments")
         else:
-            self._message.configure(text=f"{len(view.entries)} élément(s) · navigation locale uniquement")
-        clear_children(self._scroll.content)
-        if not view.entries:
-            EmptyState(
-                self._scroll.content, "Dossier vide", "Aucun élément accessible dans ce dossier."
-            ).pack(fill="x")
-        for entry in view.entries:
-            marker = "DIR" if entry.is_directory else "FILE" if entry.kind == "file" else "LINK"
-            detail = f"{_kind_label(entry.kind)} · {_format_size(entry.size_bytes)} · {entry.modified_at}"
-            ttk.Button(
-                self._scroll.content,
-                text=f"{marker:<4}   {entry.name}\n         {detail}",
-                style="FileRow.TButton",
-                command=lambda selected=entry: self._open(selected),
-            ).pack(fill="x", pady=(0, 6))
-        self._scroll.refresh_input_bindings()
+            self._message.configure(text=f"{len(view.entries)} élément(s) · fichiers masqués inclus")
+        self._tree.delete(*self._tree.get_children())
+        self._entries.clear()
+        for index, entry in enumerate(view.entries):
+            identifier = f"entry-{index}"
+            self._entries[identifier] = entry
+            name = f"↗ {entry.name}" if entry.kind == "symlink" else entry.name
+            if entry.mount_point:
+                name = f"⏏ {name}"
+            self._tree.insert(
+                "",
+                "end",
+                iid=identifier,
+                values=(
+                    name,
+                    _kind_label(entry.kind),
+                    _format_size(entry.size_bytes),
+                    entry.modified_at,
+                    entry.permissions,
+                ),
+            )
+        self._open_button.state(("disabled",))
+        self._details_button.state(("disabled",))
+
+    def _set_navigation_enabled(self, enabled: bool) -> None:
+        state = ("!disabled",) if enabled else ("disabled",)
+        for button in (self._back, self._up, self._home, self._root_button):
+            button.state(state)
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        if self._poll_handle is not None:
+            try:
+                self.after_cancel(self._poll_handle)
+            except tk.TclError:
+                pass
+        self._executor.shutdown(wait=False, cancel_futures=True)
 
 
 class PlaceholderScreen(ttk.Frame):
@@ -429,5 +611,6 @@ def _kind_label(kind: str) -> str:
         "directory": "Folder",
         "file": "File",
         "link": "Link",
+        "symlink": "Lien",
         "unavailable": "Unavailable",
     }.get(kind, "Item")

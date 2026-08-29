@@ -1,6 +1,13 @@
 import unittest
 
-from app.ui.network_viewmodels import build_network_center_view
+from app.ui.network_viewmodels import (
+    bluetooth_control_presentation,
+    bluetooth_device_action,
+    build_network_center_view,
+    saved_network_action,
+    wifi_access_point_action,
+    wifi_control_presentation,
+)
 
 
 class NetworkViewModelTests(unittest.TestCase):
@@ -10,6 +17,7 @@ class NetworkViewModelTests(unittest.TestCase):
                 "status": "AVAILABLE",
                 "wifi": {
                     "available": True,
+                    "radio_enabled": True,
                     "interfaces": [
                         {
                             "name": "wlan0",
@@ -57,6 +65,7 @@ class NetworkViewModelTests(unittest.TestCase):
                             "icon": "input-mouse",
                             "paired": True,
                             "trusted": True,
+                            "connected": True,
                             "blocked": False,
                             "uuids": ["180f"],
                             "manufacturer_data": {"0x004c": "01"},
@@ -100,6 +109,32 @@ class NetworkViewModelTests(unittest.TestCase):
         self.assertEqual(view.lan_interfaces[0].name, "enx123")
         self.assertEqual(view.lan_interfaces[0].ip_method, "AUTO")
         self.assertEqual(view.bluetooth.state, "POWERED_ON")
+        self.assertEqual(wifi_control_presentation(view).label, "CONNECTÉ")
+        self.assertEqual(wifi_access_point_action(view.access_points[0]), "Connecté")
+        self.assertEqual(saved_network_action(view.saved_wifi[0]), "Connecté")
+        self.assertEqual(bluetooth_device_action(view.bluetooth_devices[0]), "Déconnecter")
+
+    def test_wifi_enabled_disabled_and_connected_presentations(self):
+        cases = (
+            (False, None, "DÉSACTIVÉ", "Activer"),
+            (True, None, "ACTIVÉ", "Désactiver"),
+            (True, "connected", "CONNECTÉ", "Désactiver"),
+        )
+        for enabled, state, label, action in cases:
+            with self.subTest(label=label):
+                interfaces = [] if state is None else [{"name": "wlan0", "state": state}]
+                view = build_network_center_view(
+                    {
+                        "wifi": {
+                            "available": True,
+                            "radio_enabled": enabled,
+                            "interfaces": interfaces,
+                        }
+                    }
+                )
+                presentation = wifi_control_presentation(view)
+                self.assertEqual(presentation.label, label)
+                self.assertEqual(presentation.action, action)
 
     def test_maps_all_explicit_bluetooth_controller_states(self):
         cases = (
@@ -141,6 +176,15 @@ class NetworkViewModelTests(unittest.TestCase):
                     view.bluetooth.hard_blocked,
                     state == "HARD_BLOCKED",
                 )
+                presentation = bluetooth_control_presentation(view.bluetooth)
+                expected = {
+                    "POWERED_ON": ("ACTIVÉ", "Éteindre"),
+                    "POWERED_OFF": ("DÉSACTIVÉ", "Allumer"),
+                    "SOFT_BLOCKED": ("BLOCAGE LOGICIEL", "Débloquer"),
+                    "HARD_BLOCKED": ("BLOCAGE MATÉRIEL", None),
+                    "UNAVAILABLE": ("INDISPONIBLE", None),
+                }[state]
+                self.assertEqual((presentation.label, presentation.action), expected)
 
     def test_absent_hardware_and_errors_have_clear_empty_state(self):
         view = build_network_center_view(

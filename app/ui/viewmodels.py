@@ -8,6 +8,7 @@ from typing import Any
 
 from app.ui.design import StatusVisual, normalize_status, status_visual
 from app.ui.network_viewmodels import NetworkCenterView, build_network_center_view
+from app.ui.usb_viewmodels import USBCenterView, build_usb_center_view
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,6 +102,7 @@ class UISnapshot:
     events: tuple[EventView, ...]
     system_panels: tuple[PanelView, ...]
     network: NetworkCenterView
+    usb: USBCenterView
     battery: BatteryView
     simulation_enabled: bool
 
@@ -114,6 +116,7 @@ def build_ui_snapshot(
     events_payload: Mapping[str, Any],
     config_payload: Mapping[str, Any],
     network_payload: Mapping[str, Any] | None = None,
+    usb_payload: Mapping[str, Any] | None = None,
     battery_payload: Mapping[str, Any] | None = None,
     now: datetime | None = None,
 ) -> UISnapshot:
@@ -179,6 +182,7 @@ def build_ui_snapshot(
             config=config_payload,
         ),
         network=build_network_center_view(network_payload),
+        usb=build_usb_center_view(usb_payload),
         battery=battery,
         simulation_enabled=simulation_enabled,
     )

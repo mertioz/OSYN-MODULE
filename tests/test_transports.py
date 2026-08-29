@@ -70,6 +70,25 @@ class SerialTransportTests(unittest.TestCase):
             write_timeout=0.5,
         )
 
+    def test_open_forwards_non_default_serial_format(self):
+        connection = FakeSerialConnection()
+        factory = Mock(return_value=connection)
+        transport = SerialTransport(
+            "COM7",
+            baudrate=19200,
+            timeout=0.5,
+            bytesize=7,
+            parity="E",
+            stopbits=2,
+            serial_factory=factory,
+        )
+
+        transport.open()
+
+        self.assertEqual(factory.call_args.kwargs["bytesize"], 7)
+        self.assertEqual(factory.call_args.kwargs["parity"], "E")
+        self.assertEqual(factory.call_args.kwargs["stopbits"], 2.0)
+
     def test_close_is_guaranteed_and_idempotent(self):
         connection = FakeSerialConnection()
         transport = SerialTransport("COM7", serial_factory=lambda **_kwargs: connection)

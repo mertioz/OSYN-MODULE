@@ -143,6 +143,48 @@ class BlueZActionTests(unittest.TestCase):
         self.assertTrue(status["controller"]["soft_blocked"])
         self.assertFalse(status["controller"]["hard_blocked"])
 
+    def test_status_uses_authoritative_filtered_device_states(self):
+        device = "Device AA:BB:CC:DD:EE:FF Headphones\n"
+        runner = FakeRunner(
+            (
+                "Controller B8:27:EB:11:22:33 osyn [default]\n\tPowered: yes\n",
+                "0: hci0: Bluetooth\nSoft blocked: no\nHard blocked: no\n",
+                device,
+                device,
+                device,
+                device,
+            )
+        )
+
+        status = BlueZBackend(runner).status()
+        current = status["devices"][0]
+
+        self.assertTrue(current["paired"])
+        self.assertTrue(current["trusted"])
+        self.assertTrue(current["connected"])
+        self.assertEqual(
+            [call[0][-1] for call in runner.calls[-3:]],
+            ["Paired", "Trusted", "Connected"],
+        )
+
+    def test_filtered_state_failure_is_nonfatal_and_visible(self):
+        device = "Device AA:BB:CC:DD:EE:FF Headphones\n"
+        runner = FakeRunner(
+            (
+                "Controller B8:27:EB:11:22:33 osyn [default]\n\tPowered: yes\n",
+                "0: hci0: Bluetooth\nSoft blocked: no\nHard blocked: no\n",
+                device,
+                NetworkBackendError("COMMAND_FAILED", "BlueZ", "devices.paired", "unsupported filter"),
+                "",
+                "",
+            )
+        )
+
+        status = BlueZBackend(runner).status()
+
+        self.assertEqual(status["status"], "AVAILABLE")
+        self.assertEqual(status["device_state_errors"][0]["message"], "unsupported filter")
+
     def test_status_reports_hard_block_separately(self):
         runner = FakeRunner(
             (

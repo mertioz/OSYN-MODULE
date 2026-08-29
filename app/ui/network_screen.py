@@ -1,11 +1,19 @@
 from __future__ import annotations
 
 import tkinter as tk
+from collections.abc import Callable
 from tkinter import ttk
 
 from app.network.controller import NetworkActionController
 from app.network.models import BluetoothPairingConfirmation
-from app.ui.components import Card, EmptyState, ScrollableFrame, StatusBadge, clear_children
+from app.ui.components import (
+    Card,
+    DetailsDialog,
+    EmptyState,
+    ScrollableFrame,
+    StatusBadge,
+    clear_children,
+)
 from app.ui.design import MUTED
 from app.ui.network_viewmodels import (
     BluetoothDeviceView,
@@ -13,6 +21,11 @@ from app.ui.network_viewmodels import (
     NetworkInterfaceView,
     SavedNetworkView,
     WifiAccessPointView,
+    bluetooth_control_presentation,
+    bluetooth_device_action,
+    saved_network_action,
+    wifi_access_point_action,
+    wifi_control_presentation,
 )
 from app.ui.viewmodels import UISnapshot
 
@@ -24,9 +37,15 @@ WIFI_DISRUPTION_WARNING = (
 
 
 class NetworkScreen(ttk.Frame):
-    def __init__(self, parent, actions: NetworkActionController | None = None) -> None:
+    def __init__(
+        self,
+        parent,
+        actions: NetworkActionController | None = None,
+        request_refresh: Callable[[], bool] | None = None,
+    ) -> None:
         super().__init__(parent, style="Root.TFrame", padding=(18, 6, 18, 14))
         self.actions = actions
+        self.request_refresh = request_refresh
         self._section = "wifi"
         self._last_view: NetworkCenterView | None = None
         self._runtime_message = ""
@@ -104,12 +123,30 @@ class NetworkScreen(ttk.Frame):
         header = Card(self._scroll.content, padding=(14, 10))
         header.pack(fill="x", pady=(0, 8))
         header.columnconfigure(0, weight=1)
-        interface = view.wifi_interfaces[0] if view.wifi_interfaces else None
+        current = view.current_wifi
+        interface = next(
+            (
+                item
+                for item in view.wifi_interfaces
+                if current is not None and item.connection == current.ssid
+            ),
+            view.wifi_interfaces[0] if view.wifi_interfaces else None,
+        )
+        presentation = wifi_control_presentation(view)
         ttk.Label(header, text="Connexion Wi-Fi", style="CardTitle.TLabel").grid(row=0, column=0, sticky="w")
-        StatusBadge(header, "AVAILABLE" if interface and "connected" in interface.state else "UNAVAILABLE", "CONNECTÉ" if interface and "connected" in interface.state else "DÉCONNECTÉ").grid(row=0, column=1, padx=6)
-        ttk.Button(header, text="Scanner", style="Accent.TButton", command=self._wifi_scan).grid(row=0, column=2, padx=(4, 0))
+        StatusBadge(header, presentation.status, presentation.label).grid(row=0, column=1, padx=6)
+        scan = ttk.Button(header, text="Scanner", style="Accent.TButton", command=self._wifi_scan)
+        scan.grid(row=0, column=2, padx=(4, 0))
+        if view.wifi_radio_enabled is False:
+            scan.state(["disabled"])
+        if presentation.action is not None:
+            ttk.Button(
+                header,
+                text=presentation.action,
+                style="Touch.TButton",
+                command=lambda: self._wifi_power(view.wifi_radio_enabled is not True),
+            ).grid(row=0, column=3, padx=(4, 0))
         if interface:
-            current = view.current_wifi
             radio = (
                 f" · {current.signal}% · {current.security} · {current.channel_band} · {current.bssid}"
                 if current is not None
@@ -121,52 +158,75 @@ class NetworkScreen(ttk.Frame):
                 style="Muted.TLabel",
                 wraplength=620,
             ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(6, 0))
-            if "connected" in interface.state:
-                ttk.Button(header, text="Déconnecter", style="Touch.TButton", command=lambda: self._wifi_disconnect(interface.name)).grid(row=1, column=2, padx=(4, 0), pady=(5, 0))
+            if current is not None:
+                ttk.Button(
+                    header,
+                    text="Détails",
+                    style="Touch.TButton",
+                    command=lambda: self._wifi_details(current, interface),
+                ).grid(row=1, column=2, padx=(4, 0), pady=(5, 0))
+            if "connected" in interface.state.casefold():
+                ttk.Button(header, text="Déconnecter", style="Touch.TButton", command=lambda: self._wifi_disconnect(interface.name)).grid(row=1, column=3, padx=(4, 0), pady=(5, 0))
         if not view.wifi_available:
             EmptyState(self._scroll.content, "Wi-Fi indisponible", "Aucune interface Wi-Fi gérée par NetworkManager.").pack(fill="x", pady=(0, 8))
         for access_point in view.access_points:
-            self._wifi_card(access_point, interface).pack(fill="x", pady=(0, 7))
+            self._wifi_card(access_point, interface, view.wifi_radio_enabled).pack(fill="x", pady=(0, 7))
         if not view.access_points and view.wifi_available:
             EmptyState(self._scroll.content, "Aucun réseau scanné", "Touchez Scanner pour rechercher les réseaux voisins.").pack(fill="x", pady=(0, 8))
         if view.saved_wifi:
             ttk.Label(self._scroll.content, text="Réseaux enregistrés", style="SectionTitle.TLabel").pack(anchor="w", pady=(8, 6))
             for profile in view.saved_wifi:
-                self._saved_wifi_card(profile, interface).pack(fill="x", pady=(0, 7))
+                self._saved_wifi_card(profile, interface, view.wifi_radio_enabled).pack(fill="x", pady=(0, 7))
 
-    def _wifi_card(self, access_point: WifiAccessPointView, interface: NetworkInterfaceView | None) -> Card:
+    def _wifi_card(
+        self,
+        access_point: WifiAccessPointView,
+        interface: NetworkInterfaceView | None,
+        radio_enabled: bool | None,
+    ) -> Card:
         card = Card(self._scroll.content, padding=(14, 9))
         card.columnconfigure(0, weight=1)
         ttk.Label(card, text=access_point.ssid, style="CardTitle.TLabel").grid(row=0, column=0, sticky="w")
-        StatusBadge(card, "AVAILABLE" if access_point.active else "UNKNOWN", "ACTIF" if access_point.active else f"{access_point.signal}%").grid(row=0, column=1, padx=5)
+        StatusBadge(card, "AVAILABLE" if access_point.active else "UNKNOWN", "CONNECTÉ" if access_point.active else f"{access_point.signal}%").grid(row=0, column=1, padx=5)
+        ttk.Button(
+            card,
+            text="Détails",
+            style="Touch.TButton",
+            command=lambda: self._wifi_details(access_point, interface),
+        ).grid(row=0, column=2, padx=4)
         button = ttk.Button(
             card,
-            text="Connecter",
+            text=wifi_access_point_action(access_point),
             style="Touch.TButton",
             command=lambda: self._wifi_connect(access_point, interface),
         )
-        button.grid(row=0, column=2)
-        if access_point.active:
+        button.grid(row=0, column=3)
+        if access_point.active or radio_enabled is False:
             button.state(["disabled"])
         ttk.Label(
             card,
             text=f"{access_point.security} · {access_point.channel_band} · {access_point.bssid}",
             style="Muted.TLabel",
-        ).grid(row=1, column=0, columnspan=3, sticky="w", pady=(5, 0))
+        ).grid(row=1, column=0, columnspan=4, sticky="w", pady=(5, 0))
         return card
 
-    def _saved_wifi_card(self, profile: SavedNetworkView, interface: NetworkInterfaceView | None) -> Card:
+    def _saved_wifi_card(
+        self,
+        profile: SavedNetworkView,
+        interface: NetworkInterfaceView | None,
+        radio_enabled: bool | None,
+    ) -> Card:
         card = Card(self._scroll.content, padding=(14, 9))
         card.columnconfigure(0, weight=1)
         ttk.Label(card, text=profile.ssid, style="CardTitle.TLabel").grid(row=0, column=0, sticky="w")
         activate = ttk.Button(
             card,
-            text="Activer",
+            text=saved_network_action(profile),
             style="Touch.TButton",
             command=lambda: self._activate_profile(profile, interface),
         )
         activate.grid(row=0, column=1, padx=4)
-        if profile.active:
+        if profile.active or radio_enabled is False:
             activate.state(["disabled"])
         forget = ttk.Button(
             card,
@@ -182,22 +242,20 @@ class NetworkScreen(ttk.Frame):
 
     def _render_bluetooth(self, view: NetworkCenterView) -> None:
         controller = view.bluetooth
-        state_visuals = {
-            "POWERED_ON": ("AVAILABLE", "ACTIF", "Contrôleur alimenté"),
-            "POWERED_OFF": ("DISABLED", "ÉTEINT", "Contrôleur disponible mais éteint"),
-            "SOFT_BLOCKED": ("ERROR", "BLOCAGE LOGICIEL", "rfkill logiciel actif; déblocage explicite possible"),
-            "HARD_BLOCKED": ("ERROR", "BLOCAGE MATÉRIEL", "rfkill matériel actif; aucun contournement logiciel"),
-            "UNAVAILABLE": ("UNAVAILABLE", "INDISPONIBLE", "État du contrôleur indisponible"),
+        presentation = bluetooth_control_presentation(controller)
+        state_hints = {
+            "POWERED_ON": "Contrôleur alimenté",
+            "POWERED_OFF": "Contrôleur disponible mais éteint",
+            "SOFT_BLOCKED": "rfkill logiciel actif; déblocage explicite possible",
+            "HARD_BLOCKED": "rfkill matériel actif; aucun contournement logiciel",
+            "UNAVAILABLE": "État du contrôleur indisponible",
         }
-        badge_status, badge_label, state_hint = state_visuals.get(
-            controller.state,
-            state_visuals["UNAVAILABLE"],
-        )
+        state_hint = state_hints.get(controller.state, state_hints["UNAVAILABLE"])
         header = Card(self._scroll.content, padding=(14, 10))
         header.pack(fill="x", pady=(0, 8))
         header.columnconfigure(0, weight=1)
         ttk.Label(header, text=controller.name, style="CardTitle.TLabel").grid(row=0, column=0, sticky="w")
-        StatusBadge(header, badge_status, badge_label).grid(row=0, column=1, padx=5)
+        StatusBadge(header, presentation.status, presentation.label).grid(row=0, column=1, padx=5)
         scan_button = ttk.Button(
             header,
             text="Scanner",
@@ -207,17 +265,17 @@ class NetworkScreen(ttk.Frame):
         scan_button.grid(row=0, column=2, padx=4)
         if controller.state != "POWERED_ON":
             scan_button.state(["disabled"])
-        if controller.state == "SOFT_BLOCKED":
+        if presentation.action == "Débloquer":
             ttk.Button(
                 header,
                 text="Débloquer",
                 style="Touch.TButton",
                 command=self._bluetooth_unblock,
             ).grid(row=0, column=3)
-        elif controller.state in {"POWERED_ON", "POWERED_OFF"}:
+        elif presentation.action in {"Allumer", "Éteindre"}:
             ttk.Button(
                 header,
-                text="Éteindre" if controller.powered else "Allumer",
+                text=presentation.action,
                 style="Touch.TButton",
                 command=lambda: self._bluetooth_power(not controller.powered),
             ).grid(row=0, column=3)
@@ -245,12 +303,12 @@ class NetworkScreen(ttk.Frame):
             ("Détails", lambda: BluetoothDetailsDialog.show(self, device)),
         ]
         if not device.paired:
-            action_specs.append(("Pairer", lambda: self._bluetooth_pair(device)))
+            action_specs.append((bluetooth_device_action(device), lambda: self._bluetooth_pair(device)))
         else:
             action_specs.extend(
                 (
                     (
-                        "Déconnecter" if device.connected else "Connecter",
+                        bluetooth_device_action(device),
                         lambda: self._bluetooth_connect(device, not device.connected),
                     ),
                     (
@@ -295,13 +353,14 @@ class NetworkScreen(ttk.Frame):
             card.columnconfigure(0, weight=1)
             ttk.Label(card, text=interface.name, style="CardTitle.TLabel").grid(row=0, column=0, sticky="w")
             StatusBadge(card, "AVAILABLE" if "connected" in interface.state else "UNAVAILABLE", interface.state.upper()).grid(row=0, column=1, padx=5)
-            ttk.Button(card, text="DHCP", command=lambda selected=interface: self._lan_dhcp(selected)).grid(row=0, column=2, padx=3)
-            ttk.Button(card, text="IP statique", command=lambda selected=interface: self._lan_static(selected)).grid(row=0, column=3)
+            ttk.Button(card, text="Détails", style="Touch.TButton", command=lambda selected=interface: self._lan_details(selected)).grid(row=0, column=2, padx=3)
+            ttk.Button(card, text="DHCP", style="Touch.TButton", command=lambda selected=interface: self._lan_dhcp(selected)).grid(row=0, column=3, padx=3)
+            ttk.Button(card, text="IP statique", style="Touch.TButton", command=lambda selected=interface: self._lan_static(selected)).grid(row=0, column=4)
             details = (
                 f"MAC {interface.mac}\nIPv4 {interface.ipv4} · IPv6 {interface.ipv6}\n"
                 f"Méthode {interface.ip_method} · Passerelle {interface.gateway}\nDNS {interface.dns}\nRoutes {interface.routes}"
             )
-            ttk.Label(card, text=details, style="Muted.TLabel", justify="left", wraplength=650).grid(row=1, column=0, columnspan=4, sticky="w", pady=(6, 0))
+            ttk.Label(card, text=details, style="Muted.TLabel", justify="left", wraplength=650).grid(row=1, column=0, columnspan=5, sticky="w", pady=(6, 0))
         if view.lan_profiles:
             ttk.Label(self._scroll.content, text="Profils Ethernet", style="SectionTitle.TLabel").pack(anchor="w", pady=(6, 6))
             for profile in view.lan_profiles:
@@ -309,11 +368,66 @@ class NetworkScreen(ttk.Frame):
                 card.pack(fill="x", pady=(0, 6))
                 card.columnconfigure(0, weight=1)
                 ttk.Label(card, text=profile.name, style="CardTitle.TLabel").grid(row=0, column=0, sticky="w")
-                ttk.Button(card, text="Activer", command=lambda selected=profile: self._lan_activate(selected, view.lan_interfaces)).grid(row=0, column=1, padx=4)
+                activate = ttk.Button(card, text="Connecté" if profile.active else "Activer", style="Touch.TButton", command=lambda selected=profile: self._lan_activate(selected, view.lan_interfaces))
+                activate.grid(row=0, column=1, padx=4)
+                if profile.active:
+                    activate.state(["disabled"])
                 ttk.Button(card, text="Oublier", command=lambda selected=profile: self._lan_forget(selected)).grid(row=0, column=2)
 
     def _wifi_scan(self) -> None:
         self._call(lambda: self.actions.scan_wifi() if self.actions else None, "Scan Wi-Fi soumis")
+
+    def _wifi_power(self, enabled: bool) -> None:
+        if not enabled and not TouchConfirmDialog.ask(
+            self,
+            "Désactiver la radio Wi-Fi ?",
+            WIFI_DISRUPTION_WARNING,
+        ):
+            return
+        self._call(
+            lambda: self.actions.set_wifi_power(
+                enabled,
+                confirmed=True,
+            ) if self.actions else None,
+            "Changement radio Wi-Fi soumis",
+        )
+
+    def _wifi_details(
+        self,
+        access_point: WifiAccessPointView,
+        interface: NetworkInterfaceView | None,
+    ) -> None:
+        active_interface = interface if access_point.active else None
+        DetailsDialog.show(
+            self,
+            access_point.ssid,
+            access_point.bssid,
+            (
+                (
+                    "Point d'accès Wi-Fi",
+                    (
+                        ("SSID", access_point.ssid),
+                        ("BSSID", access_point.bssid),
+                        ("État", "Connecté" if access_point.active else "Disponible"),
+                        ("Enregistré", access_point.saved),
+                        ("Interface", active_interface.name if active_interface else None),
+                        ("Signal", f"{access_point.signal}%"),
+                        ("Fréquence", f"{access_point.frequency_mhz} MHz" if access_point.frequency_mhz else None),
+                        ("Bande / canal", access_point.channel_band),
+                        ("Sécurité", access_point.security),
+                    ),
+                ),
+                (
+                    "Réseau actif",
+                    (
+                        ("IPv4", active_interface.ipv4 if active_interface else None),
+                        ("IPv6", active_interface.ipv6 if active_interface else None),
+                        ("Passerelle", active_interface.gateway if active_interface else None),
+                        ("DNS", active_interface.dns if active_interface else None),
+                    ),
+                ),
+            ),
+        )
 
     def _wifi_connect(self, access_point: WifiAccessPointView, interface: NetworkInterfaceView | None) -> None:
         if self.actions is None or interface is None:
@@ -398,6 +512,8 @@ class NetworkScreen(ttk.Frame):
             self._message.configure(
                 text=f"Pairing soumis · job #{result.id[:8].upper()}"
             )
+            if self.request_refresh is not None:
+                self.request_refresh()
         except Exception as exc:
             self._message.configure(text=f"Échec · {exc}")
             return
@@ -425,6 +541,30 @@ class NetworkScreen(ttk.Frame):
                 ),
                 "Profil DHCP soumis",
             )
+
+    def _lan_details(self, interface: NetworkInterfaceView) -> None:
+        DetailsDialog.show(
+            self,
+            interface.name,
+            interface.connection or "Interface réseau",
+            (
+                (
+                    "Interface LAN",
+                    (
+                        ("Interface", interface.name),
+                        ("MAC", interface.mac),
+                        ("État lien", interface.state),
+                        ("Profil", interface.connection),
+                        ("Méthode", interface.ip_method),
+                        ("IPv4", interface.ipv4),
+                        ("IPv6", interface.ipv6),
+                        ("Passerelle", interface.gateway),
+                        ("DNS", interface.dns),
+                        ("Routes", interface.routes),
+                    ),
+                ),
+            ),
+        )
 
     def _lan_static(self, interface: NetworkInterfaceView) -> None:
         if self.actions is None:
@@ -469,6 +609,8 @@ class NetworkScreen(ttk.Frame):
             result = action()
             if result is not None:
                 self._message.configure(text=f"{success_message} · job #{result.id[:8].upper()}")
+                if self.request_refresh is not None:
+                    self.request_refresh()
         except Exception as exc:
             self._message.configure(text=f"Échec · {exc}")
 
@@ -663,60 +805,31 @@ class PairingDialog:
 class BluetoothDetailsDialog:
     @staticmethod
     def show(parent, device: BluetoothDeviceView) -> None:
-        dialog = tk.Toplevel(parent)
-        dialog.title(f"Bluetooth · {device.name}")
-        dialog.configure(background="#0B1016")
-        dialog.transient(parent.winfo_toplevel())
-        dialog.grab_set()
-        ttk.Label(
-            dialog,
-            text=device.name,
-            style="ScreenTitle.TLabel",
-        ).pack(anchor="w", padx=22, pady=(18, 4))
-        ttk.Label(
-            dialog,
-            text=f"{device.address} · {device.device_type} · {device.rssi}",
-            style="ScreenMeta.TLabel",
-        ).pack(anchor="w", padx=22, pady=(0, 10))
-        lines = [
-            f"Pairé : {'oui' if device.paired else 'non'}",
-            f"Fiable : {'oui' if device.trusted else 'non'}",
-            f"Connecté : {'oui' if device.connected else 'non'}",
-            f"Bloqué : {'oui' if device.blocked else 'non'}",
-            f"Appairage historique : {'oui' if device.legacy_pairing else 'non'}",
-            f"Icône BlueZ : {device.icon}",
-            "",
-            "Services UUID :",
-            *(f"  {value}" for value in device.uuids),
-            "",
-            "Données fabricant :",
-            *(f"  {key} : {value}" for key, value in device.manufacturer_data),
-            "",
-            "Données de service :",
-            *(f"  {key} : {value}" for key, value in device.service_data),
-        ]
-        text = tk.Text(
-            dialog,
-            background="#121A24",
-            foreground="#E7EEF7",
-            insertbackground="#E7EEF7",
-            relief="flat",
-            wrap="word",
-            font=("TkDefaultFont", 11),
-            padx=12,
-            pady=10,
+        DetailsDialog.show(
+            parent,
+            device.name,
+            f"{device.address} · {device.device_type} · {device.rssi}",
+            (
+                (
+                    "État Bluetooth",
+                    (
+                        ("Adresse", device.address),
+                        ("Nom / alias", device.name),
+                        ("RSSI", device.rssi),
+                        ("Type", device.device_type),
+                        ("Pairé", device.paired),
+                        ("Fiable", device.trusted),
+                        ("Connecté", device.connected),
+                        ("Bloqué", device.blocked),
+                        ("Appairage historique", device.legacy_pairing),
+                        ("Icône BlueZ", device.icon),
+                    ),
+                ),
+                ("Services UUID", tuple((str(index + 1), value) for index, value in enumerate(device.uuids))),
+                ("Données fabricant", device.manufacturer_data),
+                ("Données de service", device.service_data),
+            ),
         )
-        text.pack(fill="both", expand=True, padx=22)
-        text.insert("1.0", "\n".join(lines))
-        text.configure(state="disabled")
-        ttk.Button(
-            dialog,
-            text="Fermer",
-            style="Accent.TButton",
-            command=dialog.destroy,
-        ).pack(fill="x", padx=22, pady=16)
-        dialog.geometry("720x480")
-        dialog.wait_window()
 
 
 class BluetoothConfirmationDialog:

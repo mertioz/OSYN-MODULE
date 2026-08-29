@@ -158,17 +158,35 @@ Effectuer ensuite ce parcours tactile, dans l'ordre :
    curseur, et que l'écran couvre exactement 1024×600 sans clipping ;
 2. toucher successivement **Files**, **Python**, **Network**, **Wireless**,
    **USB** et **Settings**, puis toucher le logo **OSYN** pour revenir au Home ;
-3. dans **Files**, ouvrir deux dossiers, tester **Back** et **Up**, toucher un
-   fichier pour lire ses métadonnées et confirmer que **Up** ne dépasse jamais
-   le home de `osyn` ;
-4. dans **Settings**, changer le thème, le fond et l'horloge, ouvrir les réglages
+3. confirmer visuellement les coins arrondis et les états pressé, sélectionné et
+   désactivé sur Home, Files, Network, USB et Settings ;
+4. dans **Files**, toucher **Root**, ouvrir `/etc` puis `/proc`, tester **Back**,
+   **Up** et **Home**, afficher les détails d'un fichier et d'un lien symbolique,
+   puis ouvrir `/root` et confirmer l'état propre `Permission refusée` ;
+5. dans **Settings**, changer le thème, le fond et l'horloge, ouvrir les réglages
    Wi-Fi, puis redémarrer le service et confirmer que l'apparence est conservée ;
-5. dans **Network**, vérifier l'état Wi-Fi, lancer un scan explicite, puis ouvrir
-   Bluetooth et LAN/USB. Ne modifier la connexion Wi-Fi active que si une coupure
-   SSH et un changement d'adresse IP sont acceptables ;
-6. confirmer que `BAT —` est affiché sans batterie compatible, ou que le
+6. dans **Network**, confirmer que la radio Wi-Fi active affiche `ACTIVÉ` ou
+   `CONNECTÉ`, que l'AP et le profil actifs affichent `Connecté`, puis ouvrir
+   **Détails** et vérifier SSID/BSSID/signal/fréquence/canal/IP/DNS. Ne tester
+   Désactiver/Activer ou un changement de réseau qu'avec une seconde voie SSH ;
+7. dans **Bluetooth**, vérifier successivement les états réels applicables :
+   `BLOCAGE LOGICIEL` avec Débloquer, `BLOCAGE MATÉRIEL` sans contournement,
+   `DÉSACTIVÉ` avec Allumer et `ACTIVÉ`. Pour un appareil pairé, confirmer
+   `Connecter` lorsqu'il est déconnecté et `Connecté`/Déconnecter lorsqu'il est
+   connecté, puis contrôler la vue **Détails** ;
+8. brancher un périphérique USB connu et confirmer son apparition automatique
+   sous deux secondes. Ouvrir **Détails** et relever VID/PID, numéro de série,
+   classes, interfaces, driver, nœuds `/dev` et badges de capacité ;
+9. pour un périphérique CDC/TTY documenté, ouvrir **Console série**, choisir son
+   TTY, son baudrate et son format, toucher **Connecter**, envoyer uniquement une
+   commande de test inoffensive documentée par le périphérique, vérifier TX/RX,
+   puis Déconnecter. Refaire le test en retirant le câble pendant la connexion :
+   l'UI doit signaler la disparition sans crash ;
+10. pour un stockage USB déjà monté par le système, vérifier `STORAGE`, toucher
+    **Ouvrir dans Fichiers** et confirmer qu'aucun contenu n'est exécuté ;
+11. confirmer que `BAT —` est affiché sans batterie compatible, ou que le
    pourcentage correspond à une vraie source `power_supply` de type `Battery` ;
-7. laisser l'interface ouverte dix minutes et confirmer que le toucher reste
+12. laisser l'interface ouverte dix minutes et confirmer que le toucher reste
    fluide et que la mémoire et la température se stabilisent.
 
 Relever les ressources et les journaux depuis une seconde session SSH :

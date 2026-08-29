@@ -2,7 +2,7 @@
 
 Socle applicatif modulaire de la mallette OSYN. La cible principale est un Raspberry Pi 3 Model A+ sous Raspberry Pi OS Lite 32 bits / Debian 13 (`armv7l`) avec Python 3.13+. Le développement et les tests sans matériel fonctionnent aussi sous Windows.
 
-Ce socle ne contient encore aucun protocole matériel actif. Il fournit une découverte série/USB passive, des transports réutilisables, le codec logiciel JSONL du futur protocole Pico et un runtime léger pour les futurs traitements longs. Les déclarations Pico 2 W, Proxmark3, Sub-GHz, infrarouge et iButton n'exécutent aucune commande sur un périphérique.
+Ce socle ne contient encore aucun protocole matériel spécifique actif. Il fournit une découverte série/USB passive, une console USB série générique uniquement après connexion et émission explicites, des transports réutilisables, le codec logiciel JSONL du futur protocole Pico et un runtime léger pour les futurs traitements longs. Les déclarations Pico 2 W, Proxmark3, Sub-GHz, infrarouge et iButton n'exécutent aucune commande sur un périphérique.
 
 ## Architecture
 
@@ -24,6 +24,11 @@ app/
     explorer.py           navigation locale bornée au home utilisateur
   power/
     battery.py            lecture passive des batteries Linux supportées
+  usb/
+    discovery.py          inventaire USB sysfs passif et borné
+    handlers.py           registre extensible des capacités USB supportées
+    serial_session.py     console série explicite, asynchrone et bornée
+    service.py            hotplug, cycle de vie et jobs USB
   transports/
     base.py               contrat de transport synchrone
     serial.py             transport série pyserial
@@ -44,7 +49,7 @@ app/
     simulation.py         jobs de démonstration sans matériel
     service.py            assemblage, historique et santé du runtime
   ui/
-    appliance_screens.py  Home, Files, shells Python/USB, Wireless et Settings
+    appliance_screens.py  Home, Files, shell Python, Wireless et Settings
     design.py             couleurs, tailles et styles d'état OSYN
     preferences.py        apparence utilisateur persistée avec fallbacks sûrs
     viewmodels.py         adaptation testable des données applicatives
@@ -53,6 +58,9 @@ app/
     screens.py            composants des anciens écrans de diagnostic
     network_screen.py     Centre réseau tactile Wi-Fi, Bluetooth et LAN
     network_viewmodels.py adaptation testable des états réseau
+    rounded.py            éléments ttk arrondis légers et réutilisables
+    usb_screen.py         Centre USB et console série tactiles
+    usb_viewmodels.py     adaptation testable de l'inventaire USB
     window.py             fenêtre, navigation et boucle Tk
     launcher.py           démarrage et erreurs graphiques contrôlées
 provisioning/
@@ -119,9 +127,11 @@ python -m app.main ui
 
 ## Interface tactile
 
-L'interface 1024x600 utilise Tkinter/ttk et un thème OSYN sur mesure, sans moteur web, Qt, animation ni dépendance graphique Python supplémentaire. Le Home appliance sombre est l'écran par défaut. Son dock tactile donne accès à **Files**, **Python**, **Network**, **Wireless**, **USB** et **Settings**; le logo OSYN ramène toujours au Home. Python et USB sont des shells légers : le runner complet reste réservé à OSY-M-47 et aucun périphérique USB n'est ouvert automatiquement.
+L'interface 1024x600 utilise Tkinter/ttk et un thème OSYN sur mesure, sans moteur web, Qt, animation ni dépendance graphique Python supplémentaire. Le Home appliance sombre est l'écran par défaut. Son dock tactile donne accès à **Files**, **Python**, **Network**, **Wireless**, **USB** et **Settings**; le logo OSYN ramène toujours au Home. Les boutons et cartes utilisent des éléments ttk arrondis nine-slice générés en mémoire, avec états normal, pressé, sélectionné et désactivé, sans asset ni boucle d'animation. Python reste un shell : le runner complet est réservé à OSY-M-47.
 
-Files parcourt le home du compte appliance avec ses permissions normales. La navigation ne peut pas remonter au-dessus de cette racine; dossiers, taille, type, date de modification et droits disponibles sont présentés sans lancer d'application externe. Network réutilise intégralement le Centre réseau validé et Wireless en présente des raccourcis, sans backend concurrent.
+Files démarre dans le home mais peut parcourir toute la racine `/` avec les permissions normales du compte `osyn`. Back, Up, Home et Root restent disponibles; seuls le dossier ouvert et un nombre borné d'entrées sont lus sur un worker dédié. Les fichiers masqués, liens symboliques ou cassés, points de montage, taille, type, date, mode, propriétaire et groupe sont présentés sans exécuter ni modifier un fichier. Un dossier protégé produit `Permission refusée` sans élévation ni contournement.
+
+Network réutilise intégralement les backends NetworkManager/BlueZ validés. L'état de la radio Wi-Fi vient de `nmcli radio wifi`; les points d'accès et profils actifs sont réconciliés avec l'état courant. Les états Bluetooth soft-block, hard-block, éteint, alimenté, pairé, fiable et connecté sont relus via les propriétés filtrées BlueZ. Après chaque action, l'UI déclenche immédiatement un rafraîchissement et accélère temporairement son polling à 300 ms jusqu'à la fin du job. Les vues **Détails** Wi-Fi, Bluetooth et LAN n'affichent aucun secret.
 
 Settings conserve le thème, le fond et les préférences d'horloge dans `~/.config/osyn/ui-settings.json` sous Linux. Le défaut reste noir/graphite avec accent cyan. Les fonds procéduraux n'ajoutent aucun asset; un PNG, GIF, PGM ou PPM local peut être chargé directement par Tk, sans Pillow. Une préférence corrompue, un thème inconnu ou une image supprimée retombe proprement sur les valeurs OSYN. La zone batterie affiche un pourcentage uniquement lorsqu'un périphérique Linux `power_supply` de type `Battery` fournit une capacité valide; sinon elle affiche `BAT —`.
 
@@ -161,6 +171,14 @@ python -m app.main network --json
 Cette commande est un instantané rapide et n'initie jamais de scan. La liste des points d'accès est volontairement conservée en mémoire par l'instance du Centre réseau après le job explicite **Scanner**; une nouvelle invocation CLI démarre donc avec une liste vide. Cela évite qu'un diagnostic ou un rafraîchissement UI déclenche implicitement une opération radio.
 
 Les réseaux 802.1X nécessitant certificats/identité et WEP sont refusés clairement dans cette première version plutôt que d'être configurés partiellement.
+
+## Centre de périphériques USB
+
+Le Centre USB lit passivement `/sys/bus/usb/devices`, `/sys/class/tty`, `/sys/class/block` et `/proc/self/mountinfo`. Il ne lance pas de scan récursif du système, ne busy-loop pas et ne suppose aucun nom `/dev`; l'actualisation non bloquante de l'UI rend les branchements et retraits visibles sans redémarrage. Les descripteurs disponibles comprennent bus/device, VID/PID, fabricant, produit, numéro de série, classe/sous-classe/protocole, interfaces, drivers, nœuds `/dev`, TTY, stockage bloc et montages.
+
+Un registre de handlers attribue uniquement les capacités réellement détectées : `SERIAL`, `STORAGE`, `HID`, `KNOWN DEVICE` et `UNSUPPORTED CONTROL`. Un profil Pico/Proxmark configuré peut marquer un candidat `KNOWN DEVICE`, mais ne le rend jamais disponible et n'autorise aucun protocole arbitraire. HID et les périphériques vendor-specific restent descriptifs lorsque OSYN ne possède pas de handler de contrôle.
+
+La première capacité contrôlable est USB Serial/CDC/TTY. L'utilisateur choisit explicitement port, baudrate et format, puis Connecter/Envoyer/Déconnecter; la découverte seule n'ouvre jamais le transport et n'émet aucun octet. La console réutilise `SerialTransport`, reçoit sur un thread borné, limite son historique à 256 enregistrements/64 Kio, accepte texte ou hexadécimal explicite et normalise timeout, permission, port occupé et disparition. Un volume monté propose **Ouvrir dans Fichiers** et n'exécute jamais son contenu.
 
 ## Appliance Raspberry Pi OS Lite
 
@@ -260,7 +278,7 @@ python -m compileall app tests modules provisioning scripts
 git diff --check
 ```
 
-La suite simule notamment l'absence de `vcgencmd`, `/proc/meminfo`, batterie et pyserial, les inventaires USB, les erreurs de pilotes, les matchers, les transports, le protocole JSONL, les jobs et leurs verrous, le bus concurrent, SQLite, la rétention, la simulation explicite, la configuration invalide, la rotation des logs, le Home/dock 1024x600, Files, Settings et les sorties CLI/JSON. Elle ne dépend pas du hostname ni d'un périphérique connecté.
+La suite simule notamment l'absence de `vcgencmd`, `/proc/meminfo`, batterie et pyserial, les inventaires et hotplug USB, les capacités/handlers, la console série, les erreurs de pilotes, les matchers, les transports, le protocole JSONL, les jobs et leurs verrous, le bus concurrent, SQLite, la rétention, la simulation explicite, la configuration invalide, la rotation des logs, le Home/dock 1024x600, les contrôles arrondis, les états Wi-Fi/Bluetooth, Files, Settings et les sorties CLI/JSON. Elle ne dépend pas du hostname ni d'un périphérique connecté.
 
 ## Workflow Codex vers Raspberry Pi
 

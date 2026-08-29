@@ -1,6 +1,8 @@
 import tempfile
+import os
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from app.filesystem.explorer import FileExplorer
 
@@ -23,6 +25,16 @@ class FileExplorerTests(unittest.TestCase):
         self.assertEqual(view.entries[1].size_bytes, 4)
         self.assertTrue(view.entries[1].readable)
         self.assertEqual(view.relative_path, "Home")
+        self.assertTrue(view.entries[0].permissions.startswith("d"))
+        self.assertTrue(view.entries[1].owner)
+        self.assertTrue(view.entries[1].group)
+
+    def test_default_root_is_filesystem_root_and_home_is_user_home(self):
+        explorer = FileExplorer(max_entries=1)
+        expected_root = Path("/") if os.name == "posix" else Path(Path.home().anchor)
+
+        self.assertEqual(explorer.root, expected_root.resolve())
+        self.assertEqual(explorer.home, Path.home().resolve())
 
     def test_open_back_and_up_navigation_are_bounded(self):
         opened = self.explorer.open_directory("folder")
@@ -34,6 +46,46 @@ class FileExplorerTests(unittest.TestCase):
         self.assertEqual(self.explorer.back().relative_path, "Home / folder")
         self.assertEqual(self.explorer.up().relative_path, "Home")
         self.assertFalse(self.explorer.up().can_go_up)
+
+    def test_root_and_home_shortcuts_are_distinct_and_history_aware(self):
+        home = self.root / "folder"
+        explorer = FileExplorer(self.root, home=home)
+
+        root_view = explorer.go_root()
+        home_view = explorer.go_home()
+
+        self.assertEqual(root_view.current, self.root.resolve())
+        self.assertEqual(str(root_view.relative_path), str(self.root.resolve()))
+        self.assertEqual(home_view.relative_path, "Home")
+        self.assertTrue(home_view.can_go_back)
+
+    def test_permission_denied_is_a_clean_directory_state(self):
+        with patch("app.filesystem.explorer.os.scandir", side_effect=PermissionError("denied")):
+            view = self.explorer.view()
+
+        self.assertEqual(view.entries, ())
+        self.assertEqual(view.error, "Permission refusée")
+
+    def test_opening_inaccessible_directory_keeps_path_and_allows_back(self):
+        with patch("app.filesystem.explorer.os.scandir", side_effect=PermissionError("denied")):
+            view = self.explorer.open_directory("folder")
+
+        self.assertEqual(view.current, (self.root / "folder").resolve())
+        self.assertEqual(view.error, "Permission refusée")
+        self.assertTrue(view.can_go_back)
+
+    def test_broken_symlink_is_visible_in_metadata_when_supported(self):
+        link = self.root / "broken-link"
+        try:
+            link.symlink_to(self.root / "missing-target")
+        except OSError as exc:
+            self.skipTest(f"symlink indisponible: {exc}")
+
+        entry = next(item for item in self.explorer.view().entries if item.name == link.name)
+
+        self.assertEqual(entry.kind, "symlink")
+        self.assertTrue(entry.broken_symlink)
+        self.assertFalse(entry.can_open_directory)
 
     def test_navigation_outside_user_root_is_refused_without_state_change(self):
         view = self.explorer.open_directory(self.root.parent)

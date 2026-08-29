@@ -251,6 +251,7 @@ class ViewModelTests(unittest.TestCase):
         self.assertEqual(snapshot.modules, ())
         self.assertEqual(snapshot.jobs, ())
         self.assertEqual(snapshot.events, ())
+        self.assertFalse(snapshot.usb.available)
         self.assertFalse(snapshot.battery.available)
         self.assertEqual(snapshot.battery.display, "BAT —")
 

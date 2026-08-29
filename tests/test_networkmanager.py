@@ -13,6 +13,7 @@ from app.network.networkmanager import (
     parse_device_details,
     parse_device_status,
     parse_nmcli_records,
+    parse_wifi_radio,
     parse_wifi_scan,
     split_nmcli_escaped,
 )
@@ -97,6 +98,11 @@ class ScanRunner:
 
 
 class NetworkManagerParsingTests(unittest.TestCase):
+    def test_wifi_radio_state_is_strictly_parsed(self):
+        self.assertTrue(parse_wifi_radio("enabled\n"))
+        self.assertFalse(parse_wifi_radio("disabled\n"))
+        self.assertIsNone(parse_wifi_radio("unknown\n"))
+
     def test_escaped_terse_fields_preserve_ssid_and_bssid(self):
         fields = split_nmcli_escaped(
             r"*:Home\:Lab:AA\:BB\:CC\:DD\:EE\:FF:87:2412:1:WPA2"
@@ -191,6 +197,15 @@ class NetworkManagerParsingTests(unittest.TestCase):
 
 
 class NetworkManagerActionTests(unittest.TestCase):
+    def test_wifi_radio_action_sets_and_reloads_real_state(self):
+        runner = FakeRunner(("", "enabled\n"))
+
+        result = NetworkManagerBackend(runner).set_wifi_enabled(True)
+
+        self.assertTrue(result["enabled"])
+        self.assertEqual(runner.calls[0][0], ("nmcli", "radio", "wifi", "on"))
+        self.assertEqual(runner.calls[1][0], ("nmcli", "radio", "wifi"))
+
     def test_scan_waits_for_last_scan_then_reads_complete_multi_band_cache(self):
         stale = ":Old:00\\:11\\:22\\:33\\:44\\:55:20:2437 MHz:6:WPA2\n"
         complete = (
@@ -517,6 +532,28 @@ class NetworkManagerActionTests(unittest.TestCase):
 
         self.assertTrue(payload["wifi"]["available"])
         self.assertFalse(payload["lan"]["available"])
+
+    def test_radio_status_failure_does_not_hide_network_interfaces(self):
+        runner = FakeRunner(
+            (
+                "",
+                "wlan9:wifi:disconnected:\n",
+                "",
+                "",
+                NetworkBackendError(
+                    "COMMAND_FAILED",
+                    "NetworkManager",
+                    "wifi.radio.status",
+                    "radio query unavailable",
+                ),
+            )
+        )
+
+        payload = NetworkManagerBackend(runner).status()
+
+        self.assertTrue(payload["wifi"]["available"])
+        self.assertIsNone(payload["wifi"]["radio_enabled"])
+        self.assertIn("radio_error", payload["wifi"])
 
 
 if __name__ == "__main__":

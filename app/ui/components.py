@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import tkinter as tk
 from tkinter import ttk
+from collections.abc import Sequence
 
 from app.ui.design import BACKGROUND, status_visual
 from app.ui.viewmodels import DetailRowView, MetricView
@@ -169,3 +170,83 @@ def add_detail_rows(parent, rows: tuple[DetailRowView, ...]) -> None:
             ttk.Separator(parent, style="OSYN.TSeparator").grid(
                 row=index * 2 + 1, column=0, sticky="ew"
             )
+
+
+class DetailsDialog:
+    """Reusable bounded, touch-sized details surface."""
+
+    @staticmethod
+    def show(
+        parent,
+        title: str,
+        subtitle: str,
+        sections: Sequence[tuple[str, Sequence[tuple[str, object]]]],
+    ) -> None:
+        dialog = tk.Toplevel(parent)
+        dialog.title(title)
+        dialog.transient(parent.winfo_toplevel())
+        dialog.grab_set()
+        style = ttk.Style(dialog)
+        background = style.lookup("Root.TFrame", "background") or BACKGROUND
+        surface = style.lookup("Card.TFrame", "background") or "#111720"
+        foreground = style.lookup("TLabel", "foreground") or "#F4F7FA"
+        muted = style.lookup("ScreenMeta.TLabel", "foreground") or "#8392A3"
+        dialog.configure(background=background)
+        ttk.Label(dialog, text=title, style="ScreenTitle.TLabel").pack(
+            anchor="w", padx=22, pady=(16, 2)
+        )
+        ttk.Label(
+            dialog,
+            text=subtitle,
+            style="ScreenMeta.TLabel",
+            wraplength=720,
+        ).pack(anchor="w", padx=22, pady=(0, 9))
+        ttk.Button(
+            dialog,
+            text="Fermer",
+            style="Accent.TButton",
+            command=dialog.destroy,
+        ).pack(fill="x", padx=22, pady=(8, 14), side="bottom")
+        body = ttk.Frame(dialog, style="Root.TFrame")
+        body.pack(fill="both", expand=True, padx=(22, 18))
+        text = tk.Text(
+            body,
+            background=surface,
+            foreground=foreground,
+            insertbackground=foreground,
+            selectbackground=muted,
+            relief="flat",
+            wrap="word",
+            font=("TkDefaultFont", 10),
+            padx=14,
+            pady=10,
+        )
+        scrollbar = ttk.Scrollbar(
+            body,
+            orient="vertical",
+            command=text.yview,
+            style="OSYN.Vertical.TScrollbar",
+        )
+        text.configure(yscrollcommand=scrollbar.set)
+        text.pack(fill="both", expand=True, padx=(0, 7), side="left")
+        scrollbar.pack(fill="y", side="left")
+        lines: list[str] = []
+        for section, rows in sections:
+            if lines:
+                lines.append("")
+            lines.append(section.upper())
+            lines.extend(f"{label}: {_detail_value(value)}" for label, value in rows)
+        text.insert("1.0", "\n".join(lines))
+        text.configure(state="disabled")
+        dialog.geometry("780x520")
+        dialog.wait_window()
+
+
+def _detail_value(value: object) -> str:
+    if value is None or value == "":
+        return "—"
+    if isinstance(value, bool):
+        return "oui" if value else "non"
+    if isinstance(value, (tuple, list)):
+        return " · ".join(str(item) for item in value) or "—"
+    return str(value)

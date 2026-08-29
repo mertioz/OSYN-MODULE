@@ -12,6 +12,9 @@ from app.power.battery import read_battery_status
 from app.ui.controller import RefreshController
 from app.ui.data import OSYNUIDataProvider
 from app.ui.preferences import UISettingsStore
+from app.usb.controller import USBActionController
+from app.usb.handlers import ProfileUSBHandler, USBHandlerRegistry
+from app.usb.service import USBService
 
 
 class UIUnavailableError(RuntimeError):
@@ -53,10 +56,15 @@ def launch_ui(
     )
     network_service = NetworkService(runtime)
     network_actions = NetworkActionController(network_service)
+    usb_handlers = USBHandlerRegistry()
+    usb_handlers.register(ProfileUSBHandler(config.hardware.profiles))
+    usb_service = USBService(runtime, handlers=usb_handlers)
+    usb_actions = USBActionController(usb_service)
     provider = OSYNUIDataProvider(
         application,
         runtime,
         network_provider=network_service.snapshot,
+        usb_provider=usb_service.snapshot,
         battery_provider=lambda: read_battery_status().to_dict(),
     )
     controller = RefreshController(provider.load)
@@ -71,6 +79,7 @@ def launch_ui(
                 fullscreen=fullscreen,
                 hide_cursor=hide_cursor,
                 network_actions=network_actions,
+                usb_actions=usb_actions,
                 settings_store=settings_store,
                 ui_settings=ui_settings,
                 auto_close_ms=auto_close_ms,
@@ -94,5 +103,6 @@ def launch_ui(
         return 0
     finally:
         controller.close(wait=True)
+        usb_service.close()
         runtime.close()
         logger.info("Interface OSYN arretee")

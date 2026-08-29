@@ -45,6 +45,7 @@ class NetworkService:
         wifi["access_points"] = _reconcile_wifi_scan(
             wifi_scan,
             wifi.get("current"),
+            wifi.get("saved"),
         )
         bluetooth = dict(bluez)
         known_devices = {
@@ -54,15 +55,18 @@ class NetworkService:
             and str(item.get("address", "")).upper()
             not in removed_bluetooth_devices
         }
-        known_devices.update(
-            {
-                str(item.get("address", "")).upper(): dict(item)
-                for item in bluetooth_scan
-                if isinstance(item, Mapping)
-                and str(item.get("address", "")).upper()
-                not in removed_bluetooth_devices
-            }
-        )
+        for item in bluetooth_scan:
+            if not isinstance(item, Mapping):
+                continue
+            address = str(item.get("address", "")).upper()
+            if not address or address in removed_bluetooth_devices:
+                continue
+            authoritative = known_devices.get(address)
+            known_devices[address] = (
+                _merge_bluetooth_device(item, authoritative)
+                if authoritative is not None
+                else dict(item)
+            )
         bluetooth["devices"] = list(known_devices.values())
         overall = (
             "AVAILABLE"
@@ -95,6 +99,20 @@ class NetworkService:
             return {"operation": "wifi.scan", "count": len(results)}
 
         return self._submit("network.wifi.scan", job, LogicalResource.WIFI)
+
+    def submit_wifi_power(
+        self,
+        enabled: bool,
+        *,
+        acknowledge_disconnect: bool,
+    ) -> JobRecord:
+        if not enabled and not acknowledge_disconnect:
+            raise ValueError("confirmation de coupure Wi-Fi requise")
+        return self._submit_action(
+            "network.wifi.radio",
+            LogicalResource.WIFI,
+            lambda: self.network_manager.set_wifi_enabled(enabled),
+        )
 
     def submit_wifi_connect(
         self,
@@ -410,12 +428,19 @@ class NetworkService:
 def _reconcile_wifi_scan(
     access_points: Sequence[Mapping[str, Any]],
     current_value: object,
+    saved_value: object = (),
 ) -> list[dict[str, Any]]:
     """Apply authoritative NetworkManager current state to the in-memory scan."""
 
     current = current_value if isinstance(current_value, Mapping) else {}
     current_bssid = str(current.get("bssid") or "").upper()
     current_ssid = str(current.get("ssid") or "")
+    saved_items = saved_value if isinstance(saved_value, Sequence) else ()
+    saved_ssids = {
+        str(item.get("ssid") or "")
+        for item in saved_items
+        if isinstance(item, Mapping) and item.get("ssid")
+    }
     active_index: int | None = None
     if current_bssid:
         active_index = next(
@@ -436,6 +461,25 @@ def _reconcile_wifi_scan(
             None,
         )
     return [
-        {**dict(item), "active": index == active_index}
+        {
+            **dict(item),
+            "active": index == active_index,
+            "saved": str(item.get("ssid") or "") in saved_ssids,
+        }
         for index, item in enumerate(access_points)
     ]
+
+
+def _merge_bluetooth_device(
+    cached: Mapping[str, Any],
+    authoritative: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Keep scan metadata while overlaying current BlueZ lifecycle flags."""
+
+    merged = dict(cached)
+    for key, value in authoritative.items():
+        if key in {"paired", "trusted", "connected", "blocked"}:
+            merged[key] = bool(value)
+        elif value is not None and value != "" and value != () and value != [] and value != {}:
+            merged[key] = value
+    return merged

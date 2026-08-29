@@ -54,6 +54,7 @@ class LogicalResource(str, Enum):
     WIFI = "wifi"
     BLUETOOTH = "bluetooth"
     LAN = "lan"
+    USB = "usb"
 
 
 @dataclass(frozen=True, slots=True)
