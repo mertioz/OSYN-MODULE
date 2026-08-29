@@ -2,38 +2,48 @@ from __future__ import annotations
 
 import time
 import tkinter as tk
+from datetime import datetime
+from pathlib import Path
 from tkinter import ttk
 from typing import Any
 
+from app.filesystem.explorer import FileExplorer, FileExplorerError
 from app.network.controller import NetworkActionController
-from app.ui.components import StatusBadge
+from app.ui.appliance_screens import (
+    FilesScreen,
+    HomeScreen,
+    PlaceholderScreen,
+    SettingsScreen,
+    WirelessScreen,
+)
 from app.ui.controller import RefreshController
 from app.ui.design import (
+    DOCK_GAP,
+    DOCK_HEIGHT,
+    DOCK_SIDE_MARGIN,
+    HEADER_HEIGHT,
     MIN_WINDOW_HEIGHT,
     MIN_WINDOW_WIDTH,
     WINDOW_HEIGHT,
     WINDOW_WIDTH,
+    shell_layout,
+    theme_palette,
 )
 from app.ui.navigation import NAVIGATION_ITEMS, NavigationState, ScreenId
 from app.ui.network_screen import NetworkScreen
-from app.ui.screens import (
-    DashboardScreen,
-    EventsScreen,
-    JobsScreen,
-    ModulesScreen,
-    SystemScreen,
-)
+from app.ui.preferences import UISettings, UISettingsStore
 from app.ui.theme import configure_osyn_theme
 from app.ui.viewmodels import UISnapshot
 
 
 SCREEN_TITLES = {
-    ScreenId.DASHBOARD: "Dashboard",
-    ScreenId.MODULES: "Modules",
-    ScreenId.NETWORK: "Centre réseau",
-    ScreenId.JOBS: "Jobs",
-    ScreenId.EVENTS: "Événements",
-    ScreenId.SYSTEM: "Système",
+    ScreenId.HOME: "Home",
+    ScreenId.FILES: "Local Files",
+    ScreenId.PYTHON: "Python",
+    ScreenId.NETWORK: "Network Center",
+    ScreenId.WIRELESS: "Wireless",
+    ScreenId.USB: "USB",
+    ScreenId.SETTINGS: "Settings",
 }
 
 
@@ -46,6 +56,9 @@ class OSYNWindow:
         fullscreen: bool = False,
         hide_cursor: bool = False,
         network_actions: NetworkActionController | None = None,
+        settings_store: UISettingsStore | None = None,
+        ui_settings: UISettings | None = None,
+        file_explorer: FileExplorer | None = None,
         auto_close_ms: int | None = None,
     ) -> None:
         if not 500 <= refresh_ms <= 60_000:
@@ -53,8 +66,11 @@ class OSYNWindow:
         self.controller = controller
         self.network_actions = network_actions
         self.refresh_ms = refresh_ms
+        self.settings_store = settings_store or UISettingsStore()
+        self.settings = ui_settings or self.settings_store.load()
+        self.file_explorer = file_explorer or _default_file_explorer()
         self.root = tk.Tk()
-        self.root.title("OSYN · Control Surface")
+        self.root.title("OSYN · Appliance")
         self.root.geometry(f"{WINDOW_WIDTH}x{WINDOW_HEIGHT}+0+0")
         self.root.minsize(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
         if hide_cursor:
@@ -66,13 +82,15 @@ class OSYNWindow:
                     "<Escape>",
                     lambda _event: self.root.attributes("-fullscreen", False),
                 )
-        configure_osyn_theme(self.root)
+        configure_osyn_theme(self.root, self.settings.theme)
         self.navigation = NavigationState()
         self._next_refresh = time.monotonic()
         self._poll_handle: str | None = None
+        self._clock_handle: str | None = None
         self._last_snapshot: UISnapshot | None = None
         self._build_layout()
-        self._select_screen(ScreenId.DASHBOARD)
+        self._select_screen(ScreenId.HOME)
+        self._tick_clock()
         self.root.protocol("WM_DELETE_WINDOW", self.root.destroy)
         self.controller.request_refresh()
         self._poll_handle = self.root.after(80, self._poll_refresh)
@@ -82,120 +100,160 @@ class OSYNWindow:
     def _build_layout(self) -> None:
         shell = ttk.Frame(self.root, style="Root.TFrame")
         shell.pack(fill="both", expand=True)
-        shell.rowconfigure(0, weight=1)
-        shell.columnconfigure(0, minsize=180)
-        shell.columnconfigure(1, weight=1)
+        shell.rowconfigure(0, minsize=HEADER_HEIGHT)
+        shell.rowconfigure(1, weight=1)
+        shell.rowconfigure(2, minsize=DOCK_HEIGHT)
+        shell.columnconfigure(0, weight=1)
 
-        sidebar = ttk.Frame(
-            shell,
-            style="Sidebar.TFrame",
-            padding=(10, 18, 10, 14),
-            width=180,
+        header = ttk.Frame(shell, style="Header.TFrame", padding=(28, 10, 28, 6))
+        header.grid(row=0, column=0, sticky="nsew")
+        header.columnconfigure(2, weight=1)
+        ttk.Button(
+            header, text="OSYN", style="Home.TButton",
+            command=lambda: self._select_screen(ScreenId.HOME),
+        ).grid(row=0, column=0, rowspan=2, sticky="w")
+        self._title_label = ttk.Label(header, text="Home", style="ScreenTitle.TLabel")
+        self._title_label.grid(row=0, column=1, sticky="w", padx=(22, 0))
+        self._system_state_label = ttk.Label(
+            header, text="INITIALISING", style="ScreenMeta.TLabel"
         )
-        sidebar.grid(row=0, column=0, sticky="nsew")
-        sidebar.grid_propagate(False)
-        sidebar.columnconfigure(0, weight=1)
-        sidebar.rowconfigure(2, weight=1)
-        brand = ttk.Frame(sidebar, style="Sidebar.TFrame")
-        brand.grid(row=0, column=0, sticky="ew", padx=7, pady=(0, 24))
-        ttk.Label(brand, text="OSYN", style="Brand.TLabel").pack(anchor="w")
-        ttk.Label(
-            brand,
-            text="CONTROL SURFACE",
-            style="BrandMeta.TLabel",
-        ).pack(anchor="w", pady=(1, 0))
+        self._system_state_label.grid(row=1, column=1, sticky="w", padx=(22, 0))
 
-        nav = ttk.Frame(sidebar, style="Sidebar.TFrame")
-        nav.grid(row=1, column=0, sticky="new")
-        self._nav_buttons: dict[ScreenId, ttk.Button] = {}
-        for item in NAVIGATION_ITEMS:
-            button = ttk.Button(
-                nav,
-                text=f"{item.marker}   {item.label}",
-                style="Nav.TButton",
-                command=lambda screen=item.screen: self._select_screen(screen),
-            )
-            button.pack(fill="x", pady=3)
-            self._nav_buttons[item.screen] = button
+        clock = ttk.Frame(header, style="Header.TFrame")
+        clock.grid(row=0, column=3, rowspan=2, sticky="e")
+        self._date_label = ttk.Label(clock, style="HeaderDate.TLabel")
+        self._date_label.grid(row=0, column=0, sticky="e", padx=(0, 12))
+        self._time_label = ttk.Label(clock, style="HeaderTime.TLabel")
+        self._time_label.grid(row=1, column=0, sticky="e", padx=(0, 12))
+        self._battery_label = ttk.Label(clock, text="BAT —", style="HeaderBattery.TLabel")
+        self._battery_label.grid(row=0, column=1, rowspan=2, sticky="e")
 
-        footer = ttk.Frame(sidebar, style="Sidebar.TFrame")
-        footer.grid(row=3, column=0, sticky="sew", padx=7)
-        self._device_label = ttk.Label(
-            footer, text="OSYN", style="SidebarMeta.TLabel"
-        )
-        self._device_label.pack(anchor="w")
-        self._connection_label = ttk.Label(
-            footer,
-            text="●  Initialisation",
-            style="SidebarMeta.TLabel",
-        )
-        self._connection_label.pack(anchor="w", pady=(5, 0))
-
-        main = ttk.Frame(shell, style="Root.TFrame")
-        main.grid(row=0, column=1, sticky="nsew")
-        main.rowconfigure(1, weight=1)
-        main.columnconfigure(0, weight=1)
-
-        topbar = ttk.Frame(main, style="Topbar.TFrame", padding=(18, 14, 18, 6))
-        topbar.grid(row=0, column=0, sticky="ew")
-        topbar.columnconfigure(0, weight=1)
-        self._title_label = ttk.Label(
-            topbar, text="Dashboard", style="ScreenTitle.TLabel"
-        )
-        self._title_label.grid(row=0, column=0, sticky="w")
-        self._refresh_label = ttk.Label(
-            topbar,
-            text="Chargement…",
-            style="ScreenMeta.TLabel",
-        )
-        self._refresh_label.grid(row=0, column=1, sticky="e", padx=(10, 10))
-        self._simulation_badge = StatusBadge(
-            topbar, "SIMULATION", "SIM · AUCUN MATÉRIEL"
-        )
-        self._simulation_badge.grid(row=0, column=2, sticky="e")
-        self._simulation_badge.grid_remove()
-
-        container = ttk.Frame(main, style="Root.TFrame")
+        container = ttk.Frame(shell, style="Root.TFrame")
         container.grid(row=1, column=0, sticky="nsew")
         container.rowconfigure(0, weight=1)
         container.columnconfigure(0, weight=1)
+        home = HomeScreen(container, self.settings)
+        network = NetworkScreen(container, self.network_actions)
+        settings = SettingsScreen(
+            container,
+            self.settings,
+            self._persist_appearance,
+            self._open_network,
+        )
         self._screens = {
-            ScreenId.DASHBOARD: DashboardScreen(container),
-            ScreenId.MODULES: ModulesScreen(container),
-            ScreenId.NETWORK: NetworkScreen(container, self.network_actions),
-            ScreenId.JOBS: JobsScreen(container),
-            ScreenId.EVENTS: EventsScreen(container),
-            ScreenId.SYSTEM: SystemScreen(container),
+            ScreenId.HOME: home,
+            ScreenId.FILES: FilesScreen(container, self.file_explorer),
+            ScreenId.PYTHON: PlaceholderScreen(
+                container,
+                eyebrow="OSYN SHELL · OSY-M-47",
+                title="Python workspace",
+                message=(
+                    "The appliance entry point is ready. The full Python Runner, execution "
+                    "controls and job integration are intentionally reserved for OSY-M-47."
+                ),
+            ),
+            ScreenId.NETWORK: network,
+            ScreenId.WIRELESS: WirelessScreen(container, self._open_network),
+            ScreenId.USB: PlaceholderScreen(
+                container,
+                eyebrow="LOCAL HARDWARE",
+                title="USB workspace",
+                message=(
+                    "USB devices remain passive candidates. OSYN does not open a port or "
+                    "declare hardware available until a future driver completes its handshake."
+                ),
+            ),
+            ScreenId.SETTINGS: settings,
         }
         for screen in self._screens.values():
             screen.grid(row=0, column=0, sticky="nsew")
 
-    def _select_screen(self, screen: ScreenId) -> None:
-        self.navigation.select(screen)
-        self._title_label.configure(text=SCREEN_TITLES[screen])
-        for identifier, button in self._nav_buttons.items():
-            if identifier is screen:
-                self._screens[identifier].grid()
+        dock_outer = ttk.Frame(
+            shell, style="Root.TFrame", padding=(DOCK_SIDE_MARGIN, 8, DOCK_SIDE_MARGIN, 12)
+        )
+        dock_outer.grid(row=2, column=0, sticky="nsew")
+        dock = ttk.Frame(dock_outer, style="Surface.TFrame", padding=(7, 5))
+        dock.pack(fill="both", expand=True)
+        self._nav_buttons: dict[ScreenId, ttk.Button] = {}
+        for index, item in enumerate(NAVIGATION_ITEMS):
+            dock.columnconfigure(index, weight=1, uniform="dock")
+            button = ttk.Button(
+                dock,
+                text=f"{item.marker}\n{item.label}",
+                style="Dock.TButton",
+                command=lambda screen=item.screen: self._select_screen(screen),
+            )
+            button.grid(
+                row=0, column=index, sticky="nsew",
+                padx=(0 if index == 0 else DOCK_GAP // 2, 0 if index == len(NAVIGATION_ITEMS) - 1 else DOCK_GAP // 2),
+            )
+            self._nav_buttons[item.screen] = button
+
+    def _select_screen(self, screen: ScreenId | str) -> None:
+        selected = ScreenId(screen)
+        self.navigation.select(selected)
+        self._title_label.configure(text=SCREEN_TITLES[selected])
+        for identifier, panel in self._screens.items():
+            if identifier is selected:
+                panel.grid()
+                panel.tkraise()
             else:
-                self._screens[identifier].grid_remove()
+                panel.grid_remove()
+        for identifier, button in self._nav_buttons.items():
             button.configure(
-                style="Active.Nav.TButton" if identifier is screen else "Nav.TButton"
+                style="Active.Dock.TButton" if identifier is selected else "Dock.TButton"
             )
         if self._last_snapshot is not None:
-            self._screens[screen].render(self._last_snapshot)
+            self._screens[selected].render(self._last_snapshot)
+
+    def _open_network(self, section: str = "wifi") -> None:
+        network = self._screens[ScreenId.NETWORK]
+        if isinstance(network, NetworkScreen):
+            network.select_section(section)
+        self._select_screen(ScreenId.NETWORK)
+
+    def _persist_appearance(self, settings: UISettings) -> UISettings:
+        applied = self.settings_store.save(settings)
+        self.settings = applied
+        configure_osyn_theme(self.root, applied.theme)
+        home = self._screens[ScreenId.HOME]
+        if isinstance(home, HomeScreen):
+            home.set_appearance(applied)
+        palette = theme_palette(applied.theme)
+        self._recolor_canvases(self.root, palette.background)
+        self._tick_clock(schedule=False)
+        return applied
+
+    def _recolor_canvases(self, parent: tk.Misc, background: str) -> None:
+        for child in parent.winfo_children():
+            if isinstance(child, tk.Canvas) and not isinstance(child.master, HomeScreen):
+                child.configure(background=background)
+            self._recolor_canvases(child, background)
+
+    def _tick_clock(self, *, schedule: bool = True) -> None:
+        now = datetime.now().astimezone()
+        if self.settings.clock_24h:
+            time_format = "%H:%M:%S" if self.settings.show_seconds else "%H:%M"
+        else:
+            time_format = "%I:%M:%S %p" if self.settings.show_seconds else "%I:%M %p"
+        self._date_label.configure(text=now.strftime("%a %d %b").upper())
+        self._time_label.configure(text=now.strftime(time_format).lstrip("0"))
+        if schedule:
+            try:
+                self._clock_handle = self.root.after(1_000, self._tick_clock)
+            except tk.TclError:
+                self._clock_handle = None
 
     def _poll_refresh(self) -> None:
         result = self.controller.poll()
         if result is not None:
             if result.succeeded and result.snapshot is not None:
                 self._render(result.snapshot)
-                self._connection_label.configure(text="●  Runtime connecté")
-                self._refresh_label.configure(
-                    text=f"Actualisé {result.snapshot.generated_at} · {result.duration_ms} ms"
+                self._system_state_label.configure(
+                    text=f"READY · {result.duration_ms} MS"
                 )
             else:
-                self._connection_label.configure(text="●  Données indisponibles")
-                self._refresh_label.configure(text=result.error or "Erreur de rafraîchissement")
+                self._system_state_label.configure(text="DATA UNAVAILABLE")
             self._next_refresh = time.monotonic() + self.refresh_ms / 1000
         if time.monotonic() >= self._next_refresh:
             if self.controller.request_refresh():
@@ -207,29 +265,33 @@ class OSYNWindow:
 
     def _render(self, snapshot: UISnapshot) -> None:
         self._last_snapshot = snapshot
-        self._device_label.configure(text=snapshot.device_name)
+        self._battery_label.configure(text=snapshot.battery.display)
         self._screens[self.navigation.current].render(snapshot)
-        if snapshot.simulation_enabled:
-            self._simulation_badge.grid()
-        else:
-            self._simulation_badge.grid_remove()
 
     def layout_report(self) -> dict[str, Any]:
         self.root.update_idletasks()
+        report = shell_layout(self.root.winfo_width(), self.root.winfo_height())
         return {
-            "window": {
-                "width": self.root.winfo_width(),
-                "height": self.root.winfo_height(),
-            },
-            "minimum": {
-                "width": MIN_WINDOW_WIDTH,
-                "height": MIN_WINDOW_HEIGHT,
-            },
+            "window": {"width": report.width, "height": report.height},
+            "minimum": {"width": MIN_WINDOW_WIDTH, "height": MIN_WINDOW_HEIGHT},
             "target": {"width": WINDOW_WIDTH, "height": WINDOW_HEIGHT},
+            "header_height": report.header_height,
+            "content_height": report.content_height,
+            "dock_height": report.dock_height,
+            "dock_item_width": report.dock_item_width,
+            "touch_friendly": report.touch_friendly,
             "screen": self.navigation.current.value,
             "loaded": self._last_snapshot is not None,
+            "dock": tuple(item.label for item in NAVIGATION_ITEMS),
             "screens": tuple(screen.value for screen in self._screens),
         }
 
     def run(self) -> None:
         self.root.mainloop()
+
+
+def _default_file_explorer() -> FileExplorer:
+    try:
+        return FileExplorer()
+    except FileExplorerError:
+        return FileExplorer(Path.cwd())

@@ -20,6 +20,10 @@ app/
     discovery.py          inventaire passif via pyserial
     inventory.py          modèle série/USB sérialisable
     matching.py           profils de reconnaissance configurables
+  filesystem/
+    explorer.py           navigation locale bornée au home utilisateur
+  power/
+    battery.py            lecture passive des batteries Linux supportées
   transports/
     base.py               contrat de transport synchrone
     serial.py             transport série pyserial
@@ -40,11 +44,13 @@ app/
     simulation.py         jobs de démonstration sans matériel
     service.py            assemblage, historique et santé du runtime
   ui/
+    appliance_screens.py  Home, Files, shells Python/USB, Wireless et Settings
     design.py             couleurs, tailles et styles d'état OSYN
+    preferences.py        apparence utilisateur persistée avec fallbacks sûrs
     viewmodels.py         adaptation testable des données applicatives
     controller.py         rafraîchissement mono-worker non bloquant
     components.py         cartes, badges, métriques et listes tactiles
-    screens.py            écrans historiques de l'interface
+    screens.py            composants des anciens écrans de diagnostic
     network_screen.py     Centre réseau tactile Wi-Fi, Bluetooth et LAN
     network_viewmodels.py adaptation testable des états réseau
     window.py             fenêtre, navigation et boucle Tk
@@ -113,7 +119,11 @@ python -m app.main ui
 
 ## Interface tactile
 
-L'interface 1024x600 utilise Tkinter/ttk et un thème OSYN sur mesure, sans moteur web, Qt ni dépendance graphique Python supplémentaire. Le rendu sombre graphite propose six écrans : Dashboard, Modules, Réseau, Jobs, Événements et Système. Les cartes, badges d'état, métriques, listes tactiles et états vides sont réutilisables.
+L'interface 1024x600 utilise Tkinter/ttk et un thème OSYN sur mesure, sans moteur web, Qt, animation ni dépendance graphique Python supplémentaire. Le Home appliance sombre est l'écran par défaut. Son dock tactile donne accès à **Files**, **Python**, **Network**, **Wireless**, **USB** et **Settings**; le logo OSYN ramène toujours au Home. Python et USB sont des shells légers : le runner complet reste réservé à OSY-M-47 et aucun périphérique USB n'est ouvert automatiquement.
+
+Files parcourt le home du compte appliance avec ses permissions normales. La navigation ne peut pas remonter au-dessus de cette racine; dossiers, taille, type, date de modification et droits disponibles sont présentés sans lancer d'application externe. Network réutilise intégralement le Centre réseau validé et Wireless en présente des raccourcis, sans backend concurrent.
+
+Settings conserve le thème, le fond et les préférences d'horloge dans `~/.config/osyn/ui-settings.json` sous Linux. Le défaut reste noir/graphite avec accent cyan. Les fonds procéduraux n'ajoutent aucun asset; un PNG, GIF, PGM ou PPM local peut être chargé directement par Tk, sans Pillow. Une préférence corrompue, un thème inconnu ou une image supprimée retombe proprement sur les valeurs OSYN. La zone batterie affiche un pourcentage uniquement lorsqu'un périphérique Linux `power_supply` de type `Battery` fournit une capacité valide; sinon elle affiche `BAT —`.
 
 ```console
 python -m app.main ui
@@ -250,7 +260,7 @@ python -m compileall app tests modules provisioning scripts
 git diff --check
 ```
 
-La suite simule notamment l'absence de `vcgencmd`, `/proc/meminfo` et pyserial, les inventaires USB, les erreurs de pilotes, les matchers, les transports, le protocole JSONL, les jobs et leurs verrous, le bus concurrent, SQLite, la rétention, la simulation explicite, la configuration invalide, la rotation des logs et les sorties CLI/JSON. Elle ne dépend pas du hostname ni d'un périphérique connecté.
+La suite simule notamment l'absence de `vcgencmd`, `/proc/meminfo`, batterie et pyserial, les inventaires USB, les erreurs de pilotes, les matchers, les transports, le protocole JSONL, les jobs et leurs verrous, le bus concurrent, SQLite, la rétention, la simulation explicite, la configuration invalide, la rotation des logs, le Home/dock 1024x600, Files, Settings et les sorties CLI/JSON. Elle ne dépend pas du hostname ni d'un périphérique connecté.
 
 ## Workflow Codex vers Raspberry Pi
 

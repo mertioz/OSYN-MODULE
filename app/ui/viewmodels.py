@@ -78,6 +78,20 @@ class DashboardView:
 
 
 @dataclass(frozen=True, slots=True)
+class BatteryView:
+    available: bool
+    percentage: int | None
+    state: str
+    source: str | None
+
+    @property
+    def display(self) -> str:
+        if not self.available or self.percentage is None:
+            return "BAT —"
+        return f"BAT {self.percentage}%"
+
+
+@dataclass(frozen=True, slots=True)
 class UISnapshot:
     device_name: str
     generated_at: str
@@ -87,6 +101,7 @@ class UISnapshot:
     events: tuple[EventView, ...]
     system_panels: tuple[PanelView, ...]
     network: NetworkCenterView
+    battery: BatteryView
     simulation_enabled: bool
 
 
@@ -99,6 +114,7 @@ def build_ui_snapshot(
     events_payload: Mapping[str, Any],
     config_payload: Mapping[str, Any],
     network_payload: Mapping[str, Any] | None = None,
+    battery_payload: Mapping[str, Any] | None = None,
     now: datetime | None = None,
 ) -> UISnapshot:
     application = _mapping(status_payload.get("application"))
@@ -147,6 +163,7 @@ def build_ui_snapshot(
 
     timestamp = now or datetime.now(timezone.utc)
     device_name = str(application.get("device_name") or config_payload.get("device_name") or "OSYN")
+    battery = _battery_view(battery_payload)
     return UISnapshot(
         device_name=device_name,
         generated_at=timestamp.astimezone().strftime("%H:%M:%S"),
@@ -162,7 +179,20 @@ def build_ui_snapshot(
             config=config_payload,
         ),
         network=build_network_center_view(network_payload),
+        battery=battery,
         simulation_enabled=simulation_enabled,
+    )
+
+
+def _battery_view(payload: Mapping[str, Any] | None) -> BatteryView:
+    values = _mapping(payload)
+    percentage = _safe_int_or_none(values.get("percentage"))
+    available = bool(values.get("available", False)) and percentage is not None
+    return BatteryView(
+        available=available,
+        percentage=percentage if available and 0 <= percentage <= 100 else None,
+        state=str(values.get("state") or "UNAVAILABLE").upper(),
+        source=(str(values["source"]) if values.get("source") else None),
     )
 
 
@@ -370,6 +400,16 @@ def _safe_int(value: object) -> int:
         return int(value)
     except (TypeError, ValueError):
         return 0
+
+
+def _safe_int_or_none(value: object) -> int | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if 0 <= parsed <= 100 else None
 
 
 def _safe_float(value: object) -> float | None:

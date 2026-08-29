@@ -251,6 +251,24 @@ class ViewModelTests(unittest.TestCase):
         self.assertEqual(snapshot.modules, ())
         self.assertEqual(snapshot.jobs, ())
         self.assertEqual(snapshot.events, ())
+        self.assertFalse(snapshot.battery.available)
+        self.assertEqual(snapshot.battery.display, "BAT —")
+
+    def test_invalid_battery_percentage_is_not_displayed(self):
+        status, modules, runtime, jobs, events, config = sample_payloads()
+
+        snapshot = build_ui_snapshot(
+            status_payload=status,
+            modules_payload=modules,
+            runtime_payload=runtime,
+            jobs_payload=jobs,
+            events_payload=events,
+            config_payload=config,
+            battery_payload={"available": True, "percentage": 140, "source": "BAT0"},
+        )
+
+        self.assertFalse(snapshot.battery.available)
+        self.assertEqual(snapshot.battery.display, "BAT —")
 
     def test_health_error_becomes_visible_error_row(self):
         payloads = list(sample_payloads())

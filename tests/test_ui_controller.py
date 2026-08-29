@@ -149,6 +149,34 @@ class DataProviderTests(unittest.TestCase):
         self.assertTrue(snapshot.network.wifi_available)
         network_provider.assert_called_once_with()
 
+    def test_provider_includes_passive_battery_data(self):
+        status, modules, runtime_health, jobs, events, config = sample_payloads()
+        application = Mock()
+        application.status.return_value = status
+        application.modules.return_value = modules
+        application.effective_config.return_value = config
+        runtime = Mock()
+        runtime.health.return_value = runtime_health
+        runtime.list_jobs.return_value = jobs
+        runtime.list_events.return_value = events
+        battery_provider = Mock(
+            return_value={
+                "available": True,
+                "percentage": 81,
+                "state": "DISCHARGING",
+                "source": "BAT0",
+            }
+        )
+
+        snapshot = OSYNUIDataProvider(
+            application,
+            runtime,
+            battery_provider=battery_provider,
+        ).load()
+
+        self.assertEqual(snapshot.battery.display, "BAT 81%")
+        battery_provider.assert_called_once_with()
+
 
 if __name__ == "__main__":
     unittest.main()

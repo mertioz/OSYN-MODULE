@@ -53,6 +53,8 @@ class UILauncherTests(unittest.TestCase):
         self.assertTrue(runtime_class.call_args.kwargs["simulation_enabled"])
         self.assertTrue(window_class.call_args.kwargs["hide_cursor"])
         self.assertIsNotNone(window_class.call_args.kwargs["network_actions"])
+        self.assertIsNotNone(window_class.call_args.kwargs["settings_store"])
+        self.assertIsNotNone(window_class.call_args.kwargs["ui_settings"])
         runtime.close.assert_called_once_with()
 
     @patch("app.ui.launcher.RuntimeService")

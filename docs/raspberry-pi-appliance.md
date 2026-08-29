@@ -137,6 +137,63 @@ journalctl --user -u osyn-ui.service -b --no-pager -n 200
 tail -n 200 logs/osyn.log
 ```
 
+### Validation OSY-M-46 — New OSYN Home
+
+Mettre à jour le checkout validé, exécuter les contrôles logiciels sous le
+compte `osyn`, puis redémarrer uniquement le service utilisateur :
+
+```console
+cd /home/osyn/osyn
+git pull --ff-only origin main
+.venv/bin/python -m unittest discover -s tests -q
+.venv/bin/python -m compileall app tests modules provisioning scripts
+git diff --check
+systemctl --user restart osyn-ui.service
+systemctl --user status osyn-ui.service --no-pager
+```
+
+Effectuer ensuite ce parcours tactile, dans l'ordre :
+
+1. confirmer que **Home** apparaît directement, sans bureau Linux, panel ou
+   curseur, et que l'écran couvre exactement 1024×600 sans clipping ;
+2. toucher successivement **Files**, **Python**, **Network**, **Wireless**,
+   **USB** et **Settings**, puis toucher le logo **OSYN** pour revenir au Home ;
+3. dans **Files**, ouvrir deux dossiers, tester **Back** et **Up**, toucher un
+   fichier pour lire ses métadonnées et confirmer que **Up** ne dépasse jamais
+   le home de `osyn` ;
+4. dans **Settings**, changer le thème, le fond et l'horloge, ouvrir les réglages
+   Wi-Fi, puis redémarrer le service et confirmer que l'apparence est conservée ;
+5. dans **Network**, vérifier l'état Wi-Fi, lancer un scan explicite, puis ouvrir
+   Bluetooth et LAN/USB. Ne modifier la connexion Wi-Fi active que si une coupure
+   SSH et un changement d'adresse IP sont acceptables ;
+6. confirmer que `BAT —` est affiché sans batterie compatible, ou que le
+   pourcentage correspond à une vraie source `power_supply` de type `Battery` ;
+7. laisser l'interface ouverte dix minutes et confirmer que le toucher reste
+   fluide et que la mémoire et la température se stabilisent.
+
+Relever les ressources et les journaux depuis une seconde session SSH :
+
+```console
+systemctl --user show osyn-ui.service -p ActiveState -p SubState -p MainPID -p MemoryCurrent -p NRestarts
+ps -o pid,rss,%mem,%cpu,etime,cmd -p "$(systemctl --user show osyn-ui.service -p MainPID --value)"
+free -m
+if command -v vcgencmd >/dev/null 2>&1; then vcgencmd measure_temp; vcgencmd get_throttled; else echo "vcgencmd indisponible"; fi
+journalctl --user -u osyn-ui.service -b --no-pager -n 200
+```
+
+Enfin, valider la récupération bornée après crash, sans toucher à SSH :
+
+```console
+systemctl --user kill --signal=SIGABRT osyn-ui.service
+sleep 12
+systemctl --user status osyn-ui.service --no-pager
+systemctl --user show osyn-ui.service -p ActiveState -p SubState -p NRestarts
+```
+
+Le Home doit réapparaître automatiquement. OSY-M-46 reste `in progress` tant
+que ce parcours n'a pas été confirmé sur le Raspberry Pi réel, avec une mémoire
+et une température jugées acceptables pour l'appliance.
+
 Le résultat de `wlr-randr` doit annoncer `1024x600` sur la sortie de l'écran.
 Si l'écran ne publie pas ce mode, arrêter la validation et traiter sa
 configuration selon sa documentation matérielle; ce provisioning ne devine et

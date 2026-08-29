@@ -18,6 +18,7 @@ class OSYNUIDataProvider:
         *,
         history_limit: int = 12,
         network_provider: Callable[[], Mapping[str, Any]] | None = None,
+        battery_provider: Callable[[], Mapping[str, Any]] | None = None,
     ) -> None:
         if history_limit < 1:
             raise ValueError("history_limit doit etre positif")
@@ -25,6 +26,7 @@ class OSYNUIDataProvider:
         self._runtime = runtime
         self._history_limit = history_limit
         self._network_provider = network_provider
+        self._battery_provider = battery_provider
 
     def load(self) -> UISnapshot:
         return build_ui_snapshot(
@@ -36,5 +38,8 @@ class OSYNUIDataProvider:
             config_payload=self._application.effective_config(),
             network_payload=(
                 self._network_provider() if self._network_provider is not None else None
+            ),
+            battery_payload=(
+                self._battery_provider() if self._battery_provider is not None else None
             ),
         )

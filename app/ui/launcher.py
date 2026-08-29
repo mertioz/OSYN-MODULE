@@ -8,8 +8,10 @@ from app.configuration import OSYNConfig
 from app.runtime.service import RuntimeService
 from app.network.controller import NetworkActionController
 from app.network.service import NetworkService
+from app.power.battery import read_battery_status
 from app.ui.controller import RefreshController
 from app.ui.data import OSYNUIDataProvider
+from app.ui.preferences import UISettingsStore
 
 
 class UIUnavailableError(RuntimeError):
@@ -55,8 +57,11 @@ def launch_ui(
         application,
         runtime,
         network_provider=network_service.snapshot,
+        battery_provider=lambda: read_battery_status().to_dict(),
     )
     controller = RefreshController(provider.load)
+    settings_store = UISettingsStore()
+    ui_settings = settings_store.load()
     logger = logging.getLogger("osyn.ui")
     try:
         try:
@@ -66,6 +71,8 @@ def launch_ui(
                 fullscreen=fullscreen,
                 hide_cursor=hide_cursor,
                 network_actions=network_actions,
+                settings_store=settings_store,
+                ui_settings=ui_settings,
                 auto_close_ms=auto_close_ms,
             )
         except tk.TclError as exc:

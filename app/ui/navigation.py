@@ -5,12 +5,13 @@ from enum import Enum
 
 
 class ScreenId(str, Enum):
-    DASHBOARD = "dashboard"
-    MODULES = "modules"
+    HOME = "home"
+    FILES = "files"
+    PYTHON = "python"
     NETWORK = "network"
-    JOBS = "jobs"
-    EVENTS = "events"
-    SYSTEM = "system"
+    WIRELESS = "wireless"
+    USB = "usb"
+    SETTINGS = "settings"
 
 
 @dataclass(frozen=True, slots=True)
@@ -21,17 +22,17 @@ class NavigationItem:
 
 
 NAVIGATION_ITEMS = (
-    NavigationItem(ScreenId.DASHBOARD, "Dashboard", "01"),
-    NavigationItem(ScreenId.MODULES, "Modules", "02"),
-    NavigationItem(ScreenId.NETWORK, "Réseau", "03"),
-    NavigationItem(ScreenId.JOBS, "Jobs", "04"),
-    NavigationItem(ScreenId.EVENTS, "Événements", "05"),
-    NavigationItem(ScreenId.SYSTEM, "Système", "06"),
+    NavigationItem(ScreenId.FILES, "Files", "▤"),
+    NavigationItem(ScreenId.PYTHON, "Python", ">_"),
+    NavigationItem(ScreenId.NETWORK, "Network", "⌁"),
+    NavigationItem(ScreenId.WIRELESS, "Wireless", "◌"),
+    NavigationItem(ScreenId.USB, "USB", "USB"),
+    NavigationItem(ScreenId.SETTINGS, "Settings", "⚙"),
 )
 
 
 class NavigationState:
-    def __init__(self, initial: ScreenId | str = ScreenId.DASHBOARD) -> None:
+    def __init__(self, initial: ScreenId | str = ScreenId.HOME) -> None:
         self._current = ScreenId(initial)
 
     @property

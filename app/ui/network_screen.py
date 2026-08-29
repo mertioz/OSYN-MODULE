@@ -43,7 +43,7 @@ class NetworkScreen(ttk.Frame):
                 tabs,
                 text=label,
                 style="Active.Nav.TButton" if key == self._section else "Nav.TButton",
-                command=lambda selected=key: self._select(selected),
+                command=lambda selected=key: self.select_section(selected),
             )
             button.grid(row=0, column=index, sticky="ew", padx=(0 if index == 0 else 4, 0))
             self._tab_buttons[key] = button
@@ -72,7 +72,9 @@ class NetworkScreen(ttk.Frame):
             self._runtime_message = ""
         self._render_section()
 
-    def _select(self, section: str) -> None:
+    def select_section(self, section: str) -> None:
+        if section not in {"wifi", "bluetooth", "lan"}:
+            raise ValueError(f"section réseau inconnue : {section}")
         self._section = section
         for key, button in self._tab_buttons.items():
             button.configure(style="Active.Nav.TButton" if key == section else "Nav.TButton")
