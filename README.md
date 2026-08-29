@@ -126,14 +126,16 @@ Le mode normal est fenêtré pour le développement Windows; `--fullscreen` acti
 
 ## Centre réseau interactif
 
-L'écran Réseau utilise les clients système officiels `nmcli` (NetworkManager) et `bluetoothctl` (BlueZ). Ils communiquent avec les services système et polkit; Tk reste exécuté par l'utilisateur appliance et jamais par `root`. Toutes les commandes ont un timeout fini, un environnement non localisé et des erreurs structurées. Les scans et modifications sont soumis au runtime OSY-M-42 avec des verrous distincts `wifi`, `bluetooth` et `lan`, donc la boucle Tk ne bloque jamais.
+L'écran Réseau utilise les clients système `nmcli` (NetworkManager), `bluetoothctl` (BlueZ) et `rfkill` pour l'état radio Linux. Ils restent derrière le backend borné; les services système, polkit et les permissions de `/dev/rfkill` décident des autorisations. Tk reste exécuté par l'utilisateur appliance et jamais par `root`. Toutes les commandes ont un timeout fini, un environnement non localisé et des erreurs structurées. Les scans et modifications sont soumis au runtime OSY-M-42 avec des verrous distincts `wifi`, `bluetooth` et `lan`, donc la boucle Tk ne bloque jamais.
 
 Le Centre réseau fournit :
 
 - scan Wi-Fi avec SSID/BSSID, signal, fréquence, canal/bande et sécurité ;
 - connexion ouverte/WPA, changement et déconnexion avec avertissement SSH/IP ;
 - profils Wi-Fi enregistrés, activation et oubli explicite ;
-- contrôleur BlueZ, découverte Classic + BLE bornée, RSSI et métadonnées annoncées ;
+- contrôleur BlueZ avec états alimenté, éteint, soft-block, hard-block et indisponible ;
+- déblocage logiciel `rfkill` uniquement après action utilisateur explicite, sans jamais tenter de contourner un blocage matériel ;
+- découverte Classic + BLE bornée, RSSI et métadonnées annoncées ;
 - pairing Just Works, confirmation ou PIN/passkey, confiance, connexion et suppression ;
 - découverte dynamique des interfaces Ethernet, notamment USB, sans supposer `eth0` ;
 - IPv4/IPv6, MAC, DHCP/statique, passerelles, DNS, routes et profils LAN.
@@ -145,6 +147,8 @@ La commande de diagnostic est également disponible en JSON :
 ```console
 python -m app.main network --json
 ```
+
+Cette commande est un instantané rapide et n'initie jamais de scan. La liste des points d'accès est volontairement conservée en mémoire par l'instance du Centre réseau après le job explicite **Scanner**; une nouvelle invocation CLI démarre donc avec une liste vide. Cela évite qu'un diagnostic ou un rafraîchissement UI déclenche implicitement une opération radio.
 
 Les réseaux 802.1X nécessitant certificats/identité et WEP sont refusés clairement dans cette première version plutôt que d'être configurés partiellement.
 

@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
+from dataclasses import dataclass, replace
 from typing import Any
 
 from app.network.command import CommandExecutor, SubprocessCommandRunner
+from app.network.errors import NetworkBackendError
 from app.network.models import (
     BluetoothController,
     BluetoothDevice,
@@ -24,6 +26,20 @@ RSSI_PATTERN = re.compile(
 )
 MAX_BLUETOOTH_DEVICES = 24
 MAX_ENRICHED_DEVICES = 8
+
+
+@dataclass(frozen=True, slots=True)
+class BluetoothRfkillState:
+    available: bool
+    soft_blocked: bool
+    hard_blocked: bool
+
+    def to_dict(self) -> dict[str, bool]:
+        return {
+            "available": self.available,
+            "soft_blocked": self.soft_blocked,
+            "hard_blocked": self.hard_blocked,
+        }
 
 
 def parse_bluetooth_controller(value: str) -> BluetoothController:
@@ -51,6 +67,26 @@ def parse_bluetooth_controller(value: str) -> BluetoothController:
         discovering=_boolean(properties.get("Discovering")),
         pairable=_boolean(properties.get("Pairable")),
         discoverable=_boolean(properties.get("Discoverable")),
+        power_state=(properties.get("PowerState") or None),
+    )
+
+
+def parse_bluetooth_rfkill(value: str) -> BluetoothRfkillState:
+    soft_states: list[bool] = []
+    hard_states: list[bool] = []
+    for raw_line in _clean(value).splitlines():
+        line = raw_line.strip()
+        if ":" not in line:
+            continue
+        key, item = line.split(":", 1)
+        if key.strip().casefold() == "soft blocked":
+            soft_states.append(_boolean(item))
+        elif key.strip().casefold() == "hard blocked":
+            hard_states.append(_boolean(item))
+    return BluetoothRfkillState(
+        available=bool(soft_states or hard_states),
+        soft_blocked=any(soft_states),
+        hard_blocked=any(hard_states),
     )
 
 
@@ -140,6 +176,19 @@ class BlueZBackend:
         controller = parse_bluetooth_controller(
             self._run(("bluetoothctl", "--timeout", "4", "show"), "controller.status", 6)
         )
+        rfkill = BluetoothRfkillState(False, False, False)
+        rfkill_error = None
+        if controller.address:
+            try:
+                rfkill = self._rfkill_status()
+            except NetworkBackendError as exc:
+                rfkill_error = exc.to_dict()
+            controller = replace(
+                controller,
+                rfkill_available=rfkill.available,
+                soft_blocked=rfkill.soft_blocked,
+                hard_blocked=rfkill.hard_blocked,
+            )
         devices = (
             self.list_known_devices(limit=12, enrich=False)
             if controller.address
@@ -149,6 +198,10 @@ class BlueZBackend:
             "status": "AVAILABLE" if controller.address else "UNAVAILABLE",
             "backend": self.backend_name,
             "controller": controller.to_dict(),
+            "rfkill": {
+                **rfkill.to_dict(),
+                **({"error": rfkill_error} if rfkill_error else {}),
+            },
             "devices": [item.to_dict() for item in devices],
         }
 
@@ -214,12 +267,68 @@ class BlueZBackend:
         return parse_bluetooth_device(output, normalized)
 
     def set_powered(self, powered: bool) -> dict[str, Any]:
+        if powered:
+            rfkill = self._require_rfkill_state()
+            if rfkill.hard_blocked:
+                raise NetworkBackendError(
+                    "HARD_BLOCKED",
+                    self.backend_name,
+                    "controller.power",
+                    "Bluetooth est bloque materiellement et ne peut pas etre active par logiciel",
+                )
+            if rfkill.soft_blocked:
+                raise NetworkBackendError(
+                    "SOFT_BLOCKED",
+                    self.backend_name,
+                    "controller.power",
+                    "Bluetooth est bloque par logiciel; utilisez l'action de deblocage explicite",
+                )
         self._run(
             ("bluetoothctl", "--timeout", "8", "power", "on" if powered else "off"),
             "controller.power",
             10,
         )
         return {"operation": "bluetooth.power", "powered": powered}
+
+    def unblock_soft(self) -> dict[str, Any]:
+        rfkill = self._require_rfkill_state()
+        if rfkill.hard_blocked:
+            raise NetworkBackendError(
+                "HARD_BLOCKED",
+                self.backend_name,
+                "controller.rfkill_unblock",
+                "blocage materiel Bluetooth: aucune tentative de contournement logiciel",
+            )
+        if not rfkill.soft_blocked:
+            return {
+                "operation": "bluetooth.rfkill_unblock",
+                "status": "UNCHANGED",
+            }
+        self._run(
+            ("rfkill", "unblock", "bluetooth"),
+            "controller.rfkill_unblock",
+            8,
+        )
+        updated = self._require_rfkill_state()
+        if updated.hard_blocked:
+            raise NetworkBackendError(
+                "HARD_BLOCKED",
+                self.backend_name,
+                "controller.rfkill_unblock",
+                "Bluetooth reste bloque materiellement",
+            )
+        if updated.soft_blocked:
+            raise NetworkBackendError(
+                "SOFT_BLOCKED",
+                self.backend_name,
+                "controller.rfkill_unblock",
+                "le blocage logiciel Bluetooth est toujours actif",
+                retryable=True,
+            )
+        return {
+            "operation": "bluetooth.rfkill_unblock",
+            "status": "UNBLOCKED",
+        }
 
     def pair(self, request: BluetoothPairingRequest) -> dict[str, Any]:
         if not request.accepted:
@@ -295,6 +404,26 @@ class BlueZBackend:
             backend=self.backend_name,
             operation=operation,
         ).stdout
+
+    def _rfkill_status(self) -> BluetoothRfkillState:
+        return parse_bluetooth_rfkill(
+            self._run(
+                ("rfkill", "list", "bluetooth"),
+                "controller.rfkill_status",
+                5,
+            )
+        )
+
+    def _require_rfkill_state(self) -> BluetoothRfkillState:
+        state = self._rfkill_status()
+        if not state.available:
+            raise NetworkBackendError(
+                "RFKILL_UNAVAILABLE",
+                self.backend_name,
+                "controller.rfkill_status",
+                "etat rfkill Bluetooth indisponible",
+            )
+        return state
 
 
 def _clean(value: str) -> str:

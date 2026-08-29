@@ -82,6 +82,26 @@ class CommandRunnerTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, "PRIVILEGE_DENIED")
         self.assertFalse(raised.exception.retryable)
 
+    @patch("app.network.command.subprocess.run")
+    def test_rfkill_permission_denial_is_structured(self, run):
+        run.return_value = subprocess.CompletedProcess(
+            ["rfkill"],
+            1,
+            stdout="",
+            stderr="rfkill: /dev/rfkill: Operation not permitted",
+        )
+
+        with self.assertRaises(NetworkBackendError) as raised:
+            SubprocessCommandRunner().run(
+                ("rfkill", "unblock", "bluetooth"),
+                timeout=5,
+                backend="BlueZ",
+                operation="controller.rfkill_unblock",
+            )
+
+        self.assertEqual(raised.exception.code, "PRIVILEGE_DENIED")
+        self.assertFalse(raised.exception.retryable)
+
     def test_timeout_and_stdin_sources_are_validated(self):
         runner = SubprocessCommandRunner()
         with self.assertRaises(ValueError):

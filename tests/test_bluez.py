@@ -2,14 +2,17 @@ import unittest
 
 from app.network.command import CommandResult
 from app.network.models import (
+    BluetoothRadioState,
     BluetoothPairingRequest,
     PairingMode,
     SecretText,
 )
+from app.network.errors import NetworkBackendError
 from app.network.bluez import (
     BlueZBackend,
     parse_bluetooth_controller,
     parse_bluetooth_device,
+    parse_bluetooth_rfkill,
     parse_scan_addresses,
 )
 
@@ -32,13 +35,30 @@ class BlueZParsingTests(unittest.TestCase):
         controller = parse_bluetooth_controller(
             "Controller B8:27:EB:11:22:33 osyn [default]\n"
             "\tName: osyn\n\tAlias: OSYN Bluetooth\n\tPowered: yes\n"
-            "\tDiscoverable: no\n\tPairable: yes\n\tDiscovering: no\n"
+            "\tPowerState: on\n\tDiscoverable: no\n\tPairable: yes\n"
+            "\tDiscovering: no\n"
         )
 
         self.assertEqual(controller.address, "B8:27:EB:11:22:33")
         self.assertEqual(controller.name, "OSYN Bluetooth")
         self.assertTrue(controller.powered)
         self.assertTrue(controller.pairable)
+        self.assertEqual(controller.power_state, "on")
+        self.assertEqual(controller.state, BluetoothRadioState.POWERED_ON)
+
+    def test_rfkill_soft_and_hard_states_are_parsed_separately(self):
+        soft = parse_bluetooth_rfkill(
+            "0: hci0: Bluetooth\n\tSoft blocked: yes\n\tHard blocked: no\n"
+        )
+        hard = parse_bluetooth_rfkill(
+            "0: hci0: Bluetooth\n\tSoft blocked: no\n\tHard blocked: yes\n"
+        )
+
+        self.assertTrue(soft.available)
+        self.assertTrue(soft.soft_blocked)
+        self.assertFalse(soft.hard_blocked)
+        self.assertFalse(hard.soft_blocked)
+        self.assertTrue(hard.hard_blocked)
 
     def test_device_properties_and_advertised_metadata_are_parsed(self):
         device = parse_bluetooth_device(
@@ -76,6 +96,58 @@ class BlueZParsingTests(unittest.TestCase):
 
 
 class BlueZActionTests(unittest.TestCase):
+    def test_status_reports_soft_block_instead_of_generic_powered_off(self):
+        runner = FakeRunner(
+            (
+                "Controller B8:27:EB:11:22:33 osyn [default]\n"
+                "\tPowered: no\n\tPowerState: off-blocked\n",
+                "0: hci0: Bluetooth\n\tSoft blocked: yes\n\tHard blocked: no\n",
+                "",
+            )
+        )
+
+        status = BlueZBackend(runner).status()
+
+        self.assertEqual(status["controller"]["state"], "SOFT_BLOCKED")
+        self.assertTrue(status["controller"]["soft_blocked"])
+        self.assertFalse(status["controller"]["hard_blocked"])
+
+    def test_status_reports_hard_block_separately(self):
+        runner = FakeRunner(
+            (
+                "Controller B8:27:EB:11:22:33 osyn [default]\n"
+                "\tPowered: no\n\tPowerState: off-blocked\n",
+                "0: hci0: Bluetooth\n\tSoft blocked: no\n\tHard blocked: yes\n",
+                "",
+            )
+        )
+
+        status = BlueZBackend(runner).status()
+
+        self.assertEqual(status["controller"]["state"], "HARD_BLOCKED")
+        self.assertFalse(status["controller"]["soft_blocked"])
+        self.assertTrue(status["controller"]["hard_blocked"])
+
+    def test_blocked_power_state_is_unavailable_when_rfkill_cannot_classify_it(self):
+        runner = FakeRunner(
+            (
+                "Controller B8:27:EB:11:22:33 osyn [default]\n"
+                "\tPowered: no\n\tPowerState: off-blocked\n",
+                NetworkBackendError(
+                    "BACKEND_UNAVAILABLE",
+                    "BlueZ",
+                    "controller.rfkill_status",
+                    "rfkill absent",
+                ),
+                "",
+            )
+        )
+
+        status = BlueZBackend(runner).status()
+
+        self.assertEqual(status["controller"]["state"], "UNAVAILABLE")
+        self.assertEqual(status["rfkill"]["error"]["code"], "BACKEND_UNAVAILABLE")
+
     def test_bounded_scan_uses_both_transports_and_enriches_devices(self):
         runner = FakeRunner(
             (
@@ -142,7 +214,16 @@ class BlueZActionTests(unittest.TestCase):
         self.assertEqual(runner.calls, [])
 
     def test_trust_connect_disconnect_remove_and_power_are_explicit(self):
-        runner = FakeRunner(("ok", "ok", "ok", "ok", "ok"))
+        runner = FakeRunner(
+            (
+                "0: hci0: Bluetooth\nSoft blocked: no\nHard blocked: no\n",
+                "ok",
+                "ok",
+                "ok",
+                "ok",
+                "ok",
+            )
+        )
         backend = BlueZBackend(runner)
         backend.set_powered(True)
         backend.trust("AA:BB:CC:DD:EE:FF", True)
@@ -151,11 +232,59 @@ class BlueZActionTests(unittest.TestCase):
         backend.remove("AA:BB:CC:DD:EE:FF")
 
         commands = [call[0] for call in runner.calls]
-        self.assertIn("power", commands[0])
-        self.assertIn("trust", commands[1])
-        self.assertIn("connect", commands[2])
-        self.assertIn("disconnect", commands[3])
-        self.assertIn("remove", commands[4])
+        self.assertEqual(commands[0][:3], ("rfkill", "list", "bluetooth"))
+        self.assertIn("power", commands[1])
+        self.assertIn("trust", commands[2])
+        self.assertIn("connect", commands[3])
+        self.assertIn("disconnect", commands[4])
+        self.assertIn("remove", commands[5])
+
+    def test_explicit_soft_unblock_rechecks_state(self):
+        runner = FakeRunner(
+            (
+                "0: hci0: Bluetooth\nSoft blocked: yes\nHard blocked: no\n",
+                "",
+                "0: hci0: Bluetooth\nSoft blocked: no\nHard blocked: no\n",
+            )
+        )
+
+        result = BlueZBackend(runner).unblock_soft()
+
+        self.assertEqual(result["status"], "UNBLOCKED")
+        self.assertEqual(
+            runner.calls[1][0],
+            ("rfkill", "unblock", "bluetooth"),
+        )
+
+    def test_hard_block_is_never_overridden(self):
+        runner = FakeRunner(
+            ("0: hci0: Bluetooth\nSoft blocked: no\nHard blocked: yes\n",)
+        )
+
+        with self.assertRaises(NetworkBackendError) as raised:
+            BlueZBackend(runner).unblock_soft()
+
+        self.assertEqual(raised.exception.code, "HARD_BLOCKED")
+        self.assertEqual(len(runner.calls), 1)
+        self.assertNotIn("unblock", runner.calls[0][0])
+
+    def test_power_on_does_not_bypass_any_rfkill_block(self):
+        for blocked_line, expected_code in (
+            ("Soft blocked: yes\nHard blocked: no\n", "SOFT_BLOCKED"),
+            ("Soft blocked: no\nHard blocked: yes\n", "HARD_BLOCKED"),
+        ):
+            with self.subTest(expected_code=expected_code):
+                runner = FakeRunner((blocked_line,))
+
+                with self.assertRaises(NetworkBackendError) as raised:
+                    BlueZBackend(runner).set_powered(True)
+
+                self.assertEqual(raised.exception.code, expected_code)
+                self.assertEqual(len(runner.calls), 1)
+                self.assertEqual(
+                    runner.calls[0][0],
+                    ("rfkill", "list", "bluetooth"),
+                )
 
     def test_pairing_request_validates_address_and_passkey(self):
         with self.assertRaises(ValueError):

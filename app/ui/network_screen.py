@@ -160,19 +160,54 @@ class NetworkScreen(ttk.Frame):
 
     def _render_bluetooth(self, view: NetworkCenterView) -> None:
         controller = view.bluetooth
+        state_visuals = {
+            "POWERED_ON": ("AVAILABLE", "ACTIF", "Contrôleur alimenté"),
+            "POWERED_OFF": ("DISABLED", "ÉTEINT", "Contrôleur disponible mais éteint"),
+            "SOFT_BLOCKED": ("ERROR", "BLOCAGE LOGICIEL", "rfkill logiciel actif; déblocage explicite possible"),
+            "HARD_BLOCKED": ("ERROR", "BLOCAGE MATÉRIEL", "rfkill matériel actif; aucun contournement logiciel"),
+            "UNAVAILABLE": ("UNAVAILABLE", "INDISPONIBLE", "État du contrôleur indisponible"),
+        }
+        badge_status, badge_label, state_hint = state_visuals.get(
+            controller.state,
+            state_visuals["UNAVAILABLE"],
+        )
         header = Card(self._scroll.content, padding=(14, 10))
         header.pack(fill="x", pady=(0, 8))
         header.columnconfigure(0, weight=1)
         ttk.Label(header, text=controller.name, style="CardTitle.TLabel").grid(row=0, column=0, sticky="w")
-        StatusBadge(header, "AVAILABLE" if controller.powered else "DISABLED", "ACTIF" if controller.powered else "ÉTEINT").grid(row=0, column=1, padx=5)
-        ttk.Button(header, text="Scanner", style="Accent.TButton", command=self._bluetooth_scan).grid(row=0, column=2, padx=4)
-        ttk.Button(header, text="Éteindre" if controller.powered else "Allumer", command=lambda: self._bluetooth_power(not controller.powered)).grid(row=0, column=3)
-        ttk.Label(header, text=controller.address, style="Muted.TLabel").grid(row=1, column=0, columnspan=4, sticky="w", pady=(5, 0))
+        StatusBadge(header, badge_status, badge_label).grid(row=0, column=1, padx=5)
+        scan_button = ttk.Button(
+            header,
+            text="Scanner",
+            style="Accent.TButton",
+            command=self._bluetooth_scan,
+        )
+        scan_button.grid(row=0, column=2, padx=4)
+        if controller.state != "POWERED_ON":
+            scan_button.state(["disabled"])
+        if controller.state == "SOFT_BLOCKED":
+            ttk.Button(
+                header,
+                text="Débloquer",
+                command=self._bluetooth_unblock,
+            ).grid(row=0, column=3)
+        elif controller.state in {"POWERED_ON", "POWERED_OFF"}:
+            ttk.Button(
+                header,
+                text="Éteindre" if controller.powered else "Allumer",
+                command=lambda: self._bluetooth_power(not controller.powered),
+            ).grid(row=0, column=3)
+        ttk.Label(
+            header,
+            text=f"{controller.address} · {state_hint}",
+            style="Muted.TLabel",
+            wraplength=680,
+        ).grid(row=1, column=0, columnspan=4, sticky="w", pady=(5, 0))
         if not controller.available:
             EmptyState(self._scroll.content, "Bluetooth indisponible", "Aucun contrôleur BlueZ utilisable.").pack(fill="x", pady=(0, 8))
         for device in view.bluetooth_devices:
             self._bluetooth_card(device).pack(fill="x", pady=(0, 7))
-        if controller.available and not view.bluetooth_devices:
+        if controller.state == "POWERED_ON" and not view.bluetooth_devices:
             EmptyState(self._scroll.content, "Aucun périphérique", "Lancez une découverte Classic + BLE bornée.").pack(fill="x")
 
     def _bluetooth_card(self, device: BluetoothDeviceView) -> Card:
@@ -268,6 +303,17 @@ class NetworkScreen(ttk.Frame):
 
     def _bluetooth_power(self, powered: bool) -> None:
         self._call(lambda: self.actions.set_bluetooth_power(powered) if self.actions else None, "Changement Bluetooth soumis")
+
+    def _bluetooth_unblock(self) -> None:
+        if self.actions and TouchConfirmDialog.ask(
+            self,
+            "Débloquer Bluetooth ?",
+            "Seul le blocage logiciel rfkill sera retiré. Un blocage matériel ne sera jamais contourné.",
+        ):
+            self._call(
+                self.actions.unblock_bluetooth,
+                "Déblocage logiciel Bluetooth soumis",
+            )
 
     def _bluetooth_pair(self, device: BluetoothDeviceView) -> None:
         if self.actions is None:

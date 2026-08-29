@@ -111,7 +111,13 @@ class SubprocessCommandRunner:
             lowered = message.casefold()
             permission_denied = any(
                 marker in lowered
-                for marker in ("not authorized", "permission denied", "insufficient privileges")
+                for marker in (
+                    "not authorized",
+                    "permission denied",
+                    "insufficient privileges",
+                    "operation not permitted",
+                    "must be root",
+                )
             )
             raise NetworkBackendError(
                 "PRIVILEGE_DENIED" if permission_denied else "COMMAND_FAILED",
@@ -139,6 +145,7 @@ def _routine_operation(operation: str) -> bool:
         "device.details",
         "wifi.current",
         "controller.status",
+        "controller.rfkill_status",
         "devices.list",
         "device.info",
     }

@@ -176,6 +176,13 @@ class NetworkService:
             lambda: self.bluez.set_powered(powered),
         )
 
+    def submit_bluetooth_unblock(self) -> JobRecord:
+        return self._submit_action(
+            "network.bluetooth.rfkill_unblock",
+            LogicalResource.BLUETOOTH,
+            self.bluez.unblock_soft,
+        )
+
     def submit_bluetooth_pair(self, request: BluetoothPairingRequest) -> JobRecord:
         return self._submit_action(
             "network.bluetooth.pair",

@@ -23,6 +23,14 @@ class PairingMode(str, Enum):
     PASSKEY = "passkey"
 
 
+class BluetoothRadioState(str, Enum):
+    POWERED_OFF = "POWERED_OFF"
+    SOFT_BLOCKED = "SOFT_BLOCKED"
+    HARD_BLOCKED = "HARD_BLOCKED"
+    UNAVAILABLE = "UNAVAILABLE"
+    POWERED_ON = "POWERED_ON"
+
+
 @dataclass(slots=True, repr=False)
 class SecretText:
     _value: str
@@ -139,6 +147,24 @@ class BluetoothController:
     discovering: bool
     pairable: bool
     discoverable: bool
+    power_state: str | None = None
+    rfkill_available: bool = False
+    soft_blocked: bool = False
+    hard_blocked: bool = False
+
+    @property
+    def state(self) -> BluetoothRadioState:
+        if self.address is None:
+            return BluetoothRadioState.UNAVAILABLE
+        if self.hard_blocked:
+            return BluetoothRadioState.HARD_BLOCKED
+        if self.soft_blocked:
+            return BluetoothRadioState.SOFT_BLOCKED
+        if self.power_state == "off-blocked" and not self.rfkill_available:
+            return BluetoothRadioState.UNAVAILABLE
+        if self.powered:
+            return BluetoothRadioState.POWERED_ON
+        return BluetoothRadioState.POWERED_OFF
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -148,6 +174,11 @@ class BluetoothController:
             "discovering": self.discovering,
             "pairable": self.pairable,
             "discoverable": self.discoverable,
+            "power_state": self.power_state,
+            "rfkill_available": self.rfkill_available,
+            "soft_blocked": self.soft_blocked,
+            "hard_blocked": self.hard_blocked,
+            "state": self.state.value,
         }
 
 

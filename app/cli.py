@@ -402,7 +402,8 @@ def format_network(payload: Mapping[str, Any]) -> str:
         f"Interfaces   : {len(wifi.get('interfaces', []))}",
         f"Reseaux      : {len(wifi.get('access_points', []))}",
         f"Enregistres  : {len(wifi.get('saved', []))}",
-        f"Bluetooth    : {bluetooth.get('status', 'UNAVAILABLE')}",
+        "Bluetooth    : "
+        f"{bluetooth.get('controller', {}).get('state', bluetooth.get('status', 'UNAVAILABLE'))}",
         f"Peripheriques: {len(bluetooth.get('devices', []))}",
         f"LAN          : {'AVAILABLE' if lan.get('available') else 'UNAVAILABLE'}",
         f"Interfaces   : {len(lan.get('interfaces', []))}",

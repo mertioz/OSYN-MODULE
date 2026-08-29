@@ -37,7 +37,7 @@ Le plan installe avec `--no-install-recommends` :
 - `python3-tk` et `python3-venv` pour Tk et le venv du projet ;
 - `labwc` et `xwayland` pour le compositeur Wayland et l'application Tk/X11 ;
 - `dbus-user-session` et `dbus-daemon` pour la session utilisateur ;
-- `network-manager` et `bluez` pour le Centre réseau interactif ;
+- `network-manager`, `bluez` et `rfkill` pour le Centre réseau interactif ;
 - `wlr-randr` pour diagnostiquer le mode réel de l'écran ;
 - `fonts-dejavu-core` pour un rendu de texte prévisible ;
 - `git` pour le workflow de mise à jour du checkout.
@@ -59,7 +59,7 @@ Références officielles :
 Depuis une session SSH sur le Raspberry Pi, dans le checkout OSYN :
 
 ```console
-cd ~/OSYN-MODULE
+cd /home/osyn/osyn
 git pull --ff-only origin main
 sudo systemctl enable --now ssh.service
 python3 scripts/provision_raspberry_pi.py plan
@@ -79,8 +79,8 @@ son propre emplacement et le venv `.venv`. Pour une installation placée
 ailleurs, inspecter puis reprendre les mêmes options pour l'installation :
 
 ```console
-python3 scripts/provision_raspberry_pi.py plan --user osyn --home /home/osyn --project-dir /home/osyn/OSYN-MODULE --venv-dir /home/osyn/OSYN-MODULE/.venv
-sudo python3 scripts/provision_raspberry_pi.py install --user osyn --home /home/osyn --project-dir /home/osyn/OSYN-MODULE --venv-dir /home/osyn/OSYN-MODULE/.venv
+python3 scripts/provision_raspberry_pi.py plan --user osyn --home /home/osyn --project-dir /home/osyn/osyn --venv-dir /home/osyn/osyn/.venv
+sudo python3 scripts/provision_raspberry_pi.py install --user osyn --home /home/osyn --project-dir /home/osyn/osyn --venv-dir /home/osyn/osyn/.venv
 ```
 
 Après succès seulement, déclencher manuellement le premier redémarrage :

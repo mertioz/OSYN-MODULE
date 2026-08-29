@@ -88,6 +88,48 @@ class NetworkViewModelTests(unittest.TestCase):
         self.assertIn("fabricant", view.bluetooth_devices[0].metadata)
         self.assertEqual(view.lan_interfaces[0].name, "enx123")
         self.assertEqual(view.lan_interfaces[0].ip_method, "AUTO")
+        self.assertEqual(view.bluetooth.state, "POWERED_ON")
+
+    def test_maps_all_explicit_bluetooth_controller_states(self):
+        cases = (
+            ("POWERED_ON", True, True),
+            ("POWERED_OFF", False, True),
+            ("SOFT_BLOCKED", False, True),
+            ("HARD_BLOCKED", False, True),
+            ("UNAVAILABLE", False, False),
+        )
+        for state, powered, available in cases:
+            with self.subTest(state=state):
+                view = build_network_center_view(
+                    {
+                        "bluetooth": {
+                            "status": "AVAILABLE" if state != "UNAVAILABLE" else "UNAVAILABLE",
+                            "controller": {
+                                "address": (
+                                    "B8:27:EB:11:22:33"
+                                    if state != "UNAVAILABLE"
+                                    else None
+                                ),
+                                "powered": powered,
+                                "state": state,
+                                "soft_blocked": state == "SOFT_BLOCKED",
+                                "hard_blocked": state == "HARD_BLOCKED",
+                            },
+                        }
+                    }
+                )
+
+                self.assertEqual(view.bluetooth.state, state)
+                self.assertEqual(view.bluetooth.powered, powered)
+                self.assertEqual(view.bluetooth.available, available)
+                self.assertEqual(
+                    view.bluetooth.soft_blocked,
+                    state == "SOFT_BLOCKED",
+                )
+                self.assertEqual(
+                    view.bluetooth.hard_blocked,
+                    state == "HARD_BLOCKED",
+                )
 
     def test_absent_hardware_and_errors_have_clear_empty_state(self):
         view = build_network_center_view(

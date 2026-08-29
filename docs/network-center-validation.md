@@ -10,9 +10,9 @@ des backends simulés et ne modifient aucun réseau.
 cd /home/osyn/osyn
 git pull --ff-only origin main
 sudo apt-get update
-sudo apt-get install --yes --no-install-recommends network-manager bluez
+sudo apt-get install --yes --no-install-recommends network-manager bluez rfkill
 sudo systemctl enable --now NetworkManager.service bluetooth.service
-command -v nmcli bluetoothctl
+command -v nmcli bluetoothctl rfkill
 systemctl is-active NetworkManager.service bluetooth.service
 .venv/bin/python -m app.main network --json
 ```
@@ -20,6 +20,36 @@ systemctl is-active NetworkManager.service bluetooth.service
 La commande JSON doit rester valide même si un adaptateur ou un service est
 absent. L'UI OSYN continue de tourner sans privilèges root; NetworkManager,
 BlueZ et polkit décident des autorisations système.
+
+`network --json` est un instantané sans effet de bord : il ne lance pas de scan
+et une nouvelle instance ne reprend pas le cache mémoire de l'UI. Le bouton
+**Scanner** soumet le job explicite qui remplit ce cache. Pour valider exactement
+ce contrat dans une seule instance depuis SSH :
+
+```console
+.venv/bin/python - <<'PY'
+import json
+from app.configuration import load_config
+from app.network.service import NetworkService
+from app.runtime.service import RuntimeService
+
+config = load_config()
+runtime = RuntimeService(config.runtime)
+try:
+    network = NetworkService(runtime)
+    before = network.snapshot()["wifi"]["access_points"]
+    submitted = network.submit_wifi_scan()
+    job = runtime.jobs_manager.wait(submitted.id, timeout=30)
+    after = network.snapshot()["wifi"]["access_points"]
+    print(json.dumps({"before": before, "job": job.to_dict(), "access_points": after}, indent=2))
+finally:
+    runtime.close()
+PY
+```
+
+`before` doit être vide, le job `SUCCEEDED` avec un `count` non nul dans un
+environnement radio réel, et `access_points` doit contenir les SSID/BSSID vus
+par NetworkManager.
 
 ## Wi-Fi
 
@@ -51,17 +81,23 @@ des jobs/événements OSYN.
 
 Dans **Réseau → Bluetooth** :
 
-1. vérifier l'état du contrôleur et son activation/désactivation ;
-2. lancer la découverte bornée et confirmer la présence d'appareils Classic et
+1. vérifier que l'UI distingue alimenté, éteint, soft-block, hard-block et
+   indisponible ;
+2. avec un soft-block, toucher **Débloquer**, confirmer l'action puis allumer le
+   contrôleur; si le système refuse l'accès à `/dev/rfkill`, l'UI doit afficher
+   une erreur de privilège structurée et rester non-root ;
+3. vérifier qu'un hard-block ne présente aucune action de contournement ;
+4. lancer la découverte bornée et confirmer la présence d'appareils Classic et
    BLE avec adresse, RSSI, type et métadonnées ;
-3. tester un pairing Just Works/confirmation ;
-4. si disponible, tester un périphérique demandant PIN ou passkey ;
-5. tester confiance/non-confiance, connexion/déconnexion et suppression.
+5. tester un pairing Just Works/confirmation ;
+6. si disponible, tester un périphérique demandant PIN ou passkey ;
+7. tester confiance/non-confiance, connexion/déconnexion et suppression.
 
 Diagnostic SSH :
 
 ```console
 bluetoothctl show
+rfkill list bluetooth
 bluetoothctl devices
 systemctl status bluetooth.service --no-pager
 journalctl -u bluetooth.service -b --no-pager -n 200

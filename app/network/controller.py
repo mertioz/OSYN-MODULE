@@ -57,6 +57,9 @@ class NetworkActionController:
     def set_bluetooth_power(self, powered: bool) -> JobRecord:
         return self.service.submit_bluetooth_power(powered)
 
+    def unblock_bluetooth(self) -> JobRecord:
+        return self.service.submit_bluetooth_unblock()
+
     def pair_bluetooth(
         self,
         address: str,

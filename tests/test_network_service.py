@@ -70,6 +70,9 @@ class FakeBlueZ:
     def set_powered(self, powered):
         return {"operation": "power", "powered": powered}
 
+    def unblock_soft(self):
+        return {"operation": "rfkill_unblock", "status": "UNBLOCKED"}
+
     def pair(self, request):
         return {"operation": "pair", "address": request.address}
 
@@ -111,6 +114,34 @@ class NetworkServiceTests(unittest.TestCase):
         self.assertEqual(snapshot["bluetooth"]["devices"][0]["name"], "Headphones")
         persisted = self.runtime.store.list_jobs(10)
         self.assertTrue(all("access_points" not in str(item.result) for item in persisted))
+
+    def test_snapshot_is_non_scanning_until_explicit_wifi_job_completes(self):
+        class CountingManager(FakeNetworkManager):
+            def __init__(self):
+                super().__init__()
+                self.scan_calls = 0
+
+            def scan_wifi(self):
+                self.scan_calls += 1
+                return super().scan_wifi()
+
+        manager = CountingManager()
+        service = NetworkService(
+            self.runtime,
+            network_manager=manager,
+            bluez=FakeBlueZ(),
+        )
+
+        initial = service.snapshot()
+        self.assertEqual(manager.scan_calls, 0)
+        self.assertEqual(initial["wifi"]["access_points"], [])
+
+        scan = self.wait(service.submit_wifi_scan())
+        updated = service.snapshot()
+        self.assertEqual(scan.state, JobState.SUCCEEDED)
+        self.assertEqual(scan.result["count"], 1)
+        self.assertEqual(manager.scan_calls, 1)
+        self.assertEqual(updated["wifi"]["access_points"][0]["ssid"], "Home")
 
     def test_wifi_password_is_not_in_job_event_store_or_logs(self):
         password = "never-persist-this-password"
@@ -195,8 +226,11 @@ class NetworkServiceTests(unittest.TestCase):
                 confirmed=True,
             )
         )
+        unblock = self.wait(controller.unblock_bluetooth())
         self.assertEqual(paired.state, JobState.SUCCEEDED)
         self.assertEqual(lan.state, JobState.SUCCEEDED)
+        self.assertEqual(unblock.state, JobState.SUCCEEDED)
+        self.assertEqual(unblock.result["status"], "UNBLOCKED")
 
 
 if __name__ == "__main__":

@@ -46,6 +46,9 @@ class BluetoothControllerView:
     address: str
     powered: bool
     discovering: bool
+    state: str
+    soft_blocked: bool
+    hard_blocked: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,6 +84,9 @@ def build_network_center_view(payload: Mapping[str, Any] | None) -> NetworkCente
     wifi = _mapping(root.get("wifi"))
     bluetooth = _mapping(root.get("bluetooth"))
     controller = _mapping(bluetooth.get("controller"))
+    controller_state = str(
+        controller.get("state") or _legacy_bluetooth_state(controller)
+    )
     lan = _mapping(root.get("lan"))
     errors: list[str] = []
     for section in (root, wifi, bluetooth, lan):
@@ -131,11 +137,18 @@ def build_network_center_view(payload: Mapping[str, Any] | None) -> NetworkCente
             for item in _mappings(wifi.get("saved"))
         ),
         bluetooth=BluetoothControllerView(
-            available=bluetooth.get("status") == "AVAILABLE" and bool(controller),
+            available=(
+                bluetooth.get("status") == "AVAILABLE"
+                and bool(controller)
+                and controller_state != "UNAVAILABLE"
+            ),
             name=str(controller.get("name") or "Bluetooth"),
             address=str(controller.get("address") or "Indisponible"),
             powered=bool(controller.get("powered", False)),
             discovering=bool(controller.get("discovering", False)),
+            state=controller_state,
+            soft_blocked=bool(controller.get("soft_blocked", False)),
+            hard_blocked=bool(controller.get("hard_blocked", False)),
         ),
         bluetooth_devices=tuple(_bluetooth_device_view(item) for item in _mappings(bluetooth.get("devices"))),
         lan_available=bool(lan.get("available", False)),
@@ -168,6 +181,12 @@ def _interface_view(item: Mapping[str, Any]) -> NetworkInterfaceView:
         routes=_joined(item.get("routes")),
         ip_method=str(item.get("ip_method") or "unknown").upper(),
     )
+
+
+def _legacy_bluetooth_state(controller: Mapping[str, Any]) -> str:
+    if not controller.get("address"):
+        return "UNAVAILABLE"
+    return "POWERED_ON" if controller.get("powered") else "POWERED_OFF"
 
 
 def _bluetooth_device_view(item: Mapping[str, Any]) -> BluetoothDeviceView:

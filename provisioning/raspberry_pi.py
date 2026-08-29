@@ -32,6 +32,7 @@ SYSTEM_PACKAGES = (
     "dbus-daemon",
     "network-manager",
     "bluez",
+    "rfkill",
     "wlr-randr",
     "fonts-dejavu-core",
     "git",
@@ -764,6 +765,12 @@ def _profile_for_repair(
     return ""
 
 
+def _managed_file_is_regular(path: str) -> bool:
+    """Filesystem boundary used when repair decides which files need refresh."""
+
+    return Path(path).is_file()
+
+
 def install(
     settings: ApplianceSettings,
     *,
@@ -883,7 +890,7 @@ def repair(
         for file in files
         if old_hashes.get(file.path)
         != _content_hash(file.content.encode("utf-8"))
-        or not Path(file.path).is_file()
+        or not _managed_file_is_regular(file.path)
     ]
 
     print("=== OSYN RASPBERRY PI APPLIANCE REPAIR ===")

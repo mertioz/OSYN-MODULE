@@ -36,8 +36,8 @@ def settings(**overrides):
     values = {
         "user": "osyn",
         "home": "/home/osyn",
-        "project_dir": "/home/osyn/OSYN-MODULE",
-        "venv_dir": "/home/osyn/OSYN-MODULE/.venv",
+        "project_dir": "/home/osyn/osyn",
+        "venv_dir": "/home/osyn/osyn/.venv",
         "login_profile": "/home/osyn/.profile",
         "refresh_ms": 2_000,
     }
@@ -158,10 +158,10 @@ class ConfigurationGenerationTests(unittest.TestCase):
     def test_ui_service_uses_venv_workdir_and_bounded_recovery(self):
         service = self.by_name["osyn-ui.service"].content
 
-        self.assertIn("WorkingDirectory=/home/osyn/OSYN-MODULE", service)
+        self.assertIn("WorkingDirectory=/home/osyn/osyn", service)
         self.assertNotIn('WorkingDirectory="', service)
         self.assertIn(
-            'ExecStart="/home/osyn/OSYN-MODULE/.venv/bin/python" '
+            'ExecStart="/home/osyn/osyn/.venv/bin/python" '
             "-m app.main ui --fullscreen --hide-cursor --refresh-ms 2000",
             service,
         )
@@ -191,6 +191,7 @@ class ConfigurationGenerationTests(unittest.TestCase):
         self.assertIn("xwayland", SYSTEM_PACKAGES)
         self.assertIn("network-manager", SYSTEM_PACKAGES)
         self.assertIn("bluez", SYSTEM_PACKAGES)
+        self.assertIn("rfkill", SYSTEM_PACKAGES)
         for heavy in ("rpd-wayland-core", "lightdm", "chromium", "wayfire"):
             self.assertNotIn(heavy, SYSTEM_PACKAGES)
 
@@ -205,8 +206,8 @@ class ConfigurationGenerationTests(unittest.TestCase):
         self.assertIn("HOME=/home/osyn", commands[3])
         self.assertIn("-i", commands[2])
         self.assertIn("-i", commands[3])
-        self.assertIn("/home/osyn/OSYN-MODULE/.venv", commands[2])
-        self.assertIn("/home/osyn/OSYN-MODULE/requirements.txt", commands[3])
+        self.assertIn("/home/osyn/osyn/.venv", commands[2])
+        self.assertIn("/home/osyn/osyn/requirements.txt", commands[3])
         tokens = {token for command in commands for token in command}
         self.assertTrue({"reboot", "shutdown", "poweroff"}.isdisjoint(tokens))
         self.assertNotIn("--simulation", tokens)
@@ -302,8 +303,8 @@ class RepairTests(unittest.TestCase):
             installed = file.content
             if file.path.endswith("osyn-ui.service"):
                 installed = installed.replace(
-                    "WorkingDirectory=/home/osyn/OSYN-MODULE",
-                    'WorkingDirectory="/home/osyn/OSYN-MODULE"',
+                    "WorkingDirectory=/home/osyn/osyn",
+                    'WorkingDirectory="/home/osyn/osyn"',
                 )
             snapshots.append(
                 {
@@ -376,10 +377,15 @@ class RepairTests(unittest.TestCase):
     @patch("provisioning.raspberry_pi.detect_host")
     @patch("provisioning.raspberry_pi._require_root")
     @patch("provisioning.raspberry_pi._read_state")
-    @patch("pathlib.Path.is_file", return_value=True)
+    @patch("provisioning.raspberry_pi._managed_file_is_regular", return_value=True)
+    @patch(
+        "provisioning.raspberry_pi._profile_for_repair",
+        return_value="export ORIGINAL_PROFILE=1\n",
+    )
     def test_repair_upgrades_old_managed_unit_and_preserves_original_state(
         self,
-        _is_file,
+        _profile_for_repair,
+        _managed_file_is_regular,
         read_state,
         _require_root,
         _detect_host,
@@ -409,11 +415,23 @@ class RepairTests(unittest.TestCase):
         with redirect_stdout(io.StringIO()):
             repair(assume_yes=True, state_path=Path("/state.json"))
 
+        _profile_for_repair.assert_called_once_with(state, settings())
+        self.assertEqual(
+            {
+                call.args[0]
+                for call in _managed_file_is_regular.call_args_list
+            },
+            {
+                item["path"]
+                for item in state["files"]
+                if not item["path"].endswith("osyn-ui.service")
+            },
+        )
         write_managed.assert_called_once()
         repaired_file = write_managed.call_args.args[0]
         self.assertTrue(repaired_file.path.endswith("osyn-ui.service"))
         self.assertIn(
-            "WorkingDirectory=/home/osyn/OSYN-MODULE",
+            "WorkingDirectory=/home/osyn/osyn",
             repaired_file.content,
         )
         verify_unit.assert_called_once_with(settings(), 1000)
@@ -432,8 +450,8 @@ class RepairTests(unittest.TestCase):
             file.content for file in files if file.path.endswith("osyn-ui.service")
         )
         old_service = new_service.replace(
-            "WorkingDirectory=/home/osyn/OSYN-MODULE",
-            'WorkingDirectory="/home/osyn/OSYN-MODULE"',
+            "WorkingDirectory=/home/osyn/osyn",
+            'WorkingDirectory="/home/osyn/osyn"',
         )
         previous_snapshot = {
             "path": "/home/osyn/.config/systemd/user/osyn-ui.service",
@@ -458,7 +476,14 @@ class RepairTests(unittest.TestCase):
                 "provisioning.raspberry_pi._modified_managed_files",
                 return_value=[],
             ),
-            patch("pathlib.Path.is_file", return_value=True),
+            patch(
+                "provisioning.raspberry_pi._managed_file_is_regular",
+                return_value=True,
+            ) as managed_file_is_regular,
+            patch(
+                "provisioning.raspberry_pi._profile_for_repair",
+                return_value="export ORIGINAL_PROFILE=1\n",
+            ) as profile_for_repair,
             patch(
                 "provisioning.raspberry_pi._snapshot_file",
                 return_value=previous_snapshot,
@@ -476,6 +501,18 @@ class RepairTests(unittest.TestCase):
         ):
             repair(assume_yes=True, state_path=Path("/state.json"))
 
+        profile_for_repair.assert_called_once_with(state, settings())
+        self.assertEqual(
+            {
+                call.args[0]
+                for call in managed_file_is_regular.call_args_list
+            },
+            {
+                item["path"]
+                for item in state["files"]
+                if not item["path"].endswith("osyn-ui.service")
+            },
+        )
         restore_files.assert_called_once_with([previous_snapshot])
         reload_systemd.assert_called_once_with(settings(), 1000, check=False)
         write_state.assert_not_called()
@@ -534,9 +571,9 @@ class ProvisioningCLITests(unittest.TestCase):
             "--home",
             "/home/osyn",
             "--project-dir",
-            "/home/osyn/OSYN-MODULE",
+            "/home/osyn/osyn",
             "--venv-dir",
-            "/home/osyn/OSYN-MODULE/.venv",
+            "/home/osyn/osyn/.venv",
         )
 
         self.assertEqual(code, 0)
@@ -570,9 +607,9 @@ class ProvisioningCLITests(unittest.TestCase):
             "--home",
             "/home/osyn",
             "--project-dir",
-            "/home/osyn/OSYN-MODULE",
+            "/home/osyn/osyn",
             "--venv-dir",
-            "/home/osyn/OSYN-MODULE/.venv",
+            "/home/osyn/osyn/.venv",
             "--yes",
         )
 
