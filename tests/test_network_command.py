@@ -102,6 +102,50 @@ class CommandRunnerTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, "PRIVILEGE_DENIED")
         self.assertFalse(raised.exception.retryable)
 
+    @patch("app.network.command.subprocess.run")
+    def test_bluez_dbus_access_denial_is_structured(self, run):
+        run.return_value = subprocess.CompletedProcess(
+            ["bluetoothctl"],
+            1,
+            stdout="",
+            stderr=(
+                "org.freedesktop.DBus.Error.AccessDenied: "
+                "Rejected send message, 1 matched rules"
+            ),
+        )
+
+        with self.assertRaises(NetworkBackendError) as raised:
+            SubprocessCommandRunner().run(
+                ("bluetoothctl", "power", "on"),
+                timeout=5,
+                backend="BlueZ",
+                operation="controller.power",
+            )
+
+        self.assertEqual(raised.exception.code, "PRIVILEGE_DENIED")
+        self.assertEqual(raised.exception.operation, "controller.power")
+
+    @patch("app.network.command.subprocess.run")
+    def test_bluez_generated_confirmation_code_is_redacted_from_failure(self, run):
+        run.return_value = subprocess.CompletedProcess(
+            ["bluetoothctl"],
+            1,
+            stdout="Confirm passkey 123456 (yes/no): no response",
+            stderr="",
+        )
+
+        with self.assertRaises(NetworkBackendError) as raised:
+            SubprocessCommandRunner().run(
+                ("bluetoothctl", "pair", "AA:BB:CC:DD:EE:FF"),
+                timeout=5,
+                backend="BlueZ",
+                operation="device.pair",
+                input_text="yes\n",
+            )
+
+        self.assertNotIn("123456", raised.exception.message)
+        self.assertIn("<redacted>", raised.exception.message)
+
     def test_timeout_and_stdin_sources_are_validated(self):
         runner = SubprocessCommandRunner()
         with self.assertRaises(ValueError):

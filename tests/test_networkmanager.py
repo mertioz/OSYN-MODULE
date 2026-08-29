@@ -406,6 +406,48 @@ class NetworkManagerActionTests(unittest.TestCase):
         self.assertEqual(secret.reveal(), "")
         self.assertEqual(result["status"], "CONNECTED")
 
+    def test_new_profile_uses_uuid_and_is_removed_after_failed_activation(self):
+        failure = NetworkBackendError(
+            "COMMAND_FAILED",
+            "NetworkManager",
+            "wifi.connect",
+            "activation failed",
+        )
+        runner = FakeRunner(("added", "modified", failure, "removed"))
+        backend = NetworkManagerBackend(runner)
+        secret = SecretText("wrong-but-private")
+
+        with self.assertRaises(NetworkBackendError):
+            backend.connect_wifi(
+                ssid="Hotspot test",
+                bssid="AA:BB:CC:DD:EE:FF",
+                interface="wlan0",
+                security="WPA2 WPA3",
+                password=secret,
+            )
+
+        add, modify, activate, rollback = (call[0] for call in runner.calls)
+        created_uuid = add[add.index("connection.uuid") + 1]
+        self.assertEqual(modify[2:5], ("modify", "uuid", created_uuid))
+        self.assertIn(created_uuid, activate)
+        self.assertEqual(rollback[-2:], ("uuid", created_uuid))
+        self.assertNotIn("wrong-but-private", repr(runner.calls))
+        self.assertEqual(secret.reveal(), "")
+
+    def test_missing_wifi_secret_does_not_create_a_profile(self):
+        runner = FakeRunner()
+
+        with self.assertRaises(NetworkBackendError) as raised:
+            NetworkManagerBackend(runner).connect_wifi(
+                ssid="Hotspot test",
+                bssid="AA:BB:CC:DD:EE:FF",
+                interface="wlan0",
+                security="WPA3",
+            )
+
+        self.assertEqual(raised.exception.code, "SECRET_REQUIRED")
+        self.assertEqual(runner.calls, [])
+
     def test_saved_profile_can_activate_without_resupplying_secret(self):
         runner = FakeRunner(("activated",))
         backend = NetworkManagerBackend(runner)

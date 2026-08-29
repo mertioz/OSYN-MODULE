@@ -189,6 +189,33 @@ class ViewModelTests(unittest.TestCase):
         self.assertEqual(failed.resources, "pico")
         self.assertEqual(failed.error, "Echec structure")
 
+    def test_network_backend_error_context_is_visible_in_job_view(self):
+        payloads = list(sample_payloads())
+        payloads[3]["jobs"][0]["state"] = "FAILED"
+        payloads[3]["jobs"][0]["error"] = {
+            "code": "PRIVILEGE_DENIED",
+            "message": "Operation not permitted",
+            "details": {
+                "backend": "BlueZ",
+                "operation": "controller.rfkill_unblock",
+                "retryable": False,
+            },
+        }
+
+        snapshot = build_ui_snapshot(
+            status_payload=payloads[0],
+            modules_payload=payloads[1],
+            runtime_payload=payloads[2],
+            jobs_payload=payloads[3],
+            events_payload=payloads[4],
+            config_payload=payloads[5],
+        )
+
+        self.assertEqual(
+            snapshot.jobs[0].error,
+            "PRIVILEGE_DENIED · BlueZ · controller.rfkill_unblock · Operation not permitted",
+        )
+
     def test_event_view_clearly_marks_simulation(self):
         event = build_sample_snapshot().events[0]
 

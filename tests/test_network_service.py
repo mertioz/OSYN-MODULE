@@ -1,5 +1,6 @@
 import logging
 import unittest
+from unittest.mock import patch
 
 from app.configuration import RuntimeSettings
 from app.network.controller import NetworkActionController
@@ -9,6 +10,7 @@ from app.network.models import (
     BluetoothDevice,
     BluetoothPairingRequest,
     PairingMode,
+    SecretText,
     WifiAccessPoint,
 )
 from app.network.service import NetworkService
@@ -164,6 +166,25 @@ class NetworkServiceTests(unittest.TestCase):
         self.assertEqual(self.network_manager.password_seen, password)
         self.assertNotIn(password, serialized)
 
+    def test_pairing_secret_is_cleared_when_job_submission_is_rejected(self):
+        secret = SecretText("0420")
+        request = BluetoothPairingRequest(
+            "11:22:33:44:55:66",
+            PairingMode.PIN,
+            True,
+            secret,
+        )
+
+        with patch.object(
+            self.service,
+            "_submit_action",
+            side_effect=RuntimeError("Bluetooth occupé"),
+        ):
+            with self.assertRaises(RuntimeError):
+                self.service.submit_bluetooth_pair(request)
+
+        self.assertEqual(secret.reveal(), "")
+
     def test_disruptive_actions_require_explicit_confirmation(self):
         with self.assertRaises(ValueError):
             self.service.submit_wifi_disconnect("wlan0", acknowledge_disconnect=False)
@@ -192,8 +213,84 @@ class NetworkServiceTests(unittest.TestCase):
         job = self.wait(service.submit_wifi_scan())
 
         self.assertEqual(job.state, JobState.FAILED)
+        self.assertEqual(job.error.code, "TIMEOUT")
         self.assertEqual(job.error.error_type, "NetworkBackendError")
+        self.assertEqual(job.error.details["backend"], "NetworkManager")
+        self.assertEqual(job.error.details["operation"], "wifi.scan")
+        self.assertTrue(job.error.details["retryable"])
         self.assertNotIn("password", str(job.error.to_dict()).casefold())
+
+    def test_bluetooth_actions_refresh_cached_device_state_and_remove_it(self):
+        class StatefulBlueZ(FakeBlueZ):
+            def __init__(self):
+                self.device = BluetoothDevice(
+                    "11:22:33:44:55:66",
+                    "Headphones",
+                    -50,
+                    "CLASSIC",
+                )
+
+            def scan(self, duration):
+                return (self.device,)
+
+            def pair(self, request):
+                self.device = BluetoothDevice(
+                    self.device.address,
+                    self.device.name,
+                    paired=True,
+                )
+                return {
+                    "operation": "bluetooth.pair",
+                    "status": "PAIRED",
+                    "address": request.address,
+                }
+
+            def trust(self, address, trusted):
+                self.device = BluetoothDevice(
+                    self.device.address,
+                    self.device.name,
+                    paired=True,
+                    trusted=trusted,
+                )
+                return {"operation": "trust", "trusted": trusted}
+
+            def connect(self, address, connected):
+                self.device = BluetoothDevice(
+                    self.device.address,
+                    self.device.name,
+                    paired=True,
+                    trusted=self.device.trusted,
+                    connected=connected,
+                )
+                return {"operation": "connect", "connected": connected}
+
+            def info(self, address):
+                return self.device
+
+        bluez = StatefulBlueZ()
+        service = NetworkService(
+            self.runtime,
+            network_manager=self.network_manager,
+            bluez=bluez,
+        )
+        self.wait(service.submit_bluetooth_scan(3))
+        self.wait(
+            service.submit_bluetooth_pair(
+                BluetoothPairingRequest(
+                    bluez.device.address,
+                    PairingMode.JUST_WORKS,
+                    True,
+                )
+            )
+        )
+        self.assertTrue(service.snapshot()["bluetooth"]["devices"][0]["paired"])
+
+        self.wait(service.submit_bluetooth_trust(bluez.device.address, True))
+        self.assertTrue(service.snapshot()["bluetooth"]["devices"][0]["trusted"])
+        self.wait(service.submit_bluetooth_connect(bluez.device.address, True))
+        self.assertTrue(service.snapshot()["bluetooth"]["devices"][0]["connected"])
+        self.wait(service.submit_bluetooth_remove(bluez.device.address))
+        self.assertEqual(service.snapshot()["bluetooth"]["devices"], [])
 
     def test_absent_backend_is_visible_without_crashing_snapshot(self):
         self.network_manager.fail_status = NetworkBackendError(

@@ -57,9 +57,15 @@ class BluetoothDeviceView:
     name: str
     rssi: str
     device_type: str
+    icon: str
     paired: bool
     trusted: bool
     connected: bool
+    blocked: bool
+    legacy_pairing: bool
+    uuids: tuple[str, ...]
+    manufacturer_data: tuple[tuple[str, str], ...]
+    service_data: tuple[tuple[str, str], ...]
     metadata: str
 
 
@@ -84,15 +90,16 @@ def build_network_center_view(payload: Mapping[str, Any] | None) -> NetworkCente
     wifi = _mapping(root.get("wifi"))
     bluetooth = _mapping(root.get("bluetooth"))
     controller = _mapping(bluetooth.get("controller"))
+    rfkill = _mapping(bluetooth.get("rfkill"))
     controller_state = str(
         controller.get("state") or _legacy_bluetooth_state(controller)
     )
     lan = _mapping(root.get("lan"))
     errors: list[str] = []
-    for section in (root, wifi, bluetooth, lan):
+    for section in (root, wifi, bluetooth, rfkill, lan):
         error = _mapping(section.get("error"))
         if error.get("message"):
-            errors.append(str(error["message"]))
+            errors.append(_backend_error_text(error))
     wifi_interfaces = tuple(_interface_view(item) for item in _mappings(wifi.get("interfaces")))
     lan_interfaces = tuple(_interface_view(item) for item in _mappings(lan.get("interfaces")))
     active_connections = {item.connection for item in wifi_interfaces if item.connection}
@@ -205,9 +212,19 @@ def _bluetooth_device_view(item: Mapping[str, Any]) -> BluetoothDeviceView:
         name=str(item.get("name") or item.get("address") or "Périphérique"),
         rssi=(f"{item['rssi']} dBm" if item.get("rssi") is not None else "RSSI indisponible"),
         device_type=str(item.get("type") or "UNKNOWN"),
+        icon=str(item.get("icon") or "Indisponible"),
         paired=bool(item.get("paired", False)),
         trusted=bool(item.get("trusted", False)),
         connected=bool(item.get("connected", False)),
+        blocked=bool(item.get("blocked", False)),
+        legacy_pairing=bool(item.get("legacy_pairing", False)),
+        uuids=uuids,
+        manufacturer_data=tuple(
+            (str(key), str(value)) for key, value in manufacturer.items()
+        ),
+        service_data=tuple(
+            (str(key), str(value)) for key, value in service_data.items()
+        ),
         metadata=" · ".join(metadata_parts) or "Aucune métadonnée annoncée",
     )
 
@@ -216,6 +233,20 @@ def _channel_band(item: Mapping[str, Any]) -> str:
     channel = item.get("channel")
     band = str(item.get("band") or "INCONNU")
     return f"Canal {channel} · {band}" if channel is not None else band
+
+
+def _backend_error_text(error: Mapping[str, Any]) -> str:
+    context = tuple(
+        str(value)
+        for value in (
+            error.get("code"),
+            error.get("backend"),
+            error.get("operation"),
+        )
+        if value
+    )
+    message = str(error.get("message") or "Erreur réseau")
+    return f"{' · '.join(context)} · {message}" if context else message
 
 
 def _joined(value: object) -> str:

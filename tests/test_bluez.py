@@ -182,6 +182,7 @@ class BlueZActionTests(unittest.TestCase):
 
         command, kwargs = runner.calls[0]
         self.assertNotIn("0420", command)
+        self.assertEqual(command[command.index("--agent") + 1], "KeyboardOnly")
         self.assertEqual(kwargs["secret_format"], "{}\n")
         self.assertEqual(secret.reveal(), "")
         self.assertEqual(result["status"], "PAIRED")
@@ -200,6 +201,34 @@ class BlueZActionTests(unittest.TestCase):
 
         self.assertEqual(runner.calls[0][1]["input_text"], "yes\n")
         self.assertEqual(runner.calls[1][1]["input_text"], "yes\n")
+        self.assertEqual(
+            runner.calls[0][0][runner.calls[0][0].index("--agent") + 1],
+            "DisplayYesNo",
+        )
+        self.assertEqual(
+            runner.calls[1][0][runner.calls[1][0].index("--agent") + 1],
+            "NoInputNoOutput",
+        )
+
+    def test_passkey_pairing_uses_numeric_secret_on_stdin(self):
+        runner = FakeRunner(("Pairing successful",))
+        secret = SecretText("123456")
+
+        result = BlueZBackend(runner).pair(
+            BluetoothPairingRequest(
+                "AA:BB:CC:DD:EE:FF",
+                PairingMode.PASSKEY,
+                True,
+                secret,
+            )
+        )
+
+        command, kwargs = runner.calls[0]
+        self.assertEqual(command[command.index("--agent") + 1], "KeyboardOnly")
+        self.assertNotIn("123456", command)
+        self.assertEqual(kwargs["secret_format"], "{}\n")
+        self.assertEqual(secret.reveal(), "")
+        self.assertEqual(result["status"], "PAIRED")
 
     def test_rejected_pairing_is_noop(self):
         runner = FakeRunner()

@@ -467,11 +467,21 @@ class NetworkManagerBackend:
         _validate_interface(interface)
         _validate_bssid(bssid)
         key_management = _key_management(security)
+        secured = _normalize_security(security) != "OPEN"
+        if secured and password is None and profile_uuid is None:
+            raise NetworkBackendError(
+                "SECRET_REQUIRED",
+                self.backend_name,
+                "wifi.connect",
+                "mot de passe Wi-Fi requis",
+            )
+        created_profile_uuid: str | None = None
         if profile_uuid is not None:
             _validate_uuid(profile_uuid)
             profile_reference = ("uuid", profile_uuid)
         else:
             profile_name = _profile_name(ssid, bssid)
+            new_profile_uuid = str(uuid_module.uuid4())
             self._run(
                 (
                     "nmcli",
@@ -487,33 +497,14 @@ class NetworkManagerBackend:
                     profile_name,
                     "ssid",
                     ssid,
+                    "connection.uuid",
+                    new_profile_uuid,
                 ),
                 operation="wifi.profile.create",
                 timeout=12,
             )
-            profile_reference = ("id", profile_name)
-            if key_management:
-                self._run(
-                    (
-                        "nmcli",
-                        "connection",
-                        "modify",
-                        *profile_reference,
-                        "802-11-wireless-security.key-mgmt",
-                        key_management,
-                    ),
-                    operation="wifi.profile.security",
-                    timeout=8,
-                )
-
-        secured = _normalize_security(security) != "OPEN"
-        if secured and password is None and profile_uuid is None:
-            raise NetworkBackendError(
-                "SECRET_REQUIRED",
-                self.backend_name,
-                "wifi.connect",
-                "mot de passe Wi-Fi requis",
-            )
+            created_profile_uuid = new_profile_uuid
+            profile_reference = ("uuid", created_profile_uuid)
         command = (
             "nmcli",
             "--wait",
@@ -528,14 +519,54 @@ class NetworkManagerBackend:
         )
         if password is not None:
             command = (*command, "passwd-file", "/dev/stdin")
-        self._runner.run(
-            command,
-            timeout=50,
-            backend=self.backend_name,
-            operation="wifi.connect",
-            secret_input=password,
-            secret_format="802-11-wireless-security.psk:{}\n",
-        )
+        try:
+            if key_management and created_profile_uuid is not None:
+                self._run(
+                    (
+                        "nmcli",
+                        "connection",
+                        "modify",
+                        *profile_reference,
+                        "802-11-wireless-security.key-mgmt",
+                        key_management,
+                    ),
+                    operation="wifi.profile.security",
+                    timeout=8,
+                )
+            self._runner.run(
+                command,
+                timeout=50,
+                backend=self.backend_name,
+                operation="wifi.connect",
+                secret_input=password,
+                secret_format="802-11-wireless-security.psk:{}\n",
+            )
+        except Exception as exc:
+            if created_profile_uuid is not None:
+                try:
+                    self._run(
+                        (
+                            "nmcli",
+                            "connection",
+                            "delete",
+                            "uuid",
+                            created_profile_uuid,
+                        ),
+                        operation="wifi.profile.rollback",
+                        timeout=12,
+                    )
+                except Exception as rollback_error:
+                    if isinstance(exc, NetworkBackendError):
+                        exc.details["profile_rollback_error"] = (
+                            rollback_error.to_dict()
+                            if isinstance(rollback_error, NetworkBackendError)
+                            else {
+                                "code": "ROLLBACK_FAILED",
+                                "message": str(rollback_error)
+                                or type(rollback_error).__name__,
+                            }
+                        )
+            raise
         return {"operation": "wifi.connect", "status": "CONNECTED", "ssid": ssid}
 
     def disconnect(self, interface: str) -> dict[str, Any]:

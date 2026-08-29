@@ -228,11 +228,29 @@ def _job_views(values: object) -> tuple[JobView, ...]:
                 progress_percent=percent,
                 progress_text=str(progress.get("message") or ""),
                 resources=" · ".join(resources) if resources else "Aucune ressource",
-                error=str(error.get("message") or ""),
+                error=_job_error_text(error),
                 simulation=bool(item.get("simulation", False)),
             )
         )
     return tuple(jobs)
+
+
+def _job_error_text(error: Mapping[str, Any]) -> str:
+    message = str(error.get("message") or "")
+    if not message:
+        return ""
+    code = str(error.get("code") or "")
+    details = _mapping(error.get("details"))
+    context = tuple(
+        str(value)
+        for value in (
+            code if code != "job_failed" else "",
+            details.get("backend"),
+            details.get("operation"),
+        )
+        if value
+    )
+    return f"{' · '.join(context)} · {message}" if context else message
 
 
 def _event_views(values: object) -> tuple[EventView, ...]:

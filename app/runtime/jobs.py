@@ -6,7 +6,7 @@ import threading
 import time
 import uuid
 from collections import Counter, OrderedDict
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from contextlib import contextmanager
 from typing import Any
 
@@ -61,6 +61,38 @@ ALLOWED_TRANSITIONS = {
     JobState.FAILED: set(),
     JobState.CANCELLED: set(),
 }
+
+
+def _job_error(exc: Exception) -> JobError:
+    """Preserve structured backend failures without coupling runtime to a backend."""
+
+    payload: Mapping[str, Any] = {}
+    serializer = getattr(exc, "to_dict", None)
+    if callable(serializer):
+        try:
+            candidate = serializer()
+        except Exception:
+            candidate = None
+        if isinstance(candidate, Mapping):
+            payload = candidate
+    if not payload:
+        return JobError(
+            code="job_failed",
+            error_type=type(exc).__name__,
+            message=str(exc) or type(exc).__name__,
+        )
+
+    nested_details = payload.get("details")
+    details = dict(nested_details) if isinstance(nested_details, Mapping) else {}
+    for key in ("backend", "operation", "retryable"):
+        if key in payload:
+            details[key] = payload[key]
+    return JobError(
+        code=str(payload.get("code") or "job_failed"),
+        error_type=type(exc).__name__,
+        message=str(payload.get("message") or str(exc) or type(exc).__name__),
+        details=details,
+    )
 
 
 def validate_transition(current: JobState, target: JobState) -> None:
@@ -364,11 +396,7 @@ class JobManager:
             self._complete(
                 job_id,
                 JobState.FAILED,
-                error=JobError(
-                    code="job_failed",
-                    error_type=type(exc).__name__,
-                    message=str(exc) or type(exc).__name__,
-                ),
+                error=_job_error(exc),
             )
 
     def _complete(

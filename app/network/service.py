@@ -8,7 +8,7 @@ from typing import Any
 
 from app.network.bluez import BlueZBackend
 from app.network.errors import NetworkBackendError
-from app.network.models import BluetoothPairingRequest, SecretText
+from app.network.models import BluetoothPairingRequest, SecretText, normalize_mac
 from app.network.networkmanager import NetworkManagerBackend
 from app.runtime.jobs import JobContext
 from app.runtime.models import JobRecord, LogicalResource
@@ -125,7 +125,12 @@ class NetworkService:
             context.progress(2, 2, "Connexion Wi-Fi traitée")
             return result
 
-        return self._submit("network.wifi.connect", job, LogicalResource.WIFI)
+        try:
+            return self._submit("network.wifi.connect", job, LogicalResource.WIFI)
+        except Exception:
+            if secret is not None:
+                secret.clear()
+            raise
 
     def submit_wifi_disconnect(self, interface: str, *, acknowledge_disconnect: bool) -> JobRecord:
         if not acknowledge_disconnect:
@@ -184,32 +189,106 @@ class NetworkService:
         )
 
     def submit_bluetooth_pair(self, request: BluetoothPairingRequest) -> JobRecord:
-        return self._submit_action(
-            "network.bluetooth.pair",
-            LogicalResource.BLUETOOTH,
-            lambda: self.bluez.pair(request),
-        )
+        def action() -> dict[str, Any]:
+            result = self.bluez.pair(request)
+            if result.get("status") == "PAIRED":
+                self._refresh_bluetooth_device(
+                    request.address,
+                    fallback={"paired": True},
+                )
+            return result
+
+        try:
+            return self._submit_action(
+                "network.bluetooth.pair",
+                LogicalResource.BLUETOOTH,
+                action,
+            )
+        except Exception:
+            if request.secret is not None:
+                request.secret.clear()
+            raise
 
     def submit_bluetooth_trust(self, address: str, trusted: bool) -> JobRecord:
+        def action() -> dict[str, Any]:
+            result = self.bluez.trust(address, trusted)
+            self._refresh_bluetooth_device(
+                address,
+                fallback={"trusted": trusted},
+            )
+            return result
+
         return self._submit_action(
             "network.bluetooth.trust",
             LogicalResource.BLUETOOTH,
-            lambda: self.bluez.trust(address, trusted),
+            action,
         )
 
     def submit_bluetooth_connect(self, address: str, connected: bool) -> JobRecord:
+        def action() -> dict[str, Any]:
+            result = self.bluez.connect(address, connected)
+            self._refresh_bluetooth_device(
+                address,
+                fallback={"connected": connected},
+            )
+            return result
+
         return self._submit_action(
             "network.bluetooth.connect" if connected else "network.bluetooth.disconnect",
             LogicalResource.BLUETOOTH,
-            lambda: self.bluez.connect(address, connected),
+            action,
         )
 
     def submit_bluetooth_remove(self, address: str) -> JobRecord:
+        def action() -> dict[str, Any]:
+            result = self.bluez.remove(address)
+            normalized = normalize_mac(address)
+            with self._lock:
+                self._bluetooth_scan = [
+                    item
+                    for item in self._bluetooth_scan
+                    if str(item.get("address", "")).upper() != normalized
+                ]
+            return result
+
         return self._submit_action(
             "network.bluetooth.remove",
             LogicalResource.BLUETOOTH,
-            lambda: self.bluez.remove(address),
+            action,
         )
+
+    def _refresh_bluetooth_device(
+        self,
+        address: str,
+        *,
+        fallback: Mapping[str, Any],
+    ) -> None:
+        normalized = normalize_mac(address)
+        try:
+            refreshed = self.bluez.info(normalized).to_dict()
+        except Exception as exc:
+            self._logger.warning(
+                "Etat Bluetooth non relu apres action (%s): %s",
+                type(exc).__name__,
+                exc,
+            )
+            refreshed = {}
+        with self._lock:
+            existing = next(
+                (
+                    item
+                    for item in self._bluetooth_scan
+                    if str(item.get("address", "")).upper() == normalized
+                ),
+                {"address": normalized, "name": normalized},
+            )
+            updated = {**existing, **refreshed, **fallback}
+            self._bluetooth_scan = [
+                item
+                for item in self._bluetooth_scan
+                if str(item.get("address", "")).upper() != normalized
+            ]
+            self._bluetooth_scan.append(updated)
 
     def submit_lan_profile(
         self,

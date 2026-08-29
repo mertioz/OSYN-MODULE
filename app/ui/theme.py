@@ -169,6 +169,20 @@ def configure_osyn_theme(root: Tk) -> ttk.Style:
         font=(family, 9, "bold"),
     )
     style.map("Accent.TButton", background=[("active", "#69E2C7")])
+    style.configure(
+        "Touch.TButton",
+        background=SURFACE_ALT,
+        foreground=TEXT,
+        borderwidth=0,
+        focusthickness=0,
+        padding=(12, 9),
+        font=(family, 9, "bold"),
+    )
+    style.map(
+        "Touch.TButton",
+        background=[("pressed", ACCENT_DARK), ("active", ACCENT_DARK)],
+        foreground=[("pressed", ACCENT), ("active", ACCENT)],
+    )
 
     style.configure(
         "OSYN.Horizontal.TProgressbar",

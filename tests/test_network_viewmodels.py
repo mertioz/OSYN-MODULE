@@ -54,9 +54,13 @@ class NetworkViewModelTests(unittest.TestCase):
                             "address": "22:33:44:55:66:77",
                             "rssi": -60,
                             "type": "BLE",
+                            "icon": "input-mouse",
                             "paired": True,
+                            "trusted": True,
+                            "blocked": False,
                             "uuids": ["180f"],
                             "manufacturer_data": {"0x004c": "01"},
+                            "service_data": {"180f": "64"},
                         }
                     ],
                 },
@@ -86,6 +90,13 @@ class NetworkViewModelTests(unittest.TestCase):
         self.assertTrue(view.saved_wifi[0].active)
         self.assertEqual(view.bluetooth_devices[0].device_type, "BLE")
         self.assertIn("fabricant", view.bluetooth_devices[0].metadata)
+        self.assertEqual(view.bluetooth_devices[0].icon, "input-mouse")
+        self.assertEqual(view.bluetooth_devices[0].uuids, ("180f",))
+        self.assertEqual(
+            view.bluetooth_devices[0].manufacturer_data,
+            (("0x004c", "01"),),
+        )
+        self.assertEqual(view.bluetooth_devices[0].service_data, (("180f", "64"),))
         self.assertEqual(view.lan_interfaces[0].name, "enx123")
         self.assertEqual(view.lan_interfaces[0].ip_method, "AUTO")
         self.assertEqual(view.bluetooth.state, "POWERED_ON")
@@ -142,6 +153,14 @@ class NetworkViewModelTests(unittest.TestCase):
                 "bluetooth": {
                     "status": "UNAVAILABLE",
                     "error": {"message": "aucun controleur"},
+                    "rfkill": {
+                        "error": {
+                            "code": "PRIVILEGE_DENIED",
+                            "backend": "BlueZ",
+                            "operation": "controller.rfkill_status",
+                            "message": "acces /dev/rfkill refuse",
+                        },
+                    },
                 },
                 "lan": {"available": False},
             }
@@ -151,7 +170,14 @@ class NetworkViewModelTests(unittest.TestCase):
         self.assertFalse(view.bluetooth.available)
         self.assertFalse(view.lan_available)
         self.assertEqual(view.access_points, ())
-        self.assertEqual(view.errors, ("nmcli absent", "aucun controleur"))
+        self.assertEqual(
+            view.errors,
+            (
+                "nmcli absent",
+                "aucun controleur",
+                "PRIVILEGE_DENIED · BlueZ · controller.rfkill_status · acces /dev/rfkill refuse",
+            ),
+        )
 
     def test_malformed_payload_is_bounded_and_safe(self):
         view = build_network_center_view(

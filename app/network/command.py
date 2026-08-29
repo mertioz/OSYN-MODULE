@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import subprocess
 from dataclasses import dataclass
 from typing import Protocol, Sequence
@@ -12,6 +13,10 @@ from app.network.models import SecretText
 
 COMMAND_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 MAX_OUTPUT_CHARS = 131_072
+PAIRING_CODE_PATTERN = re.compile(
+    r"(?i)(\b(?:confirm\s+)?passkey|\bpin(?:\s+code)?)"
+    r"(\s*[:=]?\s*)[0-9A-Za-z]{1,16}"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,8 +109,8 @@ class SubprocessCommandRunner:
             if secret_input is not None:
                 secret_input.clear()
 
-        stdout = _bounded_redacted(completed.stdout, secret_value)
-        stderr = _bounded_redacted(completed.stderr, secret_value)
+        stdout = _bounded_redacted(completed.stdout, secret_value, operation)
+        stderr = _bounded_redacted(completed.stderr, secret_value, operation)
         if completed.returncode != 0:
             message = stderr.strip() or stdout.strip() or "commande systeme en echec"
             lowered = message.casefold()
@@ -114,9 +119,13 @@ class SubprocessCommandRunner:
                 for marker in (
                     "not authorized",
                     "permission denied",
+                    "access denied",
                     "insufficient privileges",
                     "operation not permitted",
+                    "not permitted",
                     "must be root",
+                    "org.freedesktop.dbus.error.accessdenied",
+                    "rejected send message",
                 )
             )
             raise NetworkBackendError(
@@ -131,10 +140,16 @@ class SubprocessCommandRunner:
         return CommandResult(stdout=stdout, stderr=stderr, returncode=0)
 
 
-def _bounded_redacted(value: str | None, secret: str | None) -> str:
+def _bounded_redacted(
+    value: str | None,
+    secret: str | None,
+    operation: str,
+) -> str:
     text = value or ""
     if secret:
         text = text.replace(secret, "<redacted>")
+    if operation == "device.pair":
+        text = PAIRING_CODE_PATTERN.sub(r"\1\2<redacted>", text)
     return text[:MAX_OUTPUT_CHARS]
 
 

@@ -16,6 +16,12 @@ from app.ui.network_viewmodels import (
 from app.ui.viewmodels import UISnapshot
 
 
+WIFI_DISRUPTION_WARNING = (
+    "La connexion SSH peut être interrompue et l'adresse IP du Raspberry Pi "
+    "peut changer. Utilisez un réseau de test secondaire."
+)
+
+
 class NetworkScreen(ttk.Frame):
     def __init__(self, parent, actions: NetworkActionController | None = None) -> None:
         super().__init__(parent, style="Root.TFrame", padding=(18, 6, 18, 14))
@@ -113,7 +119,7 @@ class NetworkScreen(ttk.Frame):
                 wraplength=620,
             ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(6, 0))
             if "connected" in interface.state:
-                ttk.Button(header, text="Déconnecter", command=lambda: self._wifi_disconnect(interface.name)).grid(row=1, column=2, padx=(4, 0), pady=(5, 0))
+                ttk.Button(header, text="Déconnecter", style="Touch.TButton", command=lambda: self._wifi_disconnect(interface.name)).grid(row=1, column=2, padx=(4, 0), pady=(5, 0))
         if not view.wifi_available:
             EmptyState(self._scroll.content, "Wi-Fi indisponible", "Aucune interface Wi-Fi gérée par NetworkManager.").pack(fill="x", pady=(0, 8))
         for access_point in view.access_points:
@@ -133,6 +139,7 @@ class NetworkScreen(ttk.Frame):
         button = ttk.Button(
             card,
             text="Connecter",
+            style="Touch.TButton",
             command=lambda: self._wifi_connect(access_point, interface),
         )
         button.grid(row=0, column=2)
@@ -149,12 +156,16 @@ class NetworkScreen(ttk.Frame):
         card = Card(self._scroll.content, padding=(14, 9))
         card.columnconfigure(0, weight=1)
         ttk.Label(card, text=profile.ssid, style="CardTitle.TLabel").grid(row=0, column=0, sticky="w")
-        ttk.Button(
+        activate = ttk.Button(
             card,
             text="Activer",
+            style="Touch.TButton",
             command=lambda: self._activate_profile(profile, interface),
-        ).grid(row=0, column=1, padx=4)
-        ttk.Button(card, text="Oublier", command=lambda: self._forget_profile(profile)).grid(row=0, column=2)
+        )
+        activate.grid(row=0, column=1, padx=4)
+        if profile.active:
+            activate.state(["disabled"])
+        ttk.Button(card, text="Oublier", style="Touch.TButton", command=lambda: self._forget_profile(profile)).grid(row=0, column=2)
         ttk.Label(card, text=profile.name, style="Muted.TLabel").grid(row=1, column=0, columnspan=3, sticky="w", pady=(4, 0))
         return card
 
@@ -189,12 +200,14 @@ class NetworkScreen(ttk.Frame):
             ttk.Button(
                 header,
                 text="Débloquer",
+                style="Touch.TButton",
                 command=self._bluetooth_unblock,
             ).grid(row=0, column=3)
         elif controller.state in {"POWERED_ON", "POWERED_OFF"}:
             ttk.Button(
                 header,
                 text="Éteindre" if controller.powered else "Allumer",
+                style="Touch.TButton",
                 command=lambda: self._bluetooth_power(not controller.powered),
             ).grid(row=0, column=3)
         ttk.Label(
@@ -216,14 +229,45 @@ class NetworkScreen(ttk.Frame):
         ttk.Label(card, text=device.name, style="CardTitle.TLabel").grid(row=0, column=0, sticky="w")
         StatusBadge(card, "AVAILABLE" if device.connected else "UNKNOWN", "CONNECTÉ" if device.connected else device.device_type).grid(row=0, column=1, padx=4)
         actions = ttk.Frame(card, style="Surface.TFrame")
-        actions.grid(row=0, column=2, rowspan=2, sticky="e")
+        actions.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(7, 0))
+        action_specs = [
+            ("Détails", lambda: BluetoothDetailsDialog.show(self, device)),
+        ]
         if not device.paired:
-            ttk.Button(actions, text="Pairer", command=lambda: self._bluetooth_pair(device)).pack(side="left", padx=2)
+            action_specs.append(("Pairer", lambda: self._bluetooth_pair(device)))
         else:
-            ttk.Button(actions, text="Déconnecter" if device.connected else "Connecter", command=lambda: self._bluetooth_connect(device, not device.connected)).pack(side="left", padx=2)
-            ttk.Button(actions, text="Ne plus faire confiance" if device.trusted else "Faire confiance", command=lambda: self._bluetooth_trust(device, not device.trusted)).pack(side="left", padx=2)
-            ttk.Button(actions, text="Retirer", command=lambda: self._bluetooth_remove(device)).pack(side="left", padx=2)
-        ttk.Label(card, text=f"{device.address} · {device.rssi} · {device.metadata}", style="Muted.TLabel").grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
+            action_specs.extend(
+                (
+                    (
+                        "Déconnecter" if device.connected else "Connecter",
+                        lambda: self._bluetooth_connect(device, not device.connected),
+                    ),
+                    (
+                        "Retirer confiance" if device.trusted else "Faire confiance",
+                        lambda: self._bluetooth_trust(device, not device.trusted),
+                    ),
+                    ("Retirer", lambda: self._bluetooth_remove(device)),
+                )
+            )
+        for index, (label, command) in enumerate(action_specs):
+            actions.columnconfigure(index, weight=1, uniform="bluetooth-actions")
+            ttk.Button(
+                actions,
+                text=label,
+                style="Touch.TButton",
+                command=command,
+            ).grid(
+                row=0,
+                column=index,
+                sticky="ew",
+                padx=(0 if index == 0 else 3, 0),
+            )
+        ttk.Label(
+            card,
+            text=f"{device.address} · {device.rssi} · {device.metadata}",
+            style="Muted.TLabel",
+            wraplength=680,
+        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
         return card
 
     def _render_lan(self, view: NetworkCenterView) -> None:
@@ -263,17 +307,21 @@ class NetworkScreen(ttk.Frame):
     def _wifi_connect(self, access_point: WifiAccessPointView, interface: NetworkInterfaceView | None) -> None:
         if self.actions is None or interface is None:
             return
-        password = None
-        if access_point.security != "OPEN":
-            password = TouchSecretDialog.ask(self, f"Mot de passe · {access_point.ssid}")
-            if password is None:
-                return
         if not TouchConfirmDialog.ask(
             self,
             "Changer de réseau Wi-Fi ?",
-            "La connexion SSH peut être interrompue et l'adresse IP de l'appareil peut changer.",
+            WIFI_DISRUPTION_WARNING,
         ):
             return
+        password = None
+        if access_point.security != "OPEN":
+            password = TouchSecretDialog.ask(
+                self,
+                f"Mot de passe · {access_point.ssid}",
+                max_length=64,
+            )
+            if password is None:
+                return
         self._call(
             lambda: self.actions.connect_wifi(
                 ssid=access_point.ssid,
@@ -287,15 +335,18 @@ class NetworkScreen(ttk.Frame):
         )
 
     def _wifi_disconnect(self, interface: str) -> None:
-        if self.actions and TouchConfirmDialog.ask(self, "Déconnecter le Wi-Fi ?", "SSH et l'adresse IP active peuvent être perdus."):
+        if self.actions and TouchConfirmDialog.ask(self, "Déconnecter le Wi-Fi ?", WIFI_DISRUPTION_WARNING):
             self._call(lambda: self.actions.disconnect_wifi(interface, confirmed=True), "Déconnexion soumise")
 
     def _activate_profile(self, profile: SavedNetworkView, interface: NetworkInterfaceView | None) -> None:
-        if self.actions and interface and TouchConfirmDialog.ask(self, "Activer ce profil ?", "Le réseau actif et l'adresse IP peuvent changer."):
+        if self.actions and interface and TouchConfirmDialog.ask(self, "Activer ce profil ?", WIFI_DISRUPTION_WARNING):
             self._call(lambda: self.actions.activate_profile(profile.uuid, interface.name, confirmed=True), "Activation soumise")
 
     def _forget_profile(self, profile: SavedNetworkView) -> None:
-        if self.actions and TouchConfirmDialog.ask(self, "Oublier ce réseau ?", f"Le profil {profile.name} sera supprimé explicitement."):
+        warning = f"Le profil {profile.name} sera supprimé explicitement."
+        if profile.active:
+            warning = f"{warning} {WIFI_DISRUPTION_WARNING}"
+        if self.actions and TouchConfirmDialog.ask(self, "Oublier ce réseau ?", warning):
             self._call(lambda: self.actions.forget_profile(profile.uuid), "Suppression soumise")
 
     def _bluetooth_scan(self) -> None:
@@ -418,7 +469,13 @@ class TouchConfirmDialog:
 
 class TouchSecretDialog:
     @staticmethod
-    def ask(parent, title: str) -> str | None:
+    def ask(
+        parent,
+        title: str,
+        *,
+        numeric_only: bool = False,
+        max_length: int | None = None,
+    ) -> str | None:
         dialog = tk.Toplevel(parent)
         dialog.title(title)
         dialog.configure(background="#0B1016")
@@ -433,20 +490,33 @@ class TouchSecretDialog:
         keyboard = ttk.Frame(dialog, style="Root.TFrame")
         keyboard.pack(fill="both", expand=True, padx=14)
         rows = (
-            "1234567890",
-            "qwertyuiop",
-            "asdfghjkl",
-            "zxcvbnm",
-            "!@#$%^&*()",
-            "-_=+[]{};:,.?/\\|",
-            "\"'`~",
+            ("1234567890",)
+            if numeric_only
+            else (
+                "1234567890",
+                "qwertyuiop",
+                "asdfghjkl",
+                "zxcvbnm",
+                "!@#$%^&*()",
+                "-_=+[]{};:,.?/\\|",
+                "\"'`~",
+            )
         )
         key_buttons: list[tuple[ttk.Button, str]] = []
+        def append(character: str) -> None:
+            if max_length is None or len(value.get()) < max_length:
+                value.set(value.get() + character)
         for row_index, chars in enumerate(rows):
             row = ttk.Frame(keyboard, style="Root.TFrame")
             row.pack(fill="x", pady=2)
             for char in chars:
-                button = ttk.Button(row, text=char, command=lambda item=char: value.set(value.get() + (item.upper() if shifted["value"] else item)))
+                button = ttk.Button(
+                    row,
+                    text=char,
+                    command=lambda item=char: append(
+                        item.upper() if shifted["value"] else item
+                    ),
+                )
                 button.pack(side="left", expand=True, fill="x", padx=2, ipady=5)
                 key_buttons.append((button, char))
         controls = ttk.Frame(dialog, style="Root.TFrame")
@@ -455,8 +525,13 @@ class TouchSecretDialog:
             shifted["value"] = not shifted["value"]
             for button, char in key_buttons:
                 button.configure(text=char.upper() if shifted["value"] else char)
-        ttk.Button(controls, text="Maj", command=toggle_shift).pack(side="left", padx=2)
-        ttk.Button(controls, text="Espace", command=lambda: value.set(value.get() + " ")).pack(side="left", expand=True, fill="x", padx=2)
+        if not numeric_only:
+            ttk.Button(controls, text="Maj", command=toggle_shift).pack(side="left", padx=2)
+            ttk.Button(
+                controls,
+                text="Espace",
+                command=lambda: append(" "),
+            ).pack(side="left", expand=True, fill="x", padx=2)
         ttk.Button(controls, text="⌫", command=lambda: value.set(value.get()[:-1])).pack(side="left", padx=2)
         ttk.Button(controls, text="Annuler", command=dialog.destroy).pack(side="left", padx=6)
         def accept() -> None:
@@ -465,7 +540,7 @@ class TouchSecretDialog:
                 value.set("")
                 dialog.destroy()
         ttk.Button(controls, text="Valider", style="Accent.TButton", command=accept).pack(side="left", padx=2)
-        dialog.geometry("800x540")
+        dialog.geometry("620x300" if numeric_only else "800x540")
         entry.focus_set()
         dialog.wait_window()
         value.set("")
@@ -475,12 +550,150 @@ class TouchSecretDialog:
 class PairingDialog:
     @staticmethod
     def ask(parent, name: str) -> tuple[str, str | None] | None:
-        if not TouchConfirmDialog.ask(parent, f"Pairer · {name}", "Confirmez le code affiché sur l'autre appareil si demandé. Choisissez ensuite Just Works ou saisissez un PIN/passkey."):
+        dialog = tk.Toplevel(parent)
+        dialog.title(f"Pairer · {name}")
+        dialog.configure(background="#0B1016")
+        dialog.transient(parent.winfo_toplevel())
+        dialog.grab_set()
+        selection: dict[str, str | None] = {"mode": None}
+        ttk.Label(
+            dialog,
+            text=f"Pairer · {name}",
+            style="ScreenTitle.TLabel",
+        ).pack(anchor="w", padx=22, pady=(18, 5))
+        ttk.Label(
+            dialog,
+            text="Choisissez le mécanisme demandé par le périphérique.",
+            style="ScreenMeta.TLabel",
+        ).pack(anchor="w", padx=22, pady=(0, 12))
+        choices = ttk.Frame(dialog, style="Root.TFrame")
+        choices.pack(fill="both", expand=True, padx=18)
+        modes = (
+            ("just_works", "Just Works", "Aucun code à saisir"),
+            ("confirm", "Confirmation", "Comparer puis accepter le code affiché"),
+            ("pin", "PIN", "Code texte ou numérique, 1 à 16 caractères"),
+            ("passkey", "Passkey", "Nombre de 0 à 999999"),
+        )
+        def choose(mode: str) -> None:
+            selection["mode"] = mode
+            dialog.destroy()
+        for index, (mode, label, hint) in enumerate(modes):
+            cell = ttk.Frame(choices, style="Surface.TFrame", padding=(8, 7))
+            cell.grid(
+                row=index // 2,
+                column=index % 2,
+                sticky="nsew",
+                padx=4,
+                pady=4,
+            )
+            choices.columnconfigure(index % 2, weight=1, uniform="pairing-modes")
+            choices.rowconfigure(index // 2, weight=1)
+            ttk.Button(
+                cell,
+                text=label,
+                style="Touch.TButton",
+                command=lambda selected=mode: choose(selected),
+            ).pack(fill="x")
+            ttk.Label(
+                cell,
+                text=hint,
+                style="Muted.TLabel",
+                wraplength=250,
+            ).pack(anchor="w", pady=(6, 0))
+        ttk.Button(
+            dialog,
+            text="Annuler",
+            style="Touch.TButton",
+            command=dialog.destroy,
+        ).pack(fill="x", padx=22, pady=(10, 18))
+        dialog.geometry("680x390")
+        dialog.wait_window()
+
+        mode = selection["mode"]
+        if mode is None:
             return None
-        secret = TouchSecretDialog.ask(parent, "PIN/passkey · Annuler pour Just Works")
-        if secret:
-            return ("passkey" if secret.isdigit() and len(secret) == 6 else "pin", secret)
-        return ("confirm", None)
+        if mode == "just_works":
+            if not TouchConfirmDialog.ask(
+                parent,
+                f"Just Works · {name}",
+                "Vérifiez que vous associez le bon appareil. Aucun code ne sera demandé.",
+            ):
+                return None
+            return (mode, None)
+        if mode == "confirm":
+            if not TouchConfirmDialog.ask(
+                parent,
+                f"Confirmer · {name}",
+                "Comparez le code affiché sur le périphérique, puis confirmez seulement s'il correspond.",
+            ):
+                return None
+            return (mode, None)
+        secret = TouchSecretDialog.ask(
+            parent,
+            f"{'Passkey' if mode == 'passkey' else 'PIN'} · {name}",
+            numeric_only=mode == "passkey",
+            max_length=6 if mode == "passkey" else 16,
+        )
+        return (mode, secret) if secret is not None else None
+
+
+class BluetoothDetailsDialog:
+    @staticmethod
+    def show(parent, device: BluetoothDeviceView) -> None:
+        dialog = tk.Toplevel(parent)
+        dialog.title(f"Bluetooth · {device.name}")
+        dialog.configure(background="#0B1016")
+        dialog.transient(parent.winfo_toplevel())
+        dialog.grab_set()
+        ttk.Label(
+            dialog,
+            text=device.name,
+            style="ScreenTitle.TLabel",
+        ).pack(anchor="w", padx=22, pady=(18, 4))
+        ttk.Label(
+            dialog,
+            text=f"{device.address} · {device.device_type} · {device.rssi}",
+            style="ScreenMeta.TLabel",
+        ).pack(anchor="w", padx=22, pady=(0, 10))
+        lines = [
+            f"Pairé : {'oui' if device.paired else 'non'}",
+            f"Fiable : {'oui' if device.trusted else 'non'}",
+            f"Connecté : {'oui' if device.connected else 'non'}",
+            f"Bloqué : {'oui' if device.blocked else 'non'}",
+            f"Appairage historique : {'oui' if device.legacy_pairing else 'non'}",
+            f"Icône BlueZ : {device.icon}",
+            "",
+            "Services UUID :",
+            *(f"  {value}" for value in device.uuids),
+            "",
+            "Données fabricant :",
+            *(f"  {key} : {value}" for key, value in device.manufacturer_data),
+            "",
+            "Données de service :",
+            *(f"  {key} : {value}" for key, value in device.service_data),
+        ]
+        text = tk.Text(
+            dialog,
+            background="#121A24",
+            foreground="#E7EEF7",
+            insertbackground="#E7EEF7",
+            relief="flat",
+            wrap="word",
+            font=("TkDefaultFont", 11),
+            padx=12,
+            pady=10,
+        )
+        text.pack(fill="both", expand=True, padx=22)
+        text.insert("1.0", "\n".join(lines))
+        text.configure(state="disabled")
+        ttk.Button(
+            dialog,
+            text="Fermer",
+            style="Accent.TButton",
+            command=dialog.destroy,
+        ).pack(fill="x", padx=22, pady=16)
+        dialog.geometry("720x480")
+        dialog.wait_window()
 
 
 class LanStaticDialog:

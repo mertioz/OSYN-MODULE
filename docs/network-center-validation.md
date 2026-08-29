@@ -14,7 +14,11 @@ sudo apt-get install --yes --no-install-recommends network-manager bluez rfkill
 sudo systemctl enable --now NetworkManager.service bluetooth.service
 command -v nmcli bluetoothctl rfkill busctl
 systemctl is-active NetworkManager.service bluetooth.service
+id
+test ! -e /dev/rfkill || test -r /dev/rfkill
+test ! -e /dev/rfkill || test -w /dev/rfkill
 .venv/bin/python -m app.main network --json
+systemctl --user restart osyn-ui.service
 ```
 
 La commande JSON doit rester valide même si un adaptateur ou un service est
@@ -59,21 +63,42 @@ comme entier (par exemple `2437` ou `5200`), le canal NetworkManager et une
 bande `2.4 GHz` ou `5 GHz`. Le backend demande le scan, attend une progression
 bornée de `Device.Wireless.LastScan`, puis lit le cache avec `--rescan no`.
 
-## Wi-Fi
+Le dernier `test` doit réussir dans la session appliance locale qui exécute
+`osyn-ui.service`. Un échec n'autorise pas à lancer l'UI en root : reproduire
+l'action depuis l'écran, relever l'erreur structurée `PRIVILEGE_DENIED` et
+conserver OSY-M-45 `in progress` jusqu'à correction de la politique système.
+
+## Wi-Fi : bascule contrôlée
+
+Préparer un téléphone ou un second point d'accès avec un SSID unique, par
+exemple `OSYN-M45-TEST`, en WPA2-Personal, WPA3-Personal ou mode transition.
+Ne jamais passer son mot de passe dans une commande, un argument de processus
+ou une variable d'environnement. Garder l'écran tactile accessible et noter le
+SSID/IP de maintenance avant l'essai :
+
+```console
+nmcli -t -e yes -f DEVICE,TYPE,STATE,CONNECTION device status
+hostname -I
+```
 
 Dans **Réseau → Wi-Fi** :
 
-1. lancer Scanner et vérifier SSID, BSSID, signal, canal/bande et sécurité ;
-2. connecter un réseau de test ouvert, puis un réseau WPA avec le clavier
-   tactile masqué ;
-3. accepter l'avertissement indiquant que SSH/IP peuvent être coupés ;
-4. vérifier les détails de la connexion active et changer de réseau ;
-5. déconnecter explicitement ;
-6. réactiver un profil enregistré, puis oublier explicitement un profil de
-   test.
+1. activer le hotspot secondaire, toucher **Scanner**, puis vérifier le SSID,
+   BSSID, signal, canal/bande et la sécurité de `OSYN-M45-TEST` ;
+2. toucher **Connecter**, lire et accepter l'avertissement SSH/IP, puis saisir
+   le secret uniquement avec le clavier tactile masqué et valider ;
+3. attendre le job `SUCCEEDED`; confirmer dans l'en-tête que le SSID actif et
+   l'adresse IP ont changé. Une session SSH de maintenance peut se terminer ;
+4. dans la liste **Réseaux enregistrés**, toucher **Activer** sur le profil de
+   maintenance, accepter à nouveau l'avertissement, puis vérifier le retour du
+   SSID/IP d'origine ;
+5. réactiver le hotspot de test depuis son profil enregistré, toucher
+   **Déconnecter**, accepter l'avertissement et vérifier l'état déconnecté ;
+6. réactiver le profil de maintenance ; lorsque le hotspot n'est plus actif,
+   toucher **Oublier** sur son profil de test et confirmer sa disparition.
 
-Ne pas utiliser le réseau SSH de maintenance pour le premier essai. Vérifier
-après l'action :
+Ne pas oublier le profil de maintenance. Après le retour sur ce réseau,
+vérifier :
 
 ```console
 nmcli -t -f DEVICE,TYPE,STATE,CONNECTION device status
@@ -83,23 +108,52 @@ tail -n 200 logs/osyn.log
 ```
 
 Aucun mot de passe en clair ne doit apparaître dans les logs ou l'historique
-des jobs/événements OSYN.
+des jobs/événements OSYN. Examiner ces sorties sans rechercher le secret en le
+plaçant lui-même dans `grep`, l'historique du shell ou un argument de commande.
 
-## Bluetooth
+## Bluetooth : parcours physique exact
+
+Mettre à portée un périphérique Classic pairable (par exemple un casque) et,
+si possible, un périphérique BLE connectable. Pour créer de façon contrôlée le
+soft-block initial, l'administrateur peut exécuter une fois depuis SSH :
+
+```console
+sudo rfkill block bluetooth
+rfkill list bluetooth
+systemctl --user restart osyn-ui.service
+```
+
+La commande de préparation est privilégiée, mais toutes les actions OSYN qui
+suivent doivent être effectuées par l'UI non-root de l'utilisateur appliance.
 
 Dans **Réseau → Bluetooth** :
 
-1. vérifier que l'UI distingue alimenté, éteint, soft-block, hard-block et
-   indisponible ;
-2. avec un soft-block, toucher **Débloquer**, confirmer l'action puis allumer le
-   contrôleur; si le système refuse l'accès à `/dev/rfkill`, l'UI doit afficher
-   une erreur de privilège structurée et rester non-root ;
-3. vérifier qu'un hard-block ne présente aucune action de contournement ;
-4. lancer la découverte bornée et confirmer la présence d'appareils Classic et
-   BLE avec adresse, RSSI, type et métadonnées ;
-5. tester un pairing Just Works/confirmation ;
-6. si disponible, tester un périphérique demandant PIN ou passkey ;
-7. tester confiance/non-confiance, connexion/déconnexion et suppression.
+1. vérifier le badge **BLOCAGE LOGICIEL**, toucher **Débloquer**, lire la
+   garantie d'absence de contournement hard-rfkill, puis confirmer ;
+2. attendre `network.bluetooth.rfkill_unblock` en `SUCCEEDED`, vérifier le badge
+   **ÉTEINT**, toucher **Allumer**, puis vérifier **ACTIF** ;
+3. toucher **Scanner** et attendre la fin de la découverte bornée Classic +
+   BLE ; vérifier nom, adresse, RSSI et type, puis ouvrir **Détails** pour les
+   états, UUID, données fabricant et données de service ;
+4. mettre le périphérique cible en mode pairing, toucher **Pairer**, choisir le
+   mode réellement demandé : **Just Works**, **Confirmation**, **PIN** ou
+   **Passkey**. Pour PIN/passkey, utiliser uniquement l'entrée tactile masquée ;
+   pour Confirmation, comparer le code présenté par le périphérique avant de
+   confirmer ;
+5. attendre `network.bluetooth.pair` en `SUCCEEDED` et vérifier que la carte se
+   rafraîchit comme pairée ; toucher **Faire confiance** ou **Retirer
+   confiance** et vérifier le nouvel état dans **Détails** ;
+6. toucher **Connecter**, vérifier **CONNECTÉ** et le fonctionnement du profil
+   distant, puis **Déconnecter** et vérifier le retour à l'état déconnecté ;
+7. toucher **Retirer**, confirmer et vérifier la disparition du périphérique ;
+   un nouveau scan doit le retrouver non pairé s'il reste découvrable ;
+8. toucher **Éteindre**, puis **Allumer**, et vérifier les deux changements
+   d'état.
+
+Si l'étape de déblocage échoue, le job doit afficher
+`PRIVILEGE_DENIED · BlueZ · controller.rfkill_unblock` (ou un code BlueZ plus
+précis), et l'UI doit rester utilisable et non-root. Si un hard-block est
+présent, l'UI doit afficher **BLOCAGE MATÉRIEL** sans proposer de contournement.
 
 Diagnostic SSH :
 
@@ -107,8 +161,10 @@ Diagnostic SSH :
 bluetoothctl show
 rfkill list bluetooth
 bluetoothctl devices
+test ! -e /dev/rfkill || test -w /dev/rfkill
 systemctl status bluetooth.service --no-pager
 journalctl -u bluetooth.service -b --no-pager -n 200
+journalctl --user -u osyn-ui.service -b --no-pager -n 200
 ```
 
 ## LAN / USB-Ethernet
