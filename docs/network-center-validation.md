@@ -95,7 +95,9 @@ Dans **Réseau → Wi-Fi** :
 5. réactiver le hotspot de test depuis son profil enregistré, toucher
    **Déconnecter**, accepter l'avertissement et vérifier l'état déconnecté ;
 6. réactiver le profil de maintenance ; lorsque le hotspot n'est plus actif,
-   toucher **Oublier** sur son profil de test et confirmer sa disparition.
+   toucher **Oublier** sur son profil de test et confirmer sa disparition. Le
+   bouton **Oublier** doit rester désactivé sur le profil actif afin d'empêcher
+   la suppression accidentelle du réseau de maintenance.
 
 Ne pas oublier le profil de maintenance. Après le retour sur ce réseau,
 vérifier :
@@ -147,7 +149,8 @@ Dans **Réseau → Bluetooth** :
 6. toucher **Connecter**, vérifier **CONNECTÉ** et le fonctionnement du profil
    distant, puis **Déconnecter** et vérifier le retour à l'état déconnecté ;
 7. toucher **Retirer**, confirmer et vérifier la disparition du périphérique ;
-   un nouveau scan doit le retrouver non pairé s'il reste découvrable ;
+   il ne doit pas réapparaître à cause d'un état BlueZ obsolète. Un nouveau
+   scan explicite doit le retrouver non pairé s'il reste découvrable ;
 8. toucher **Éteindre**, puis **Allumer**, et vérifier les deux changements
    d'état.
 

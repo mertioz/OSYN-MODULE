@@ -166,7 +166,15 @@ class NetworkScreen(ttk.Frame):
         activate.grid(row=0, column=1, padx=4)
         if profile.active:
             activate.state(["disabled"])
-        ttk.Button(card, text="Oublier", style="Touch.TButton", command=lambda: self._forget_profile(profile)).grid(row=0, column=2)
+        forget = ttk.Button(
+            card,
+            text="Oublier",
+            style="Touch.TButton",
+            command=lambda: self._forget_profile(profile),
+        )
+        forget.grid(row=0, column=2)
+        if profile.active:
+            forget.state(["disabled"])
         ttk.Label(card, text=profile.name, style="Muted.TLabel").grid(row=1, column=0, columnspan=3, sticky="w", pady=(4, 0))
         return card
 

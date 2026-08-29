@@ -146,6 +146,88 @@ class NetworkServiceTests(unittest.TestCase):
         self.assertEqual(manager.scan_calls, 1)
         self.assertEqual(updated["wifi"]["access_points"][0]["ssid"], "Home")
 
+    def test_snapshot_reconciles_scan_cache_with_current_wifi_after_switch(self):
+        class SwitchingManager(FakeNetworkManager):
+            def __init__(self):
+                super().__init__()
+                self.current_ssid = "Maintenance"
+                self.current_bssid = "AA:BB:CC:DD:EE:01"
+                self.current_ip = "192.0.2.10/24"
+
+            def status(self):
+                return {
+                    "status": "AVAILABLE",
+                    "wifi": {
+                        "available": True,
+                        "interfaces": [
+                            {
+                                "name": "wlan0",
+                                "type": "wifi",
+                                "state": "connected",
+                                "connection": self.current_ssid,
+                                "ipv4": [self.current_ip],
+                            }
+                        ],
+                        "saved": [],
+                        "current": {
+                            "ssid": self.current_ssid,
+                            "bssid": self.current_bssid,
+                            "signal": 80,
+                            "frequency_mhz": 2437,
+                            "channel": 6,
+                            "band": "2.4 GHz",
+                            "security": "WPA2",
+                            "active": True,
+                        },
+                    },
+                    "lan": {"available": False, "interfaces": [], "profiles": []},
+                }
+
+            def scan_wifi(self):
+                return (
+                    WifiAccessPoint(
+                        "Maintenance",
+                        "AA:BB:CC:DD:EE:01",
+                        90,
+                        2437,
+                        6,
+                        "2.4 GHz",
+                        "WPA2",
+                        active=True,
+                    ),
+                    WifiAccessPoint(
+                        "OSYN-M45-TEST",
+                        "AA:BB:CC:DD:EE:02",
+                        80,
+                        5180,
+                        36,
+                        "5 GHz",
+                        "WPA2 WPA3",
+                    ),
+                )
+
+        manager = SwitchingManager()
+        service = NetworkService(
+            self.runtime,
+            network_manager=manager,
+            bluez=FakeBlueZ(),
+        )
+        self.wait(service.submit_wifi_scan())
+        manager.current_ssid = "OSYN-M45-TEST"
+        manager.current_bssid = "AA:BB:CC:DD:EE:02"
+        manager.current_ip = "192.0.2.20/24"
+
+        snapshot = service.snapshot()
+
+        access_points = snapshot["wifi"]["access_points"]
+        self.assertFalse(access_points[0]["active"])
+        self.assertTrue(access_points[1]["active"])
+        self.assertEqual(snapshot["wifi"]["current"]["ssid"], "OSYN-M45-TEST")
+        self.assertEqual(
+            snapshot["wifi"]["interfaces"][0]["ipv4"],
+            ["192.0.2.20/24"],
+        )
+
     def test_wifi_password_is_not_in_job_event_store_or_logs(self):
         password = "never-persist-this-password"
         with self.assertLogs("osyn.network", logging.INFO) as logs:
@@ -288,10 +370,52 @@ class NetworkServiceTests(unittest.TestCase):
 
         self.wait(service.submit_bluetooth_trust(bluez.device.address, True))
         self.assertTrue(service.snapshot()["bluetooth"]["devices"][0]["trusted"])
+        self.wait(service.submit_bluetooth_trust(bluez.device.address, False))
+        self.assertFalse(service.snapshot()["bluetooth"]["devices"][0]["trusted"])
+        self.wait(service.submit_bluetooth_trust(bluez.device.address, True))
+        self.wait(service.submit_bluetooth_connect(bluez.device.address, True))
+        self.assertTrue(service.snapshot()["bluetooth"]["devices"][0]["connected"])
+        self.wait(service.submit_bluetooth_connect(bluez.device.address, False))
+        self.assertFalse(service.snapshot()["bluetooth"]["devices"][0]["connected"])
         self.wait(service.submit_bluetooth_connect(bluez.device.address, True))
         self.assertTrue(service.snapshot()["bluetooth"]["devices"][0]["connected"])
         self.wait(service.submit_bluetooth_remove(bluez.device.address))
         self.assertEqual(service.snapshot()["bluetooth"]["devices"], [])
+
+    def test_removed_bluetooth_device_stays_hidden_until_explicit_rescan(self):
+        class StickyBlueZ(FakeBlueZ):
+            def __init__(self):
+                self.device = BluetoothDevice(
+                    "11:22:33:44:55:66",
+                    "Sticky headphones",
+                    paired=False,
+                )
+
+            def status(self):
+                payload = super().status()
+                payload["devices"] = [self.device.to_dict()]
+                return payload
+
+            def scan(self, duration):
+                return (self.device,)
+
+        bluez = StickyBlueZ()
+        service = NetworkService(
+            self.runtime,
+            network_manager=self.network_manager,
+            bluez=bluez,
+        )
+        self.wait(service.submit_bluetooth_scan(3))
+        self.wait(service.submit_bluetooth_remove(bluez.device.address))
+
+        removed = service.snapshot()["bluetooth"]["devices"]
+
+        self.assertEqual(removed, [])
+        self.wait(service.submit_bluetooth_scan(3))
+        rediscovered = service.snapshot()["bluetooth"]["devices"]
+        self.assertEqual(len(rediscovered), 1)
+        self.assertEqual(rediscovered[0]["address"], bluez.device.address)
+        self.assertFalse(rediscovered[0]["paired"])
 
     def test_absent_backend_is_visible_without_crashing_snapshot(self):
         self.network_manager.fail_status = NetworkBackendError(

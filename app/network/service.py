@@ -30,6 +30,7 @@ class NetworkService:
         self.bluez = bluez or BlueZBackend()
         self._wifi_scan: list[dict[str, Any]] = []
         self._bluetooth_scan: list[dict[str, Any]] = []
+        self._removed_bluetooth_devices: set[str] = set()
         self._lock = threading.RLock()
         self._logger = logging.getLogger("osyn.network")
 
@@ -39,25 +40,27 @@ class NetworkService:
         with self._lock:
             wifi_scan = [dict(item) for item in self._wifi_scan]
             bluetooth_scan = [dict(item) for item in self._bluetooth_scan]
+            removed_bluetooth_devices = set(self._removed_bluetooth_devices)
         wifi = dict(manager.get("wifi", {})) if isinstance(manager.get("wifi"), Mapping) else {}
-        wifi["access_points"] = wifi_scan
-        active_access_point = next(
-            (item for item in wifi_scan if item.get("active")),
-            None,
+        wifi["access_points"] = _reconcile_wifi_scan(
+            wifi_scan,
+            wifi.get("current"),
         )
-        if active_access_point:
-            wifi["current"] = dict(active_access_point)
         bluetooth = dict(bluez)
         known_devices = {
-            str(item.get("address")): dict(item)
+            str(item.get("address", "")).upper(): dict(item)
             for item in bluez.get("devices", ())
             if isinstance(item, Mapping)
+            and str(item.get("address", "")).upper()
+            not in removed_bluetooth_devices
         }
         known_devices.update(
             {
-                str(item.get("address")): dict(item)
+                str(item.get("address", "")).upper(): dict(item)
                 for item in bluetooth_scan
                 if isinstance(item, Mapping)
+                and str(item.get("address", "")).upper()
+                not in removed_bluetooth_devices
             }
         )
         bluetooth["devices"] = list(known_devices.values())
@@ -169,6 +172,9 @@ class NetworkService:
             results = self.bluez.scan(duration)
             with self._lock:
                 self._bluetooth_scan = [item.to_dict() for item in results]
+                self._removed_bluetooth_devices.difference_update(
+                    item.address for item in results
+                )
             context.progress(2, 2, "Découverte Bluetooth terminée")
             return {"operation": "bluetooth.scan", "count": len(results)}
 
@@ -250,6 +256,7 @@ class NetworkService:
             result = self.bluez.remove(address)
             normalized = normalize_mac(address)
             with self._lock:
+                self._removed_bluetooth_devices.add(normalized)
                 self._bluetooth_scan = [
                     item
                     for item in self._bluetooth_scan
@@ -280,6 +287,7 @@ class NetworkService:
             )
             refreshed = {}
         with self._lock:
+            self._removed_bluetooth_devices.discard(normalized)
             existing = next(
                 (
                     item
@@ -397,3 +405,37 @@ class NetworkService:
                     "details": {},
                 },
             }
+
+
+def _reconcile_wifi_scan(
+    access_points: Sequence[Mapping[str, Any]],
+    current_value: object,
+) -> list[dict[str, Any]]:
+    """Apply authoritative NetworkManager current state to the in-memory scan."""
+
+    current = current_value if isinstance(current_value, Mapping) else {}
+    current_bssid = str(current.get("bssid") or "").upper()
+    current_ssid = str(current.get("ssid") or "")
+    active_index: int | None = None
+    if current_bssid:
+        active_index = next(
+            (
+                index
+                for index, item in enumerate(access_points)
+                if str(item.get("bssid") or "").upper() == current_bssid
+            ),
+            None,
+        )
+    if active_index is None and current_ssid:
+        active_index = next(
+            (
+                index
+                for index, item in enumerate(access_points)
+                if str(item.get("ssid") or "") == current_ssid
+            ),
+            None,
+        )
+    return [
+        {**dict(item), "active": index == active_index}
+        for index, item in enumerate(access_points)
+    ]
