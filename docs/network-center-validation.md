@@ -12,7 +12,7 @@ git pull --ff-only origin main
 sudo apt-get update
 sudo apt-get install --yes --no-install-recommends network-manager bluez rfkill
 sudo systemctl enable --now NetworkManager.service bluetooth.service
-command -v nmcli bluetoothctl rfkill
+command -v nmcli bluetoothctl rfkill busctl
 systemctl is-active NetworkManager.service bluetooth.service
 .venv/bin/python -m app.main network --json
 ```
@@ -39,9 +39,14 @@ try:
     network = NetworkService(runtime)
     before = network.snapshot()["wifi"]["access_points"]
     submitted = network.submit_wifi_scan()
-    job = runtime.jobs_manager.wait(submitted.id, timeout=30)
+    job = runtime.jobs_manager.wait(submitted.id, timeout=90)
     after = network.snapshot()["wifi"]["access_points"]
-    print(json.dumps({"before": before, "job": job.to_dict(), "access_points": after}, indent=2))
+    print(json.dumps({
+        "before": before,
+        "job": job.to_dict(),
+        "access_point_count": len(after),
+        "access_points": after,
+    }, ensure_ascii=False, indent=2))
 finally:
     runtime.close()
 PY
@@ -49,7 +54,10 @@ PY
 
 `before` doit être vide, le job `SUCCEEDED` avec un `count` non nul dans un
 environnement radio réel, et `access_points` doit contenir les SSID/BSSID vus
-par NetworkManager.
+par NetworkManager. Chaque point d'accès doit aussi conserver `frequency_mhz`
+comme entier (par exemple `2437` ou `5200`), le canal NetworkManager et une
+bande `2.4 GHz` ou `5 GHz`. Le backend demande le scan, attend une progression
+bornée de `Device.Wireless.LastScan`, puis lit le cache avec `--rescan no`.
 
 ## Wi-Fi
 

@@ -6,6 +6,8 @@ from app.network.models import NetworkInterface, SecretText
 from app.network.networkmanager import (
     PROFILE_LIST_FIELDS,
     NetworkManagerBackend,
+    parse_busctl_int64,
+    parse_busctl_object_path,
     parse_connection_profile_list,
     parse_connection_profiles,
     parse_device_details,
@@ -31,6 +33,69 @@ class FakeRunner:
         return CommandResult(output)
 
 
+class FakeClock:
+    def __init__(self):
+        self.now = 0.0
+        self.sleeps = []
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+class ScanRunner:
+    DEVICE_PATH = "/org/freedesktop/NetworkManager/Devices/2"
+
+    def __init__(
+        self,
+        last_scans,
+        *,
+        stale_cache="",
+        complete_cache="",
+    ):
+        self.last_scans = list(last_scans)
+        self.stale_cache = stale_cache
+        self.complete_cache = complete_cache
+        self.calls = []
+        self.cache_reads = 0
+        self.cache_reads_before_completion = 0
+        self._initial_last_scan = None
+        self._completed = False
+
+    def run(self, args, **kwargs):
+        command = tuple(args)
+        self.calls.append((command, dict(kwargs)))
+        if command[-2:] == ("device", "status"):
+            return CommandResult("wlan0:wifi:connected:Maison\n")
+        if "GetDeviceByIpIface" in command:
+            return CommandResult(f'o "{self.DEVICE_PATH}"\n')
+        if "LastScan" in command:
+            if len(self.last_scans) > 1:
+                value = self.last_scans.pop(0)
+            else:
+                value = self.last_scans[0]
+            if self._initial_last_scan is None:
+                self._initial_last_scan = value
+            elif value > self._initial_last_scan:
+                self._completed = True
+            return CommandResult(f"x {value}\n")
+        if "wifi" in command and "rescan" in command:
+            return CommandResult("")
+        if "wifi" in command and "list" in command:
+            self.cache_reads += 1
+            if not self._completed:
+                self.cache_reads_before_completion += 1
+            return CommandResult(
+                self.complete_cache if self._completed else self.stale_cache
+            )
+        if command[-2:] == ("connection", "show"):
+            return CommandResult("")
+        return CommandResult("")
+
+
 class NetworkManagerParsingTests(unittest.TestCase):
     def test_escaped_terse_fields_preserve_ssid_and_bssid(self):
         fields = split_nmcli_escaped(
@@ -42,18 +107,30 @@ class NetworkManagerParsingTests(unittest.TestCase):
 
     def test_wifi_scan_maps_signal_band_security_and_saved_state(self):
         results = parse_wifi_scan(
-            "*:Home:AA\\:BB\\:CC\\:DD\\:EE\\:FF:87:2412:1:WPA2\n"
-            ":Cafe:11\\:22\\:33\\:44\\:55\\:66:35:5180:36:--\n",
+            "*:Home:AA\\:BB\\:CC\\:DD\\:EE\\:FF:87:2437 MHz:6:WPA2\n"
+            ":Cafe:11\\:22\\:33\\:44\\:55\\:66:35:5200 MHz:40:--\n",
             ("Home",),
         )
 
         self.assertEqual(results[0].ssid, "Home")
         self.assertEqual(results[0].bssid, "AA:BB:CC:DD:EE:FF")
         self.assertEqual(results[0].band, "2.4 GHz")
+        self.assertEqual(results[0].frequency_mhz, 2437)
+        self.assertEqual(results[0].channel, 6)
         self.assertTrue(results[0].active)
         self.assertTrue(results[0].saved)
         self.assertEqual(results[1].security, "OPEN")
         self.assertEqual(results[1].band, "5 GHz")
+        self.assertEqual(results[1].frequency_mhz, 5200)
+        self.assertEqual(results[1].channel, 40)
+
+    def test_busctl_scan_state_values_are_strictly_parsed(self):
+        path = "/org/freedesktop/NetworkManager/Devices/7"
+        self.assertEqual(parse_busctl_object_path(f'o "{path}"'), path)
+        self.assertEqual(parse_busctl_int64("x 123456"), 123456)
+        self.assertEqual(parse_busctl_int64("x -1"), -1)
+        self.assertIsNone(parse_busctl_object_path('o "/tmp/not-network-manager"'))
+        self.assertIsNone(parse_busctl_int64("t 123456"))
 
     def test_generic_profile_rows_preserve_escaped_names(self):
         profiles = parse_connection_profile_list(
@@ -114,6 +191,96 @@ class NetworkManagerParsingTests(unittest.TestCase):
 
 
 class NetworkManagerActionTests(unittest.TestCase):
+    def test_scan_waits_for_last_scan_then_reads_complete_multi_band_cache(self):
+        stale = ":Old:00\\:11\\:22\\:33\\:44\\:55:20:2437 MHz:6:WPA2\n"
+        complete = (
+            "*:Maison\\: principale:AA\\:BB\\:CC\\:DD\\:EE\\:01:"
+            "91:2437 MHz:6:WPA2\n"
+            ":Maison\\: principale:AA\\:BB\\:CC\\:DD\\:EE\\:02:"
+            "75:5200 MHz:40:WPA2\n"
+            ":Invites:AA\\:BB\\:CC\\:DD\\:EE\\:03:"
+            "62:5500 MHz:100:WPA2\n"
+        )
+        clock = FakeClock()
+        runner = ScanRunner(
+            (10_000, 10_000, 10_000, 20_000),
+            stale_cache=stale,
+            complete_cache=complete,
+        )
+        backend = NetworkManagerBackend(
+            runner,
+            clock=clock.monotonic,
+            sleeper=clock.sleep,
+            scan_completion_timeout=5,
+            scan_poll_interval=0.5,
+        )
+
+        access_points = backend.scan_wifi()
+
+        self.assertEqual(len(access_points), 3)
+        self.assertEqual(runner.cache_reads, 1)
+        self.assertEqual(runner.cache_reads_before_completion, 0)
+        self.assertEqual(len(clock.sleeps), 2)
+        self.assertEqual(access_points[0].ssid, "Maison: principale")
+        self.assertEqual(access_points[0].bssid, "AA:BB:CC:DD:EE:01")
+        self.assertEqual(access_points[0].frequency_mhz, 2437)
+        self.assertEqual(access_points[0].band, "2.4 GHz")
+        self.assertEqual(access_points[1].frequency_mhz, 5200)
+        self.assertEqual(access_points[1].band, "5 GHz")
+        self.assertEqual(access_points[2].channel, 100)
+        commands = [call[0] for call in runner.calls]
+        request_index = next(
+            index
+            for index, command in enumerate(commands)
+            if "wifi" in command and "rescan" in command
+        )
+        cache_index = next(
+            index
+            for index, command in enumerate(commands)
+            if "wifi" in command and "list" in command
+        )
+        last_scan_indexes = [
+            index
+            for index, command in enumerate(commands)
+            if "LastScan" in command
+        ]
+        self.assertLess(request_index, cache_index)
+        self.assertGreater(len(last_scan_indexes), 2)
+        self.assertLess(last_scan_indexes[-1], cache_index)
+        self.assertTrue(
+            any("GetDeviceByIpIface" in command for command in commands)
+        )
+        self.assertIn("ifname", commands[cache_index])
+        self.assertEqual(commands[cache_index][-2:], ("--rescan", "no"))
+        serialized_calls = repr(runner.calls).casefold()
+        for forbidden in ("--show-secrets", "password", "security.psk"):
+            self.assertNotIn(forbidden, serialized_calls)
+
+    def test_scan_completion_timeout_is_bounded_and_never_reads_stale_cache(self):
+        clock = FakeClock()
+        runner = ScanRunner(
+            (50_000,),
+            stale_cache=":Stale:00\\:11\\:22\\:33\\:44\\:55:10:2437 MHz:6:--\n",
+        )
+        backend = NetworkManagerBackend(
+            runner,
+            clock=clock.monotonic,
+            sleeper=clock.sleep,
+            scan_completion_timeout=1,
+            scan_poll_interval=0.25,
+        )
+
+        with self.assertRaises(NetworkBackendError) as raised:
+            backend.scan_wifi()
+
+        self.assertEqual(raised.exception.code, "TIMEOUT")
+        self.assertEqual(raised.exception.operation, "wifi.scan.wait")
+        self.assertTrue(raised.exception.retryable)
+        self.assertEqual(raised.exception.details["previous_last_scan"], 50_000)
+        self.assertLessEqual(clock.now, 1)
+        self.assertEqual(clock.sleeps, [0.25, 0.25, 0.25, 0.25])
+        self.assertEqual(runner.cache_reads, 0)
+
     def test_pi_profile_table_rejects_setting_fields_but_explicit_scan_succeeds(self):
         exact_error = (
             "Error: invalid field 'connection.id'; allowed fields: "
@@ -122,19 +289,25 @@ class NetworkManagerActionTests(unittest.TestCase):
             "ACTIVE-PATH,SLAVE,FILENAME."
         )
 
-        class RaspberryPiNmcliRunner:
+        class RaspberryPiNmcliRunner(ScanRunner):
             def __init__(self):
-                self.calls = []
+                super().__init__(
+                    (1_000, 2_000),
+                    complete_cache=(
+                        ":Maison\\: 5G:AA\\:BB\\:CC\\:DD\\:EE\\:FF:"
+                        "73:5180 MHz:36:WPA2\n"
+                    ),
+                )
 
             def run(self, args, **kwargs):
                 command = tuple(args)
-                self.calls.append((command, dict(kwargs)))
                 selected_fields = (
                     command[command.index("-f") + 1]
                     if "-f" in command
                     else ""
                 )
                 if command[-2:] == ("connection", "show"):
+                    self.calls.append((command, dict(kwargs)))
                     if "connection.id" in selected_fields:
                         raise NetworkBackendError(
                             "COMMAND_FAILED",
@@ -147,6 +320,7 @@ class NetworkManagerActionTests(unittest.TestCase):
                         "802-11-wireless:wlan0:yes\n"
                     )
                 if "uuid" in command and "connection" in command:
+                    self.calls.append((command, dict(kwargs)))
                     return CommandResult(
                         "connection.id:Profil\\: maison\n"
                         "connection.uuid:11111111-1111-1111-1111-111111111111\n"
@@ -156,12 +330,7 @@ class NetworkManagerActionTests(unittest.TestCase):
                         "802-11-wireless.ssid:Maison\\: 5G\n"
                         "ipv4.method:auto\n"
                     )
-                if "wifi" in command and "list" in command:
-                    return CommandResult(
-                        ":Maison\\: 5G:AA\\:BB\\:CC\\:DD\\:EE\\:FF:"
-                        "73:5180:36:WPA2\n"
-                    )
-                return CommandResult("")
+                return super().run(args, **kwargs)
 
         runner = RaspberryPiNmcliRunner()
         with self.assertRaises(NetworkBackendError) as raised:
@@ -184,18 +353,37 @@ class NetworkManagerActionTests(unittest.TestCase):
         self.assertEqual(len(access_points), 1)
         self.assertEqual(access_points[0].ssid, "Maison: 5G")
         self.assertTrue(access_points[0].saved)
-        profile_list = runner.calls[0][0]
+        commands = [call[0] for call in runner.calls]
+        profile_list = next(
+            command
+            for command in commands
+            if command[-2:] == ("connection", "show")
+        )
         self.assertEqual(profile_list[profile_list.index("-f") + 1], PROFILE_LIST_FIELDS)
         self.assertNotIn("connection.id", PROFILE_LIST_FIELDS)
         self.assertIn("-t", profile_list)
         self.assertEqual(profile_list[profile_list.index("-e") + 1], "yes")
         self.assertNotIn("--show-secrets", profile_list)
-        detail_command = runner.calls[1][0]
+        detail_command = next(
+            command
+            for command in commands
+            if "connection" in command and "uuid" in command
+        )
         self.assertEqual(detail_command[-2:], ("uuid", "11111111-1111-1111-1111-111111111111"))
         self.assertNotIn("--show-secrets", detail_command)
         self.assertNotIn("802-11-wireless-security.psk", detail_command)
-        self.assertIn("--rescan", runner.calls[2][0])
-        self.assertIn("yes", runner.calls[2][0])
+        request_command = next(
+            command
+            for command in commands
+            if "wifi" in command and "rescan" in command
+        )
+        self.assertEqual(request_command[-2:], ("ifname", "wlan0"))
+        cache_command = next(
+            command
+            for command in commands
+            if "wifi" in command and "list" in command
+        )
+        self.assertEqual(cache_command[-2:], ("--rescan", "no"))
 
     def test_secured_wifi_secret_never_appears_in_argv(self):
         runner = FakeRunner(("added", "modified", "activated"))

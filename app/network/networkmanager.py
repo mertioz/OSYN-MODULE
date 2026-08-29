@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import ipaddress
 import re
+import shlex
+import time
 import uuid as uuid_module
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -20,6 +22,13 @@ from app.network.models import (
 INTERFACE_PATTERN = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
 MAX_PROFILES = 100
 MAX_PROFILE_DETAILS = 8
+SCAN_COMPLETION_TIMEOUT_SECONDS = 20.0
+SCAN_POLL_INTERVAL_SECONDS = 0.5
+NETWORK_MANAGER_SERVICE = "org.freedesktop.NetworkManager"
+NETWORK_MANAGER_PATH = "/org/freedesktop/NetworkManager"
+NETWORK_MANAGER_WIRELESS_INTERFACE = (
+    "org.freedesktop.NetworkManager.Device.Wireless"
+)
 # Generic `connection show` accepts table columns, not setting.property names.
 PROFILE_LIST_FIELDS = "NAME,UUID,TYPE,DEVICE,AUTOCONNECT"
 # Per-profile details are requested by UUID and deliberately exclude secrets.
@@ -110,6 +119,29 @@ def parse_wifi_scan(value: str, saved_ssids: Iterable[str] = ()) -> tuple[WifiAc
     return tuple(
         sorted(access_points, key=lambda item: (not item.active, -item.signal, item.ssid.casefold()))
     )
+
+
+def parse_busctl_object_path(value: str) -> str | None:
+    try:
+        fields = shlex.split(value.strip())
+    except ValueError:
+        return None
+    if len(fields) != 2 or fields[0] != "o":
+        return None
+    path = fields[1]
+    if not re.fullmatch(r"/org/freedesktop/NetworkManager/Devices/[0-9]+", path):
+        return None
+    return path
+
+
+def parse_busctl_int64(value: str) -> int | None:
+    fields = value.strip().split()
+    if len(fields) != 2 or fields[0] != "x":
+        return None
+    try:
+        return int(fields[1])
+    except ValueError:
+        return None
 
 
 def parse_device_status(value: str) -> tuple[NetworkInterface, ...]:
@@ -213,8 +245,24 @@ def parse_device_details(
 class NetworkManagerBackend:
     backend_name = "NetworkManager"
 
-    def __init__(self, runner: CommandExecutor | None = None) -> None:
+    def __init__(
+        self,
+        runner: CommandExecutor | None = None,
+        *,
+        clock: Callable[[], float] | None = None,
+        sleeper: Callable[[float], None] | None = None,
+        scan_completion_timeout: float = SCAN_COMPLETION_TIMEOUT_SECONDS,
+        scan_poll_interval: float = SCAN_POLL_INTERVAL_SECONDS,
+    ) -> None:
+        if not 1 <= scan_completion_timeout <= 60:
+            raise ValueError("timeout de completion Wi-Fi attendu entre 1 et 60 secondes")
+        if not 0.1 <= scan_poll_interval <= 5:
+            raise ValueError("intervalle de polling Wi-Fi attendu entre 0.1 et 5 secondes")
         self._runner = runner or SubprocessCommandRunner()
+        self._clock = clock or time.monotonic
+        self._sleeper = sleeper or time.sleep
+        self._scan_completion_timeout = float(scan_completion_timeout)
+        self._scan_poll_interval = float(scan_poll_interval)
 
     def status(self) -> dict[str, Any]:
         profiles = self._enrich_active_profiles(self.list_profiles())
@@ -283,13 +331,31 @@ class NetworkManagerBackend:
         }
 
     def scan_wifi(self) -> tuple[WifiAccessPoint, ...]:
-        profiles = self.list_profiles()
-        saved_ssids = self._saved_wifi_ssids(profiles)
-        output = self._run(
+        interface = self._wifi_scan_interface()
+        device_path = self._network_manager_device_path(interface)
+        previous_last_scan = self._last_scan(device_path, timeout=3)
+        self._run(
             (
                 "nmcli",
                 "--wait",
-                "15",
+                "5",
+                "device",
+                "wifi",
+                "rescan",
+                "ifname",
+                interface,
+            ),
+            operation="wifi.scan.request",
+            timeout=8,
+        )
+        self._wait_for_scan_completion(
+            device_path,
+            previous_last_scan,
+            interface,
+        )
+        output = self._run(
+            (
+                "nmcli",
                 "-t",
                 "-e",
                 "yes",
@@ -298,12 +364,19 @@ class NetworkManagerBackend:
                 "device",
                 "wifi",
                 "list",
+                "ifname",
+                interface,
                 "--rescan",
-                "yes",
+                "no",
             ),
-            operation="wifi.scan",
-            timeout=18,
+            operation="wifi.scan.results",
+            timeout=8,
         )
+        try:
+            profiles = self.list_profiles()
+            saved_ssids = self._saved_wifi_ssids(profiles)
+        except NetworkBackendError:
+            saved_ssids = ()
         return parse_wifi_scan(output, saved_ssids)
 
     def list_profiles(self) -> tuple[SavedNetwork, ...]:
@@ -581,6 +654,127 @@ class NetworkManagerBackend:
         )
         return parse_device_details(interface, output, profiles)
 
+    def _wifi_scan_interface(self) -> str:
+        interfaces = parse_device_status(
+            self._run(
+                (
+                    "nmcli",
+                    "-t",
+                    "-e",
+                    "yes",
+                    "-f",
+                    "DEVICE,TYPE,STATE,CONNECTION",
+                    "device",
+                    "status",
+                ),
+                operation="wifi.scan.interfaces",
+                timeout=4,
+            )
+        )
+        interface = next(
+            (
+                item.name
+                for item in interfaces
+                if item.interface_type in {"wifi", "802-11-wireless"}
+            ),
+            None,
+        )
+        if interface is None:
+            raise NetworkBackendError(
+                "WIFI_UNAVAILABLE",
+                self.backend_name,
+                "wifi.scan.interfaces",
+                "aucune interface Wi-Fi geree par NetworkManager",
+            )
+        _validate_interface(interface)
+        return interface
+
+    def _network_manager_device_path(self, interface: str) -> str:
+        output = self._run(
+            (
+                "busctl",
+                "--system",
+                "call",
+                NETWORK_MANAGER_SERVICE,
+                NETWORK_MANAGER_PATH,
+                NETWORK_MANAGER_SERVICE,
+                "GetDeviceByIpIface",
+                "s",
+                interface,
+            ),
+            operation="wifi.scan.device_path",
+            timeout=3,
+        )
+        path = parse_busctl_object_path(output)
+        if path is None:
+            raise NetworkBackendError(
+                "INVALID_RESPONSE",
+                self.backend_name,
+                "wifi.scan.device_path",
+                "chemin D-Bus NetworkManager Wi-Fi invalide",
+            )
+        return path
+
+    def _last_scan(self, device_path: str, *, timeout: float) -> int:
+        output = self._run(
+            (
+                "busctl",
+                "--system",
+                "get-property",
+                NETWORK_MANAGER_SERVICE,
+                device_path,
+                NETWORK_MANAGER_WIRELESS_INTERFACE,
+                "LastScan",
+            ),
+            operation="wifi.scan.last_scan",
+            timeout=timeout,
+        )
+        value = parse_busctl_int64(output)
+        if value is None:
+            raise NetworkBackendError(
+                "INVALID_RESPONSE",
+                self.backend_name,
+                "wifi.scan.last_scan",
+                "timestamp LastScan NetworkManager invalide",
+            )
+        return value
+
+    def _wait_for_scan_completion(
+        self,
+        device_path: str,
+        previous_last_scan: int,
+        interface: str,
+    ) -> int:
+        deadline = self._clock() + self._scan_completion_timeout
+        while True:
+            remaining = deadline - self._clock()
+            if remaining <= 0:
+                self._raise_scan_timeout(interface, previous_last_scan)
+            current = self._last_scan(
+                device_path,
+                timeout=max(0.1, min(2.0, remaining)),
+            )
+            if current > previous_last_scan:
+                return current
+            remaining = deadline - self._clock()
+            if remaining <= 0:
+                self._raise_scan_timeout(interface, previous_last_scan)
+            self._sleeper(min(self._scan_poll_interval, remaining))
+
+    def _raise_scan_timeout(self, interface: str, previous_last_scan: int) -> None:
+        raise NetworkBackendError(
+            "TIMEOUT",
+            self.backend_name,
+            "wifi.scan.wait",
+            "le scan Wi-Fi NetworkManager n'a pas signale sa completion",
+            retryable=True,
+            details={
+                "interface": interface,
+                "previous_last_scan": previous_last_scan,
+                "timeout_seconds": self._scan_completion_timeout,
+            },
+        )
+
     def _enrich_active_profiles(
         self,
         profiles: Sequence[SavedNetwork],
@@ -651,10 +845,10 @@ def _split_list_values(values: Sequence[str]) -> tuple[str, ...]:
 
 
 def _optional_int(value: str) -> int | None:
-    try:
-        return int(value)
-    except ValueError:
+    match = re.fullmatch(r"\s*([+-]?[0-9]+)(?:\s*MHz)?\s*", value, re.IGNORECASE)
+    if match is None:
         return None
+    return int(match.group(1))
 
 
 def _frequency_band(frequency: int | None) -> str:
