@@ -25,6 +25,8 @@ class ConfigurationTests(unittest.TestCase):
         self.assertEqual(config.runtime.database_path, "data/osyn.db")
         self.assertEqual(config.runtime.max_workers, 2)
         self.assertFalse(config.runtime.simulation_enabled)
+        self.assertEqual(config.python_runner.timeout_seconds, 60.0)
+        self.assertEqual(config.python_runner.memory_limit_mb, 192)
         self.assertEqual(config.modules, {
             "pico": False,
             "proxmark": False,
@@ -169,6 +171,39 @@ simulation_enabled = true
         self.assertEqual(runtime.job_retention, 700)
         self.assertEqual(runtime.event_retention, 3000)
         self.assertTrue(runtime.simulation_enabled)
+
+    def test_reads_python_runner_limits(self):
+        path = self.write_config(
+            """
+[python_runner]
+python_executable = "/opt/osyn/python"
+working_directory = "/home/osyn"
+timeout_seconds = 12.5
+termination_grace_seconds = 0.75
+output_limit_bytes = 65536
+event_capacity = 64
+history_capacity = 12
+cpu_time_seconds = 8
+memory_limit_mb = 128
+process_limit = 12
+file_descriptor_limit = 48
+"""
+        )
+
+        settings = load_config(path).python_runner
+
+        self.assertEqual(settings.python_executable, "/opt/osyn/python")
+        self.assertEqual(settings.working_directory, "/home/osyn")
+        self.assertEqual(settings.timeout_seconds, 12.5)
+        self.assertEqual(settings.output_limit_bytes, 65536)
+        self.assertEqual(settings.history_capacity, 12)
+        self.assertEqual(settings.memory_limit_mb, 128)
+
+    def test_invalid_python_runner_limit_is_rejected(self):
+        path = self.write_config("[python_runner]\ntimeout_seconds = 0\n")
+
+        with self.assertRaisesRegex(ConfigError, "timeout_seconds"):
+            load_config(path)
 
     def test_excessive_runtime_worker_count_is_rejected(self):
         path = self.write_config("[runtime]\nmax_workers = 100\n")

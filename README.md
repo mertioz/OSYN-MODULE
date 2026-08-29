@@ -22,6 +22,10 @@ app/
     matching.py           profils de reconnaissance configurables
   filesystem/
     explorer.py           navigation locale bornée au home utilisateur
+  python_runner/
+    document.py           document .py, état modifié et erreurs de permissions
+    runner.py             subprocess isolé, flux bornés, arrêt et historique
+    child_bootstrap.py    limites POSIX appliquées au seul script enfant
   power/
     battery.py            lecture passive des batteries Linux supportées
   usb/
@@ -49,7 +53,8 @@ app/
     simulation.py         jobs de démonstration sans matériel
     service.py            assemblage, historique et santé du runtime
   ui/
-    appliance_screens.py  Home, Files, shell Python, Wireless et Settings
+    appliance_screens.py  Home, Files, Wireless et Settings
+    python_screen.py      éditeur Python tactile, console et historique
     design.py             couleurs, tailles et styles d'état OSYN
     preferences.py        apparence utilisateur persistée avec fallbacks sûrs
     viewmodels.py         adaptation testable des données applicatives
@@ -127,9 +132,11 @@ python -m app.main ui
 
 ## Interface tactile
 
-L'interface 1024x600 utilise Tkinter/ttk et un thème OSYN sur mesure, sans moteur web, Qt, animation ni dépendance graphique Python supplémentaire. Le Home appliance sombre est l'écran par défaut. Son dock tactile donne accès à **Files**, **Python**, **Network**, **Wireless**, **USB** et **Settings**; le logo OSYN ramène toujours au Home. Les boutons et cartes utilisent des éléments ttk arrondis nine-slice générés en mémoire, avec états normal, pressé, sélectionné et désactivé, sans asset ni boucle d'animation. Python reste un shell : le runner complet est réservé à OSY-M-47.
+L'interface 1024x600 utilise Tkinter/ttk et un thème OSYN sur mesure, sans moteur web, Qt, animation ni dépendance graphique Python supplémentaire. Le Home appliance sombre est l'écran par défaut. Son dock tactile donne accès à **Files**, **Python**, **Network**, **Wireless**, **USB** et **Settings**; le logo OSYN ramène toujours au Home. Les boutons et cartes utilisent des éléments ttk arrondis nine-slice générés en mémoire, avec états normal, pressé, sélectionné et désactivé, sans asset ni boucle d'animation.
 
 Files démarre dans le home mais peut parcourir toute la racine `/` avec les permissions normales du compte `osyn`. Back, Up, Home et Root restent disponibles; seuls le dossier ouvert et un nombre borné d'entrées sont lus sur un worker dédié. Les fichiers masqués, liens symboliques ou cassés, points de montage, taille, type, date, mode, propriétaire et groupe sont présentés sans exécuter ni modifier un fichier. Un dossier protégé produit `Permission refusée` sans élévation ni contournement.
+
+Un fichier `.py` lisible sélectionné dans Files propose **Ouvrir dans Python**. Cette action charge uniquement son texte et ne l'exécute jamais. L'écran Python offre Nouveau, Ouvrir, Enregistrer, Enregistrer sous, Exécuter, Stop et Effacer console, avec chemin courant, marqueur de modifications, numéros de ligne visibles, indentation par quatre espaces, annulation Tk et police monospace. Un fichier existant n'est remplacé depuis Enregistrer sous qu'après confirmation explicite; les droits Linux normaux restent l'unique autorité.
 
 Network réutilise intégralement les backends NetworkManager/BlueZ validés. L'état de la radio Wi-Fi vient de `nmcli radio wifi`; les points d'accès et profils actifs sont réconciliés avec l'état courant. Les états Bluetooth soft-block, hard-block, éteint, alimenté, pairé, fiable et connecté sont relus via les propriétés filtrées BlueZ. Après chaque action, l'UI déclenche immédiatement un rafraîchissement et accélère temporairement son polling à 300 ms jusqu'à la fin du job. Les vues **Détails** Wi-Fi, Bluetooth et LAN n'affichent aucun secret.
 
@@ -179,6 +186,14 @@ Le Centre USB lit passivement `/sys/bus/usb/devices`, `/sys/class/tty`, `/sys/cl
 Un registre de handlers attribue uniquement les capacités réellement détectées : `SERIAL`, `STORAGE`, `HID`, `KNOWN DEVICE` et `UNSUPPORTED CONTROL`. Un profil Pico/Proxmark configuré peut marquer un candidat `KNOWN DEVICE`, mais ne le rend jamais disponible et n'autorise aucun protocole arbitraire. HID et les périphériques vendor-specific restent descriptifs lorsque OSYN ne possède pas de handler de contrôle.
 
 La première capacité contrôlable est USB Serial/CDC/TTY. L'utilisateur choisit explicitement port, baudrate et format, puis Connecter/Envoyer/Déconnecter; la découverte seule n'ouvre jamais le transport et n'émet aucun octet. La console réutilise `SerialTransport`, reçoit sur un thread borné, limite son historique à 256 enregistrements/64 Kio, accepte texte ou hexadécimal explicite et normalise timeout, permission, port occupé et disparition. Un volume monté propose **Ouvrir dans Fichiers** et n'exécute jamais son contenu.
+
+## Python Runner local
+
+Chaque action **Exécuter** démarre un subprocess distinct avec un argv structuré et `shell=False`. L'interpréteur courant (`sys.executable`) est utilisé par défaut : dans l'appliance, il s'agit donc du Python du venv OSYN. Le processus hérite de l'utilisateur normal `osyn`; ni `sudo`, ni shell, ni élévation ne sont utilisés. Le dossier de travail est le dossier du script par défaut et peut être remplacé par la configuration ou par le champ tactile dédié. Les arguments sont analysés avec `shlex` puis transmis directement; les valeurs des options usuelles de mot de passe, token, secret et clé sont masquées dans la commande affichée.
+
+Stdout et stderr sont drainés simultanément par deux lecteurs légers afin qu'un flux rempli ne bloque jamais l'autre. Chaque flux conserve au plus 256 Kio par défaut, la file d'événements UI et la console sont également bornées, et le contenu complet n'est jamais écrit dans SQLite. Les états visibles sont `READY`, `RUNNING`, `STOPPING`, `SUCCEEDED`, `FAILED`, `CANCELLED` et `TIMED OUT`, avec code de sortie, durée, horodatages et raison terminale. Un historique mémoire borné conserve seulement les métadonnées des dernières exécutions. Les transitions importantes sont publiées sur le bus d'événements OSY-M-42; les sorties du script ne le sont pas.
+
+Sur Linux, le runner crée une nouvelle session de processus. Stop et timeout envoient d'abord `SIGTERM` au groupe, attendent un délai borné, puis utilisent `SIGKILL` si des descendants subsistent. Un petit bootstrap remplacé par le script applique uniquement à cet enfant les limites POSIX configurées de CPU, espace d'adressage, processus et descripteurs. Sur une plateforme qui ne fournit pas ces limites, l'exécution reste fonctionnelle avec le timeout, les buffers et l'arrêt du processus disponibles. Une erreur de syntaxe, une exception, un code non nul, une boucle infinie ou un crash restent confinés au subprocess.
 
 ## Appliance Raspberry Pi OS Lite
 
@@ -244,7 +259,9 @@ Ces quatre scénarios couvrent le succès, la progression, l'échec structuré e
 
 OSYN utilise TOML, lu avec `tomllib` de la bibliothèque standard. Copier `config/osyn.toml.example` vers `config/osyn.toml`, puis adapter les valeurs. Le fichier local `config/osyn.toml` est ignoré par Git.
 
-Les sections disponibles couvrent le nom de l'appareil, la langue, les logs, le runtime, les rétentions SQLite, la simulation, la découverte matérielle, le timeout et le baudrate série, les profils Pico/Proxmark et l'activation logique des cinq modules. Aucun secret n'est attendu ni stocké. Un fichier absent ou partiel est complété par des valeurs sûres; une valeur ou une clé invalide produit une erreur contrôlée.
+Les sections disponibles couvrent le nom de l'appareil, la langue, les logs, le runtime, les rétentions SQLite, la simulation, le Python Runner, la découverte matérielle, le timeout et le baudrate série, les profils Pico/Proxmark et l'activation logique des cinq modules. Aucun secret n'est attendu ni stocké. Un fichier absent ou partiel est complété par des valeurs sûres; une valeur ou une clé invalide produit une erreur contrôlée.
+
+`[python_runner]` permet notamment de régler `timeout_seconds`, `termination_grace_seconds`, la taille des buffers, la rétention mémoire et les limites CPU/RAM/processus/descripteurs. Une valeur `0` désactive la limite POSIX correspondante. `python_executable` et `working_directory` restent optionnels afin de conserver respectivement le venv courant et le dossier du script.
 
 Les profils acceptent `vid`, `pid`, `serial_number`, `manufacturer`, `product`, `description` et une regex `pattern`. Tous les critères renseignés doivent correspondre. Le numéro de série est comparé exactement sans tenir compte de la casse; fabricant, produit et description utilisent une sous-chaîne insensible à la casse. Un profil vide ne correspond à rien. Aucun VID/PID Pico ou Proxmark arbitraire n'est fourni dans l'exemple.
 
@@ -278,7 +295,9 @@ python -m compileall app tests modules provisioning scripts
 git diff --check
 ```
 
-La suite simule notamment l'absence de `vcgencmd`, `/proc/meminfo`, batterie et pyserial, les inventaires et hotplug USB, les capacités/handlers, la console série, les erreurs de pilotes, les matchers, les transports, le protocole JSONL, les jobs et leurs verrous, le bus concurrent, SQLite, la rétention, la simulation explicite, la configuration invalide, la rotation des logs, le Home/dock 1024x600, les contrôles arrondis, les états Wi-Fi/Bluetooth, Files, Settings et les sorties CLI/JSON. Elle ne dépend pas du hostname ni d'un périphérique connecté.
+La suite simule notamment l'absence de `vcgencmd`, `/proc/meminfo`, batterie et pyserial, les inventaires et hotplug USB, les capacités/handlers, la console série, les erreurs de pilotes, les matchers, les transports, le protocole JSONL, les jobs et leurs verrous, le bus concurrent, SQLite, la rétention, la simulation explicite, la configuration invalide, la rotation des logs, le Home/dock 1024x600, les contrôles arrondis, les états Wi-Fi/Bluetooth, Files, Settings et les sorties CLI/JSON. Le runner est couvert avec de vrais subprocess non destructifs pour succès, stdout/stderr, erreurs, arrêt, timeout, sorties bruyantes, arguments, dossier de travail et historique; les groupes de processus et `RLIMIT_CPU` sont vérifiés sur POSIX. Elle ne dépend pas du hostname ni d'un périphérique connecté.
+
+Le parcours de validation physique OSY-M-47 est détaillé dans [docs/python-runner-validation.md](docs/python-runner-validation.md). La tâche reste `in progress` tant que ce parcours n'a pas été confirmé sur le Raspberry Pi réel.
 
 ## Workflow Codex vers Raspberry Pi
 

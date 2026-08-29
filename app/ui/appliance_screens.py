@@ -23,6 +23,15 @@ from app.ui.preferences import BUILTIN_WALLPAPERS, UISettings
 from app.ui.viewmodels import UISnapshot
 
 
+def is_python_entry_openable(entry: FileEntryView) -> bool:
+    return bool(
+        entry.readable
+        and not entry.broken_symlink
+        and not entry.can_open_directory
+        and entry.path.suffix.casefold() == ".py"
+    )
+
+
 class HomeScreen(ttk.Frame):
     def __init__(self, parent, settings: UISettings) -> None:
         super().__init__(parent, style="Root.TFrame")
@@ -154,9 +163,16 @@ class HomeScreen(ttk.Frame):
 
 
 class FilesScreen(ttk.Frame):
-    def __init__(self, parent, explorer: FileExplorer) -> None:
+    def __init__(
+        self,
+        parent,
+        explorer: FileExplorer,
+        *,
+        open_python: Callable[[str], None] | None = None,
+    ) -> None:
         super().__init__(parent, style="Root.TFrame", padding=(22, 8, 22, 12))
         self.explorer = explorer
+        self._open_python = open_python
         self._entries: dict[str, FileEntryView] = {}
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="osyn-files")
         self._results: queue.Queue[DirectoryView] = queue.Queue(maxsize=1)
@@ -251,7 +267,15 @@ class FilesScreen(ttk.Frame):
 
     def _selection_changed(self, _event=None) -> None:
         entry = self._selected()
-        self._open_button.state(("!disabled",) if entry and entry.can_open_directory else ("disabled",))
+        can_open_python = bool(entry and self._can_open_python(entry))
+        self._open_button.state(
+            ("!disabled",)
+            if entry and (entry.can_open_directory or can_open_python)
+            else ("disabled",)
+        )
+        self._open_button.configure(
+            text="Ouvrir dans Python" if can_open_python else "Ouvrir"
+        )
         self._details_button.state(("!disabled",) if entry else ("disabled",))
         if entry is not None:
             self._message.configure(
@@ -262,6 +286,12 @@ class FilesScreen(ttk.Frame):
         entry = self._selected()
         if entry is not None and entry.can_open_directory:
             self._request(lambda: self.explorer.open_directory(entry.path))
+        elif entry is not None and self._can_open_python(entry):
+            assert self._open_python is not None
+            self._open_python(str(entry.path))
+
+    def _can_open_python(self, entry: FileEntryView) -> bool:
+        return self._open_python is not None and is_python_entry_openable(entry)
 
     def _show_details(self) -> None:
         entry = self._selected()
@@ -376,6 +406,7 @@ class FilesScreen(ttk.Frame):
                 ),
             )
         self._open_button.state(("disabled",))
+        self._open_button.configure(text="Ouvrir")
         self._details_button.state(("disabled",))
 
     def _set_navigation_enabled(self, enabled: bool) -> None:

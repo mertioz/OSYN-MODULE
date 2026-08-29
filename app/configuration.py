@@ -58,6 +58,75 @@ class RuntimeSettings:
         }
 
 
+@dataclass(frozen=True, slots=True)
+class PythonRunnerSettings:
+    """Conservative limits for local scripts launched from the appliance."""
+
+    python_executable: str | None = None
+    working_directory: str | None = None
+    timeout_seconds: float = 60.0
+    termination_grace_seconds: float = 1.5
+    output_limit_bytes: int = 262_144
+    event_capacity: int = 256
+    history_capacity: int = 50
+    cpu_time_seconds: int = 30
+    memory_limit_mb: int = 192
+    process_limit: int = 32
+    file_descriptor_limit: int = 64
+
+    def __post_init__(self) -> None:
+        for name in ("python_executable", "working_directory"):
+            value = getattr(self, name)
+            if value is not None and (not isinstance(value, str) or not value.strip()):
+                raise ValueError(f"{name} doit être une chaîne non vide")
+        _validate_number(self.timeout_seconds, 0.5, 86_400, "timeout_seconds")
+        _validate_number(
+            self.termination_grace_seconds,
+            0.1,
+            10,
+            "termination_grace_seconds",
+        )
+        bounds = {
+            "output_limit_bytes": (8_192, 4_194_304),
+            "event_capacity": (16, 2_048),
+            "history_capacity": (1, 500),
+            "cpu_time_seconds": (0, 86_400),
+            "memory_limit_mb": (0, 4_096),
+            "process_limit": (0, 256),
+            "file_descriptor_limit": (0, 4_096),
+        }
+        for name, (minimum, maximum) in bounds.items():
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ValueError(f"{name} doit être un entier")
+            if not minimum <= value <= maximum:
+                raise ValueError(
+                    f"{name} doit être compris entre {minimum} et {maximum}"
+                )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "python_executable": self.python_executable,
+            "working_directory": self.working_directory,
+            "timeout_seconds": self.timeout_seconds,
+            "termination_grace_seconds": self.termination_grace_seconds,
+            "output_limit_bytes": self.output_limit_bytes,
+            "event_capacity": self.event_capacity,
+            "history_capacity": self.history_capacity,
+            "cpu_time_seconds": self.cpu_time_seconds,
+            "memory_limit_mb": self.memory_limit_mb,
+            "process_limit": self.process_limit,
+            "file_descriptor_limit": self.file_descriptor_limit,
+        }
+
+
+def _validate_number(value: object, minimum: float, maximum: float, name: str) -> None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} doit être un nombre")
+    if not minimum <= value <= maximum:
+        raise ValueError(f"{name} doit être compris entre {minimum} et {maximum}")
+
+
 def default_hardware_profiles() -> dict[str, DeviceMatcher]:
     return {"pico": DeviceMatcher(), "proxmark": DeviceMatcher()}
 
@@ -95,6 +164,7 @@ class OSYNConfig:
     language: str = "fr"
     logging: LoggingSettings = field(default_factory=LoggingSettings)
     runtime: RuntimeSettings = field(default_factory=RuntimeSettings)
+    python_runner: PythonRunnerSettings = field(default_factory=PythonRunnerSettings)
     modules: Mapping[str, bool] = field(default_factory=default_module_settings)
     hardware: HardwareSettings = field(default_factory=HardwareSettings)
     source_path: Path | None = field(default=None, repr=False, compare=False)
@@ -108,6 +178,7 @@ class OSYNConfig:
             "language": self.language,
             "logging": self.logging.to_dict(),
             "runtime": self.runtime.to_dict(),
+            "python_runner": self.python_runner.to_dict(),
             "hardware": self.hardware.to_dict(),
             "modules": dict(self.modules),
         }
@@ -218,7 +289,15 @@ def _read_table(values: Mapping[str, Any], key: str) -> Mapping[str, Any]:
 def _parse_config(values: Mapping[str, Any], source_path: Path | None) -> OSYNConfig:
     _reject_unknown_keys(
         values,
-        {"device_name", "language", "logging", "runtime", "hardware", "modules"},
+        {
+            "device_name",
+            "language",
+            "logging",
+            "runtime",
+            "python_runner",
+            "hardware",
+            "modules",
+        },
         "la racine",
     )
 
@@ -294,6 +373,75 @@ def _parse_config(values: Mapping[str, Any], source_path: Path | None) -> OSYNCo
         ),
         simulation_enabled=_read_bool(
             runtime_values, "simulation_enabled", False, "runtime"
+        ),
+    )
+
+    python_values = _read_table(values, "python_runner")
+    _reject_unknown_keys(
+        python_values,
+        {
+            "python_executable",
+            "working_directory",
+            "timeout_seconds",
+            "termination_grace_seconds",
+            "output_limit_bytes",
+            "event_capacity",
+            "history_capacity",
+            "cpu_time_seconds",
+            "memory_limit_mb",
+            "process_limit",
+            "file_descriptor_limit",
+        },
+        "[python_runner]",
+    )
+    python_runner_settings = PythonRunnerSettings(
+        python_executable=_read_optional_string(
+            python_values, "python_executable", "python_runner"
+        ),
+        working_directory=_read_optional_string(
+            python_values, "working_directory", "python_runner"
+        ),
+        timeout_seconds=_read_float(
+            python_values, "timeout_seconds", 60.0, 0.5, 86_400.0, "python_runner"
+        ),
+        termination_grace_seconds=_read_float(
+            python_values,
+            "termination_grace_seconds",
+            1.5,
+            0.1,
+            10.0,
+            "python_runner",
+        ),
+        output_limit_bytes=_read_int(
+            python_values,
+            "output_limit_bytes",
+            262_144,
+            8_192,
+            4_194_304,
+            "python_runner",
+        ),
+        event_capacity=_read_int(
+            python_values, "event_capacity", 256, 16, 2_048, "python_runner"
+        ),
+        history_capacity=_read_int(
+            python_values, "history_capacity", 50, 1, 500, "python_runner"
+        ),
+        cpu_time_seconds=_read_int(
+            python_values, "cpu_time_seconds", 30, 0, 86_400, "python_runner"
+        ),
+        memory_limit_mb=_read_int(
+            python_values, "memory_limit_mb", 192, 0, 4_096, "python_runner"
+        ),
+        process_limit=_read_int(
+            python_values, "process_limit", 32, 0, 256, "python_runner"
+        ),
+        file_descriptor_limit=_read_int(
+            python_values,
+            "file_descriptor_limit",
+            64,
+            0,
+            4_096,
+            "python_runner",
         ),
     )
 
@@ -375,6 +523,7 @@ def _parse_config(values: Mapping[str, Any], source_path: Path | None) -> OSYNCo
         language=_read_string(values, "language", "fr", "configuration"),
         logging=logging_settings,
         runtime=runtime_settings,
+        python_runner=python_runner_settings,
         modules=module_settings,
         hardware=hardware_settings,
         source_path=source_path,

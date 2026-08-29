@@ -225,6 +225,25 @@ def configure_osyn_theme(root: Tk, theme_id: str = "osyn") -> ttk.Style:
         background=[("active", palette.surface_alt)],
         foreground=[("active", palette.text)],
     )
+    style.configure("Compact.OSYN.Treeview", rowheight=31, font=(family, 8))
+    style.configure(
+        "OSYN.TNotebook",
+        background=palette.background,
+        borderwidth=0,
+        tabmargins=(0, 0, 0, 0),
+    )
+    style.configure(
+        "OSYN.TNotebook.Tab",
+        background=palette.surface_alt,
+        foreground=palette.muted,
+        padding=(14, 6),
+        font=(family, 9, "bold"),
+    )
+    style.map(
+        "OSYN.TNotebook.Tab",
+        background=[("selected", palette.accent_dark)],
+        foreground=[("selected", palette.accent)],
+    )
 
     for visual in all_status_visuals():
         style.configure(

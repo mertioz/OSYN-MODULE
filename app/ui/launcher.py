@@ -9,6 +9,7 @@ from app.runtime.service import RuntimeService
 from app.network.controller import NetworkActionController
 from app.network.service import NetworkService
 from app.power.battery import read_battery_status
+from app.python_runner.runner import PythonRunner
 from app.ui.controller import RefreshController
 from app.ui.data import OSYNUIDataProvider
 from app.ui.preferences import UISettingsStore
@@ -68,6 +69,7 @@ def launch_ui(
         battery_provider=lambda: read_battery_status().to_dict(),
     )
     controller = RefreshController(provider.load)
+    python_runner = PythonRunner(config.python_runner, event_bus=runtime.events_bus)
     settings_store = UISettingsStore()
     ui_settings = settings_store.load()
     logger = logging.getLogger("osyn.ui")
@@ -82,6 +84,7 @@ def launch_ui(
                 usb_actions=usb_actions,
                 settings_store=settings_store,
                 ui_settings=ui_settings,
+                python_runner=python_runner,
                 auto_close_ms=auto_close_ms,
             )
         except tk.TclError as exc:
@@ -103,6 +106,7 @@ def launch_ui(
         return 0
     finally:
         controller.close(wait=True)
+        python_runner.close()
         usb_service.close()
         runtime.close()
         logger.info("Interface OSYN arretee")

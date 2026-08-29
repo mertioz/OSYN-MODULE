@@ -56,6 +56,7 @@ class UILauncherTests(unittest.TestCase):
         self.assertIsNotNone(window_class.call_args.kwargs["usb_actions"])
         self.assertIsNotNone(window_class.call_args.kwargs["settings_store"])
         self.assertIsNotNone(window_class.call_args.kwargs["ui_settings"])
+        self.assertIsNotNone(window_class.call_args.kwargs["python_runner"])
         runtime.close.assert_called_once_with()
 
     @patch("app.ui.launcher.RuntimeService")

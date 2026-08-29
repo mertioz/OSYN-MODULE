@@ -22,6 +22,23 @@ event_retention = 2000
 # Le mode simulation reste desactive sauf activation volontaire.
 simulation_enabled = false
 
+[python_runner]
+# L'interpreteur courant est celui du venv OSYN. Décommenter pour le remplacer.
+# python_executable = "/home/osyn/osyn/.venv/bin/python"
+# Par défaut, chaque script démarre dans son propre dossier.
+# working_directory = "/home/osyn"
+timeout_seconds = 60.0
+termination_grace_seconds = 1.5
+# Limite par flux (stdout et stderr), sans persistance des sorties.
+output_limit_bytes = 262144
+event_capacity = 256
+history_capacity = 50
+# Les valeurs 0 désactivent une limite. RLIMIT est appliqué au seul enfant Linux.
+cpu_time_seconds = 30
+memory_limit_mb = 192
+process_limit = 32
+file_descriptor_limit = 64
+
 [hardware]
 discovery_enabled = true
 serial_timeout = 1.0

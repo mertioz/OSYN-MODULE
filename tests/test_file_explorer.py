@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from app.filesystem.explorer import FileExplorer
+from app.ui.appliance_screens import is_python_entry_openable
 
 
 class FileExplorerTests(unittest.TestCase):
@@ -28,6 +29,15 @@ class FileExplorerTests(unittest.TestCase):
         self.assertTrue(view.entries[0].permissions.startswith("d"))
         self.assertTrue(view.entries[1].owner)
         self.assertTrue(view.entries[1].group)
+
+    def test_only_readable_python_files_are_candidates_for_python_editor(self):
+        script = self.root / "tool.py"
+        script.write_text("print('ok')\n", encoding="utf-8")
+        entries = {entry.name: entry for entry in self.explorer.view().entries}
+
+        self.assertTrue(is_python_entry_openable(entries["tool.py"]))
+        self.assertFalse(is_python_entry_openable(entries["note.txt"]))
+        self.assertFalse(is_python_entry_openable(entries["folder"]))
 
     def test_default_root_is_filesystem_root_and_home_is_user_home(self):
         explorer = FileExplorer(max_entries=1)

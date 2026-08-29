@@ -9,10 +9,10 @@ from typing import Any
 
 from app.filesystem.explorer import FileExplorer, FileExplorerError
 from app.network.controller import NetworkActionController
+from app.python_runner.runner import PythonRunner
 from app.ui.appliance_screens import (
     FilesScreen,
     HomeScreen,
-    PlaceholderScreen,
     SettingsScreen,
     WirelessScreen,
 )
@@ -32,6 +32,7 @@ from app.ui.design import (
 from app.ui.navigation import NAVIGATION_ITEMS, NavigationState, ScreenId
 from app.ui.network_screen import NetworkScreen
 from app.ui.preferences import UISettings, UISettingsStore
+from app.ui.python_screen import PythonScreen
 from app.ui.theme import configure_osyn_theme
 from app.ui.usb_screen import USBScreen
 from app.ui.viewmodels import UISnapshot
@@ -62,6 +63,7 @@ class OSYNWindow:
         settings_store: UISettingsStore | None = None,
         ui_settings: UISettings | None = None,
         file_explorer: FileExplorer | None = None,
+        python_runner: PythonRunner | None = None,
         auto_close_ms: int | None = None,
     ) -> None:
         if not 500 <= refresh_ms <= 60_000:
@@ -73,6 +75,7 @@ class OSYNWindow:
         self.settings_store = settings_store or UISettingsStore()
         self.settings = ui_settings or self.settings_store.load()
         self.file_explorer = file_explorer or _default_file_explorer()
+        self.python_runner = python_runner or PythonRunner()
         self.root = tk.Tk()
         self.root.title("OSYN · Appliance")
         self.root.geometry(f"{WINDOW_WIDTH}x{WINDOW_HEIGHT}+0+0")
@@ -148,18 +151,15 @@ class OSYNWindow:
             self._persist_appearance,
             self._open_network,
         )
+        python = PythonScreen(container, self.python_runner)
         self._screens = {
             ScreenId.HOME: home,
-            ScreenId.FILES: FilesScreen(container, self.file_explorer),
-            ScreenId.PYTHON: PlaceholderScreen(
+            ScreenId.FILES: FilesScreen(
                 container,
-                eyebrow="OSYN SHELL · OSY-M-47",
-                title="Python workspace",
-                message=(
-                    "The appliance entry point is ready. The full Python Runner, execution "
-                    "controls and job integration are intentionally reserved for OSY-M-47."
-                ),
+                self.file_explorer,
+                open_python=self._open_python,
             ),
+            ScreenId.PYTHON: python,
             ScreenId.NETWORK: network,
             ScreenId.WIRELESS: WirelessScreen(container, self._open_network),
             ScreenId.USB: USBScreen(
@@ -222,6 +222,11 @@ class OSYNWindow:
         if isinstance(files, FilesScreen):
             files.navigate(path)
         self._select_screen(ScreenId.FILES)
+
+    def _open_python(self, path: str) -> None:
+        python = self._screens[ScreenId.PYTHON]
+        if isinstance(python, PythonScreen) and python.open_path(path):
+            self._select_screen(ScreenId.PYTHON)
 
     def _persist_appearance(self, settings: UISettings) -> UISettings:
         applied = self.settings_store.save(settings)
@@ -313,11 +318,19 @@ class OSYNWindow:
             files = self._screens.get(ScreenId.FILES)
             if isinstance(files, FilesScreen):
                 files.close()
+            python = self._screens.get(ScreenId.PYTHON)
+            if isinstance(python, PythonScreen):
+                python.close()
 
     def _close_window(self) -> None:
+        python = self._screens.get(ScreenId.PYTHON)
+        if isinstance(python, PythonScreen) and not python.confirm_close():
+            return
         files = self._screens.get(ScreenId.FILES)
         if isinstance(files, FilesScreen):
             files.close()
+        if isinstance(python, PythonScreen):
+            python.close()
         self.root.destroy()
 
 
