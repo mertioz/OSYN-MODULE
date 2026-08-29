@@ -8,6 +8,7 @@ from app.network.errors import NetworkBackendError
 from app.network.models import (
     BluetoothController,
     BluetoothDevice,
+    BluetoothPairingConfirmation,
     BluetoothPairingRequest,
     PairingMode,
     SecretText,
@@ -324,7 +325,18 @@ class NetworkServiceTests(unittest.TestCase):
             )
         )
         unblock = self.wait(controller.unblock_bluetooth())
+        confirmation = BluetoothPairingConfirmation()
+        confirmed = self.wait(
+            controller.pair_bluetooth(
+                "11:22:33:44:55:66",
+                mode=PairingMode.CONFIRM.value,
+                accepted=True,
+                confirmation=confirmation,
+            )
+        )
         self.assertEqual(paired.state, JobState.SUCCEEDED)
+        self.assertEqual(confirmed.state, JobState.SUCCEEDED)
+        self.assertTrue(confirmation.closed)
         self.assertEqual(lan.state, JobState.SUCCEEDED)
         self.assertEqual(unblock.state, JobState.SUCCEEDED)
         self.assertEqual(unblock.result["status"], "UNBLOCKED")

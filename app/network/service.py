@@ -190,13 +190,17 @@ class NetworkService:
 
     def submit_bluetooth_pair(self, request: BluetoothPairingRequest) -> JobRecord:
         def action() -> dict[str, Any]:
-            result = self.bluez.pair(request)
-            if result.get("status") == "PAIRED":
-                self._refresh_bluetooth_device(
-                    request.address,
-                    fallback={"paired": True},
-                )
-            return result
+            try:
+                result = self.bluez.pair(request)
+                if result.get("status") == "PAIRED":
+                    self._refresh_bluetooth_device(
+                        request.address,
+                        fallback={"paired": True},
+                    )
+                return result
+            finally:
+                if request.confirmation is not None:
+                    request.confirmation.close()
 
         try:
             return self._submit_action(
@@ -207,6 +211,8 @@ class NetworkService:
         except Exception:
             if request.secret is not None:
                 request.secret.clear()
+            if request.confirmation is not None:
+                request.confirmation.close()
             raise
 
     def submit_bluetooth_trust(self, address: str, trusted: bool) -> JobRecord:

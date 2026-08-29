@@ -138,8 +138,9 @@ Dans **Réseau → Bluetooth** :
 4. mettre le périphérique cible en mode pairing, toucher **Pairer**, choisir le
    mode réellement demandé : **Just Works**, **Confirmation**, **PIN** ou
    **Passkey**. Pour PIN/passkey, utiliser uniquement l'entrée tactile masquée ;
-   pour Confirmation, comparer le code présenté par le périphérique avant de
-   confirmer ;
+   pour Confirmation, attendre que le vrai code BlueZ apparaisse dans le
+   dialogue OSYN, le comparer à celui du périphérique, puis confirmer ou
+   refuser ;
 5. attendre `network.bluetooth.pair` en `SUCCEEDED` et vérifier que la carte se
    rafraîchit comme pairée ; toucher **Faire confiance** ou **Retirer
    confiance** et vérifier le nouvel état dans **Détails** ;
@@ -149,6 +150,10 @@ Dans **Réseau → Bluetooth** :
    un nouveau scan doit le retrouver non pairé s'il reste découvrable ;
 8. toucher **Éteindre**, puis **Allumer**, et vérifier les deux changements
    d'état.
+
+Le code de comparaison transite uniquement dans le canal mémoire éphémère du
+job. Les PIN, passkeys et codes BlueZ sont expurgés des sorties avant qu'une
+erreur puisse atteindre les logs, événements, résultats ou SQLite.
 
 Si l'étape de déblocage échoue, le job doit afficher
 `PRIVILEGE_DENIED · BlueZ · controller.rfkill_unblock` (ou un code BlueZ plus

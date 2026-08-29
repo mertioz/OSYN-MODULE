@@ -1,6 +1,10 @@
 from __future__ import annotations
 
-from app.network.models import BluetoothPairingRequest, PairingMode
+from app.network.models import (
+    BluetoothPairingConfirmation,
+    BluetoothPairingRequest,
+    PairingMode,
+)
 from app.network.service import NetworkService
 from app.runtime.models import JobRecord
 
@@ -67,13 +71,20 @@ class NetworkActionController:
         mode: str,
         accepted: bool,
         pin_or_passkey: str | None = None,
+        confirmation: BluetoothPairingConfirmation | None = None,
     ) -> JobRecord:
         from app.network.models import SecretText
 
         selected = PairingMode(mode)
         secret = SecretText(pin_or_passkey) if pin_or_passkey else None
         return self.service.submit_bluetooth_pair(
-            BluetoothPairingRequest(address, selected, accepted, secret)
+            BluetoothPairingRequest(
+                address,
+                selected,
+                accepted,
+                secret,
+                confirmation,
+            )
         )
 
     def trust_bluetooth(self, address: str, trusted: bool) -> JobRecord:

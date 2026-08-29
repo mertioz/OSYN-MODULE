@@ -4,6 +4,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from app.network.controller import NetworkActionController
+from app.network.models import BluetoothPairingConfirmation
 from app.ui.components import Card, EmptyState, ScrollableFrame, StatusBadge, clear_children
 from app.ui.design import MUTED
 from app.ui.network_viewmodels import (
@@ -373,7 +374,25 @@ class NetworkScreen(ttk.Frame):
         if choice is None:
             return
         mode, secret = choice
-        self._call(lambda: self.actions.pair_bluetooth(device.address, mode=mode, accepted=True, pin_or_passkey=secret), "Pairing soumis")
+        confirmation = (
+            BluetoothPairingConfirmation() if mode == "confirm" else None
+        )
+        try:
+            result = self.actions.pair_bluetooth(
+                device.address,
+                mode=mode,
+                accepted=True,
+                pin_or_passkey=secret,
+                confirmation=confirmation,
+            )
+            self._message.configure(
+                text=f"Pairing soumis · job #{result.id[:8].upper()}"
+            )
+        except Exception as exc:
+            self._message.configure(text=f"Échec · {exc}")
+            return
+        if confirmation is not None:
+            BluetoothConfirmationDialog.handle(self, device.name, confirmation)
 
     def _bluetooth_connect(self, device: BluetoothDeviceView, connected: bool) -> None:
         self._call(lambda: self.actions.connect_bluetooth(device.address, connected) if self.actions else None, "Action Bluetooth soumise")
@@ -621,12 +640,6 @@ class PairingDialog:
                 return None
             return (mode, None)
         if mode == "confirm":
-            if not TouchConfirmDialog.ask(
-                parent,
-                f"Confirmer · {name}",
-                "Comparez le code affiché sur le périphérique, puis confirmez seulement s'il correspond.",
-            ):
-                return None
             return (mode, None)
         secret = TouchSecretDialog.ask(
             parent,
@@ -693,6 +706,95 @@ class BluetoothDetailsDialog:
             command=dialog.destroy,
         ).pack(fill="x", padx=22, pady=16)
         dialog.geometry("720x480")
+        dialog.wait_window()
+
+
+class BluetoothConfirmationDialog:
+    @staticmethod
+    def handle(
+        parent,
+        name: str,
+        confirmation: BluetoothPairingConfirmation,
+    ) -> None:
+        dialog = tk.Toplevel(parent)
+        dialog.title(f"Confirmation · {name}")
+        dialog.configure(background="#0B1016")
+        dialog.transient(parent.winfo_toplevel())
+        dialog.grab_set()
+        ttk.Label(
+            dialog,
+            text=f"Confirmation · {name}",
+            style="ScreenTitle.TLabel",
+        ).pack(anchor="w", padx=24, pady=(20, 6))
+        instruction = ttk.Label(
+            dialog,
+            text="En attente du code de comparaison BlueZ…",
+            style="ScreenMeta.TLabel",
+            wraplength=560,
+        )
+        instruction.pack(anchor="w", padx=24)
+        code = ttk.Label(
+            dialog,
+            text="— — — — — —",
+            style="ScreenTitle.TLabel",
+        )
+        code.pack(pady=18)
+        buttons = ttk.Frame(dialog, style="Root.TFrame")
+        buttons.pack(fill="x", padx=24, pady=(0, 20))
+        poll_handle: dict[str, str | None] = {"id": None}
+
+        def finish(accepted: bool) -> None:
+            confirmation.respond(accepted)
+            if poll_handle["id"] is not None:
+                try:
+                    dialog.after_cancel(poll_handle["id"])
+                except tk.TclError:
+                    pass
+            dialog.destroy()
+
+        reject = ttk.Button(
+            buttons,
+            text="Refuser",
+            style="Touch.TButton",
+            command=lambda: finish(False),
+        )
+        reject.pack(side="left", expand=True, fill="x", padx=(0, 6))
+        accept = ttk.Button(
+            buttons,
+            text="Confirmer",
+            style="Accent.TButton",
+            command=lambda: finish(True),
+        )
+        accept.pack(side="left", expand=True, fill="x", padx=(6, 0))
+        reject.state(["disabled"])
+        accept.state(["disabled"])
+
+        def schedule_poll(delay: int = 100) -> None:
+            poll_handle["id"] = dialog.after(delay, poll)
+
+        def poll() -> None:
+            poll_handle["id"] = None
+            challenge = confirmation.poll_challenge()
+            if challenge is not None:
+                code.configure(text=" ".join(challenge.zfill(6)))
+                instruction.configure(
+                    text=(
+                        "Comparez ce code avec celui du périphérique. "
+                        "Confirmez uniquement s'ils sont identiques."
+                    )
+                )
+                reject.state(["!disabled"])
+                accept.state(["!disabled"])
+                schedule_poll()
+                return
+            if confirmation.closed:
+                dialog.destroy()
+                return
+            schedule_poll()
+
+        dialog.protocol("WM_DELETE_WINDOW", lambda: finish(False))
+        dialog.geometry("620x260")
+        schedule_poll(50)
         dialog.wait_window()
 
 

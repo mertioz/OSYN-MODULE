@@ -3,6 +3,7 @@ import unittest
 from app.network.command import CommandResult
 from app.network.models import (
     BluetoothRadioState,
+    BluetoothPairingConfirmation,
     BluetoothPairingRequest,
     PairingMode,
     SecretText,
@@ -96,6 +97,36 @@ class BlueZParsingTests(unittest.TestCase):
 
 
 class BlueZActionTests(unittest.TestCase):
+    def test_interactive_confirmation_waits_for_explicit_matching_response(self):
+        class ConfirmationRunner(FakeRunner):
+            accepted = None
+
+            def run(self, args, **kwargs):
+                self.calls.append((tuple(args), dict(kwargs)))
+                self.accepted = kwargs["confirmation"]("654321")
+                return CommandResult("Pairing successful")
+
+        runner = ConfirmationRunner()
+        confirmation = BluetoothPairingConfirmation()
+        confirmation.respond(True)
+
+        result = BlueZBackend(runner).pair(
+            BluetoothPairingRequest(
+                "AA:BB:CC:DD:EE:FF",
+                PairingMode.CONFIRM,
+                True,
+                confirmation=confirmation,
+            )
+        )
+
+        _command, kwargs = runner.calls[0]
+        self.assertIsNone(kwargs["input_text"])
+        self.assertTrue(callable(kwargs["confirmation"]))
+        self.assertTrue(runner.accepted)
+        self.assertEqual(confirmation.poll_challenge(), "654321")
+        self.assertNotIn("654321", repr(confirmation))
+        self.assertEqual(result["status"], "PAIRED")
+
     def test_status_reports_soft_block_instead_of_generic_powered_off(self):
         runner = FakeRunner(
             (
@@ -324,6 +355,13 @@ class BlueZActionTests(unittest.TestCase):
                 PairingMode.PASSKEY,
                 True,
                 SecretText("not-numeric"),
+            )
+        with self.assertRaises(ValueError):
+            BluetoothPairingRequest(
+                "AA:BB:CC:DD:EE:FF",
+                PairingMode.JUST_WORKS,
+                True,
+                confirmation=BluetoothPairingConfirmation(),
             )
 
 

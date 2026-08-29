@@ -1,5 +1,7 @@
+import io
 import logging
 import subprocess
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -9,6 +11,52 @@ from app.network.models import SecretText
 
 
 class CommandRunnerTests(unittest.TestCase):
+    @patch("app.network.command.subprocess.Popen")
+    def test_interactive_bluez_confirmation_surfaces_code_and_writes_response(
+        self,
+        popen,
+    ):
+        response_written = threading.Event()
+
+        class Input(io.StringIO):
+            saved = ""
+
+            def flush(self):
+                response_written.set()
+                return super().flush()
+
+            def close(self):
+                self.saved = self.getvalue()
+                super().close()
+
+        class Process:
+            stdout = io.StringIO("Confirm passkey 123456 (yes/no): ")
+            stdin = Input()
+
+            def wait(self, timeout):
+                response_written.wait(timeout=1)
+                return 0
+
+            def kill(self):
+                return None
+
+        process = Process()
+        popen.return_value = process
+        challenges = []
+
+        result = SubprocessCommandRunner().run(
+            ("bluetoothctl", "pair", "AA:BB:CC:DD:EE:FF"),
+            timeout=5,
+            backend="BlueZ",
+            operation="device.pair",
+            confirmation=lambda code: challenges.append(code) or True,
+        )
+
+        self.assertEqual(challenges, ["123456"])
+        self.assertEqual(process.stdin.saved, "yes\n")
+        self.assertNotIn("123456", result.stdout)
+        self.assertIn("<redacted>", result.stdout)
+
     @patch("app.network.command.subprocess.run")
     def test_secret_uses_stdin_is_redacted_and_is_cleared(self, run):
         secret = SecretText("ultra-secret-45")

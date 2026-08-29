@@ -342,7 +342,17 @@ class BlueZBackend:
             PairingMode.PASSKEY: "KeyboardOnly",
         }[request.mode]
         secret = request.secret
-        input_text = None if secret is not None else "yes\n"
+        interactive_confirmation = (
+            request.confirmation.request
+            if request.mode is PairingMode.CONFIRM
+            and request.confirmation is not None
+            else None
+        )
+        input_text = (
+            None
+            if secret is not None or interactive_confirmation is not None
+            else "yes\n"
+        )
         try:
             self._runner.run(
                 (
@@ -360,6 +370,7 @@ class BlueZBackend:
                 secret_input=secret,
                 secret_format="{}\n",
                 input_text=input_text,
+                confirmation=interactive_confirmation,
             )
         finally:
             if secret is not None:

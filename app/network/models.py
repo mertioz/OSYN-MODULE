@@ -3,6 +3,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from enum import Enum
+from queue import Empty, Full, Queue
+from threading import Event
 from typing import Any, Mapping
 
 
@@ -221,17 +223,68 @@ class BluetoothDevice:
         }
 
 
+class BluetoothPairingConfirmation:
+    """Ephemeral in-memory handshake for a BlueZ numeric-comparison prompt."""
+
+    def __init__(self) -> None:
+        self._challenges: Queue[str] = Queue(maxsize=1)
+        self._responses: Queue[bool] = Queue(maxsize=1)
+        self._closed = Event()
+
+    @property
+    def closed(self) -> bool:
+        return self._closed.is_set()
+
+    def request(self, passkey: str, timeout: float = 50) -> bool:
+        if not passkey.isdigit() or not 1 <= len(passkey) <= 6:
+            raise ValueError("code de confirmation Bluetooth invalide")
+        if self.closed:
+            return False
+        try:
+            self._challenges.put(passkey, timeout=min(timeout, 1))
+            return self._responses.get(timeout=timeout)
+        except (Empty, Full):
+            return False
+
+    def poll_challenge(self) -> str | None:
+        try:
+            return self._challenges.get_nowait()
+        except Empty:
+            return None
+
+    def respond(self, accepted: bool) -> None:
+        if self.closed:
+            return
+        try:
+            self._responses.put_nowait(bool(accepted))
+        except Full:
+            pass
+
+    def close(self) -> None:
+        self._closed.set()
+        try:
+            self._responses.put_nowait(False)
+        except Full:
+            pass
+
+    def __repr__(self) -> str:
+        return "BluetoothPairingConfirmation(<ephemeral>)"
+
+
 @dataclass(slots=True, repr=False)
 class BluetoothPairingRequest:
     address: str
     mode: PairingMode
     accepted: bool
     secret: SecretText | None = None
+    confirmation: BluetoothPairingConfirmation | None = None
 
     def __post_init__(self) -> None:
         self.address = normalize_mac(self.address)
         if self.mode in {PairingMode.PIN, PairingMode.PASSKEY} and self.secret is None:
             raise ValueError("un PIN ou passkey est requis")
+        if self.confirmation is not None and self.mode is not PairingMode.CONFIRM:
+            raise ValueError("confirmation interactive reservee au mode confirm")
         if self.mode is PairingMode.PIN and self.secret is not None:
             if len(self.secret.reveal()) > 16:
                 raise ValueError("le PIN Bluetooth est limite a 16 caracteres")
