@@ -8,6 +8,12 @@ from typing import Any
 
 from app.devices.hotplug import HotplugEvent, UdevMonitor
 from app.devices.registry import SharedDeviceRegistry
+from app.devices.models import DeviceCapability
+from app.microcontrol.ownership import (
+    PicoTransportCoordinator,
+    PicoTransportLease,
+    PicoTransportMode,
+)
 from app.runtime.jobs import JobContext
 from app.runtime.models import JobRecord, LogicalResource
 from app.runtime.service import RuntimeService
@@ -28,12 +34,14 @@ class USBService:
         serial_session: USBSerialSession | None = None,
         device_registry: SharedDeviceRegistry | None = None,
         hotplug_monitor: UdevMonitor | None = None,
+        transport_ownership: PicoTransportCoordinator | None = None,
     ) -> None:
         self.runtime = runtime
         self.discovery = discovery or USBDiscovery()
         self.handlers = handlers or USBHandlerRegistry()
         self.serial = serial_session or USBSerialSession()
         self.devices = device_registry or SharedDeviceRegistry()
+        self.transport_ownership = transport_ownership or PicoTransportCoordinator()
         self._lock = threading.RLock()
         self._last_devices: tuple[str, ...] = ()
         self._cached: dict[str, Any] = {
@@ -54,6 +62,7 @@ class USBService:
         self._closed = False
         self._hotplug_timer: threading.Timer | None = None
         self._hotplug_monitor = hotplug_monitor or UdevMonitor(self._on_hotplug)
+        self._serial_transport_lease: PicoTransportLease | None = None
 
     def start(self) -> None:
         """Start one event source and one asynchronous initial inventory."""
@@ -120,6 +129,8 @@ class USBService:
         devices = tuple(self.handlers.describe(device) for device in inventory.devices)
         ports = {port for device in devices for port in device.serial_ports}
         self.serial.reconcile_ports(ports)
+        if not self.serial.connected:
+            self._release_serial_transport()
         identifiers = tuple(device.identifier for device in devices)
         delta = self.devices.replace_usb(devices)
         with self._lock:
@@ -147,24 +158,51 @@ class USBService:
         return payload
 
     def submit_serial_connect(self, settings: SerialSettings) -> JobRecord:
+        if self.serial.connected:
+            raise RuntimeError("une session série OSYN est déjà connectée")
+        device_id = self._pico_device_for_port(settings.port)
+
         def job(context: JobContext) -> dict[str, Any]:
             context.progress(1, 3, "Ouverture explicite du port série")
-            self.serial.connect(settings)
+            lease = (
+                self.transport_ownership.acquire(
+                    device_id,
+                    f"usb.serial:{settings.port}",
+                    PicoTransportMode.SERIAL_CONSOLE,
+                )
+                if device_id is not None
+                else None
+            )
+            try:
+                self.serial.connect(settings)
+                with self._lock:
+                    self._serial_transport_lease = lease
+            except Exception:
+                if lease is not None:
+                    lease.close()
+                raise
             try:
                 context.check_cancelled()
             except Exception:
                 self.serial.disconnect("Connexion annulée")
+                self._release_serial_transport()
                 raise
             context.progress(2, 3, "Démarrage de la réception bornée")
             context.progress(3, 3, "Session série connectée")
             return {"operation": "usb.serial.connect", **settings.to_dict()}
 
-        return self._submit("usb.serial.connect", job)
+        resources = (
+            (LogicalResource.USB, LogicalResource.PICO)
+            if device_id is not None
+            else (LogicalResource.USB,)
+        )
+        return self._submit("usb.serial.connect", job, resources=resources)
 
     def submit_serial_disconnect(self) -> JobRecord:
         def job(context: JobContext) -> dict[str, Any]:
             context.progress(1, 2, "Fermeture de la session série")
             self.serial.disconnect()
+            self._release_serial_transport()
             context.progress(2, 2, "Session série fermée")
             return {"operation": "usb.serial.disconnect"}
 
@@ -200,6 +238,7 @@ class USBService:
         self._hotplug_monitor.stop()
         self._executor.shutdown(wait=True, cancel_futures=True)
         self.serial.disconnect()
+        self._release_serial_transport()
 
     def _refresh_worker(self) -> None:
         try:
@@ -259,10 +298,34 @@ class USBService:
 
         return self._submit(name, job)
 
-    def _submit(self, name: str, job: Callable[[JobContext], dict[str, Any]]) -> JobRecord:
+    def _submit(
+        self,
+        name: str,
+        job: Callable[[JobContext], dict[str, Any]],
+        *,
+        resources: tuple[LogicalResource, ...] = (LogicalResource.USB,),
+    ) -> JobRecord:
         if any(
             not record.state.terminal and LogicalResource.USB.value in record.resources
             for record in self.runtime.jobs_manager.list()
         ):
             raise RuntimeError("une action USB est déjà en cours ou en attente")
-        return self.runtime.submit_job(name, job, resources=(LogicalResource.USB,))
+        return self.runtime.submit_job(name, job, resources=resources)
+
+    def _pico_device_for_port(self, port: str) -> str | None:
+        for device in self.devices.list():
+            if port not in device.endpoints.get("serial", ()):
+                continue
+            if device.capabilities & {
+                DeviceCapability.MICROCONTROL_CANDIDATE,
+                DeviceCapability.MICROCONTROL,
+            }:
+                return device.identifier
+        return None
+
+    def _release_serial_transport(self) -> None:
+        with self._lock:
+            lease = self._serial_transport_lease
+            self._serial_transport_lease = None
+        if lease is not None:
+            lease.close()

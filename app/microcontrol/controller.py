@@ -9,3 +9,15 @@ class MicrocontrolActionController:
 
     def reconnect(self, device_id: str):
         return self.service.reconnect(device_id)
+
+    def connect_controller(self, device_id: str):
+        return self.service.connect_controller(device_id)
+
+    def hardware_test(self, device_id: str):
+        return self.service.hardware_test(device_id)
+
+    def restart_controller(self, device_id: str):
+        return self.service.restart_controller(device_id)
+
+    def recover_controller(self, device_id: str):
+        return self.service.recover_controller(device_id)

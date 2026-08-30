@@ -46,10 +46,13 @@ app/
     fake.py               transport mémoire pour les tests
   protocols/
     pico_v1.py            enveloppes et codec JSON Lines V1
+    pico_commands.py      commandes/capacités contrôleur v1 synchronisées
   microcontrol/
     models.py             états et commandes structurées du futur protocole Pico
     service.py            validation MicroPython explicite et diagnostics
     controller.py         actions Microcontrol consommables par l'UI
+    protocol_client.py    handshake et requêtes corrélées osyn-pico
+    ownership.py          propriété exclusive controller/maintenance/console
   wireless/
     models.py             backends, sessions/captures et gating des actions signal
     service.py            projection des capacités partagées vers Wireless
@@ -95,6 +98,7 @@ modules/
   registry.py             enregistrement et isolation des erreurs
   placeholders.py         déclarations des cinq futurs sous-systèmes
 tests/                    tests unitaires sans matériel réel
+firmware/pico_controller/ firmware MicroPython OSYN Pico Controller v1
 ```
 
 Une exception levée par un module devient un rapport `ERROR`; elle n'interrompt pas le diagnostic des autres modules. Un futur pilote peut remplacer un placeholder en implémentant `OSYNModule.diagnose()` et en retournant un `ModuleReport`.
@@ -229,6 +233,8 @@ Linux CDC ACM peut retourner `EPROTO` lorsque `mpremote` a fini l'opération pui
 Microcontrol présente le Pico comme un contrôleur d'appliance, pas comme un éditeur MicroPython généraliste. La vue principale montre connexion, firmware contrôleur, santé et modules. Système/contrôleur est distingué des futurs CC1101 433, CC1101 868/915, IR et iButton, tous affichés **non installés** tant qu'aucun pilote et matériel ne sont validés. Test matériel et Redémarrer restent désactivés avant firmware OSYN compatible.
 
 Un Pico seulement visible comme USB générique est **détecté**; un profil correspondant produit un **candidat**. La validation MicroPython, le système de fichiers distant, les transferts, Appareils/console série, le port courant, VID/PID et les diagnostics se trouvent sous **Maintenance / Développeur**. Le port reste un endpoint remplaçable, jamais l'identité. La surface versionnée du firmware OSYN réutilise le codec `osyn-pico` existant; aucune commande ni disponibilité de module n'est inventée avant handshake du vrai contrôleur.
+
+Le firmware contrôleur v1 est versionné sous `firmware/pico_controller/`. Il implémente les commandes `system.*` de base et `led.get/set/blink`, sans eval/exec arbitraire. L'hôte distingue OFFLINE, candidat USB, maintenance MicroPython, contrôleur OSYN prêt et erreur/incompatibilité. Le détail de l'architecture, du transport exclusif et du déploiement prudent est dans [docs/pico-controller-firmware.md](docs/pico-controller-firmware.md).
 
 ## Wireless
 

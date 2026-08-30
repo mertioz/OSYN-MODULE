@@ -1,0 +1,3 @@
+from .constants import FIRMWARE_VERSION, PROTOCOL_VERSION
+
+__all__ = ["FIRMWARE_VERSION", "PROTOCOL_VERSION"]

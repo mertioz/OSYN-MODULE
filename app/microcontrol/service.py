@@ -4,7 +4,11 @@ import threading
 from collections.abc import Callable
 from typing import Any
 
-from app.devices.filesystems import DeviceOperationError, MpremoteFilesystem
+from app.devices.filesystems import (
+    DeviceOperationError,
+    MpremoteFilesystem,
+    normalize_mpremote_cleanup,
+)
 from app.devices.models import DeviceCapability, DeviceState
 from app.devices.registry import SharedDeviceRegistry
 from app.microcontrol.models import (
@@ -12,6 +16,9 @@ from app.microcontrol.models import (
     ControllerModuleView,
     ControllerView,
 )
+from app.microcontrol.ownership import PicoTransportCoordinator, PicoTransportMode
+from app.microcontrol.protocol_client import ControllerHandshake, PicoControllerClient
+from app.protocols.pico_commands import PicoCommand
 from app.runtime.jobs import JobContext
 from app.runtime.models import JobRecord, LogicalResource
 from app.runtime.service import RuntimeService
@@ -26,12 +33,21 @@ class MicrocontrolService:
         devices: SharedDeviceRegistry,
         *,
         adapter: MpremoteFilesystem | None = None,
+        transport_ownership: PicoTransportCoordinator | None = None,
+        controller_client: PicoControllerClient | None = None,
+        recovery_delay: float = 0.75,
     ) -> None:
+        if not 0 <= recovery_delay <= 5:
+            raise ValueError("délai de récupération contrôleur invalide")
         self.runtime = runtime
         self.devices = devices
         self.adapter = adapter or MpremoteFilesystem()
+        self.transport_ownership = transport_ownership or PicoTransportCoordinator()
+        self.controller_client = controller_client or PicoControllerClient()
+        self.recovery_delay = recovery_delay
         self._reconnections: dict[str, int] = {}
         self._protocol_errors: dict[str, int] = {}
+        self._controller_errors: dict[str, dict[str, Any]] = {}
         self._lock = threading.RLock()
 
     def snapshot(self) -> dict[str, Any]:
@@ -49,8 +65,11 @@ class MicrocontrolService:
         )
         controllers = tuple(self._view(device.identifier) for device in records)
         current = next(
-            (item for item in controllers if item.validated and item.connected),
-            next((item for item in controllers if item.connected), None),
+            (item for item in controllers if item.controller_ready and item.connected),
+            next(
+                (item for item in controllers if item.validated and item.connected),
+                next((item for item in controllers if item.connected), None),
+            ),
         )
         if current is None:
             current = ControllerView(
@@ -72,9 +91,10 @@ class MicrocontrolService:
             "protocol": {
                 "name": "osyn-pico",
                 "version": 1,
-                "implemented": False,
+                "implemented": bool(current.controller_ready),
                 "planned_commands": [command.value for command in ControllerCommand],
             },
+            "transport_ownership": self.transport_ownership.snapshot(),
         }
 
     def reconnect(self, identifier: str) -> JobRecord:
@@ -89,15 +109,20 @@ class MicrocontrolService:
 
         def job(context: JobContext) -> dict[str, Any]:
             context.progress(1, 3, "Connexion explicite au contrôleur")
-            current = self.devices.get(identifier, require_connected=True)
-            if current is None:
-                raise DeviceOperationError("DEVICE_DISCONNECTED", "contrôleur déconnecté")
-            try:
-                info = self.adapter.probe(current, context)
-            except Exception:
-                with self._lock:
-                    self._protocol_errors[identifier] = self._protocol_errors.get(identifier, 0) + 1
-                raise
+            with self.transport_ownership.reserve(
+                identifier,
+                context.job_id,
+                PicoTransportMode.MAINTENANCE,
+            ):
+                current = self.devices.get(identifier, require_connected=True)
+                if current is None:
+                    raise DeviceOperationError("DEVICE_DISCONNECTED", "contrôleur déconnecté")
+                try:
+                    info = self.adapter.probe(current, context)
+                except Exception as exc:
+                    with self._lock:
+                        self._protocol_errors[identifier] = self._protocol_errors.get(identifier, 0) + 1
+                    raise
             context.check_cancelled()
             if self.devices.get(identifier, require_connected=True) is None:
                 raise DeviceOperationError("DEVICE_DISCONNECTED", "contrôleur débranché pendant la connexion")
@@ -134,21 +159,171 @@ class MicrocontrolService:
 
         return self._submit("microcontrol.reconnect", job)
 
+    def connect_controller(self, identifier: str) -> JobRecord:
+        device = self.devices.get(identifier, require_connected=True)
+        if device is None:
+            raise DeviceOperationError("DEVICE_DISCONNECTED", "contrôleur déconnecté")
+        if not device.endpoints.get("serial", ()):
+            raise DeviceOperationError(
+                "CONTROLLER_UNAVAILABLE",
+                "aucun endpoint série pour le contrôleur",
+            )
+
+        def job(context: JobContext) -> dict[str, Any]:
+            context.progress(1, 4, "Ouverture exclusive du contrôleur OSYN")
+            with self.transport_ownership.reserve(
+                identifier,
+                context.job_id,
+                PicoTransportMode.CONTROLLER,
+            ):
+                current = self.devices.get(identifier, require_connected=True)
+                if current is None:
+                    raise DeviceOperationError("DEVICE_DISCONNECTED", "contrôleur déconnecté")
+                try:
+                    handshake = self.controller_client.handshake(current)
+                except Exception as exc:
+                    with self._lock:
+                        self._protocol_errors[identifier] = self._protocol_errors.get(identifier, 0) + 1
+                        serializer = getattr(exc, "to_dict", None)
+                        payload = serializer() if callable(serializer) else {}
+                        self._controller_errors[identifier] = {
+                            "code": str(
+                                payload.get("code") or type(exc).__name__
+                                if isinstance(payload, dict)
+                                else type(exc).__name__
+                            ),
+                            "message": str(exc),
+                        }
+                    raise
+            context.progress(3, 4, "Validation des capacités contrôleur")
+            if self.devices.get(identifier, require_connected=True) is None:
+                raise DeviceOperationError(
+                    "DEVICE_DISCONNECTED",
+                    "contrôleur débranché pendant le handshake",
+                )
+            updated = self._apply_handshake(identifier, handshake)
+            context.progress(4, 4, "Contrôleur OSYN prêt")
+            return {
+                "operation": "microcontrol.controller.connect",
+                "device_id": identifier,
+                "controller_ready": True,
+                "firmware_version": handshake.info.get("firmware_version"),
+                "capabilities": list(handshake.capabilities),
+                "stable_identity": updated.identifier,
+            }
+
+        return self._submit("microcontrol.controller.connect", job)
+
+    def recover_controller(self, identifier: str) -> JobRecord:
+        device = self.devices.get(identifier, require_connected=True)
+        if device is None:
+            raise DeviceOperationError("DEVICE_DISCONNECTED", "contrôleur déconnecté")
+        if DeviceCapability.MICROCONTROL not in device.capabilities:
+            raise DeviceOperationError(
+                "MAINTENANCE_UNAVAILABLE",
+                "MicroPython doit être validé avant la relance du contrôleur",
+            )
+
+        def job(context: JobContext) -> dict[str, Any]:
+            context.progress(1, 5, "Redémarrage MicroPython en mode maintenance")
+            with self.transport_ownership.reserve(
+                identifier,
+                context.job_id,
+                PicoTransportMode.MAINTENANCE,
+            ):
+                current = self.devices.get(identifier, require_connected=True)
+                if current is None:
+                    raise DeviceOperationError("DEVICE_DISCONNECTED", "contrôleur déconnecté")
+                reset_result = self.adapter.reset_runtime(current, context)
+            context.progress(2, 5, "Attente du firmware contrôleur")
+            context.sleep(self.recovery_delay)
+            with self.transport_ownership.reserve(
+                identifier,
+                context.job_id,
+                PicoTransportMode.CONTROLLER,
+            ):
+                current = self.devices.get(identifier, require_connected=True)
+                if current is None:
+                    raise DeviceOperationError("DEVICE_DISCONNECTED", "contrôleur déconnecté")
+                handshake = self.controller_client.handshake(current)
+            if reset_result.returncode:
+                reset_result = normalize_mpremote_cleanup(
+                    reset_result,
+                    evidence=lambda _value: True,
+                )
+            updated = self._apply_handshake(identifier, handshake)
+            context.progress(5, 5, "Contrôleur OSYN relancé")
+            return {
+                "operation": "microcontrol.controller.recover",
+                "device_id": identifier,
+                "controller_ready": True,
+                "stable_identity": updated.identifier,
+                "warnings": [
+                    warning.to_dict() for warning in reset_result.warnings
+                ],
+            }
+
+        return self._submit("microcontrol.controller.recover", job)
+
+    def hardware_test(self, identifier: str) -> JobRecord:
+        return self._controller_command(
+            identifier,
+            "microcontrol.controller.hardware_test",
+            PicoCommand.LED_BLINK,
+            {"count": 2, "interval_ms": 120},
+        )
+
+    def restart_controller(self, identifier: str) -> JobRecord:
+        return self._controller_command(
+            identifier,
+            "microcontrol.controller.restart",
+            PicoCommand.SYSTEM_REBOOT,
+            {},
+        )
+
     def _view(self, identifier: str) -> ControllerView:
         device = self.devices.get(identifier)
         if device is None:
             raise LookupError(identifier)
         validated = DeviceCapability.MICROCONTROL in device.capabilities
+        controller_ready = DeviceCapability.OSYN_CONTROLLER in device.capabilities
         candidate = DeviceCapability.MICROCONTROL_CANDIDATE in device.capabilities
         info = device.metadata.get("microcontrol", {})
         info = info if isinstance(info, dict) else {}
+        controller = device.metadata.get("controller", {})
+        controller = controller if isinstance(controller, dict) else {}
+        controller_info = controller.get("info", {})
+        controller_info = controller_info if isinstance(controller_info, dict) else {}
+        controller_health = controller.get("health", {})
+        controller_health = controller_health if isinstance(controller_health, dict) else {}
+        controller_capabilities = tuple(
+            str(value)
+            for value in controller.get("capabilities", ())
+            if isinstance(value, str)
+        )
         with self._lock:
             reconnects = self._reconnections.get(identifier, 0)
             errors = self._protocol_errors.get(identifier, 0)
+            controller_error = dict(self._controller_errors.get(identifier, {}))
         state = (
             "OFFLINE"
             if not device.connected
-            else "MICROPYTHON" if validated else "CANDIDATE" if candidate else "DETECTED"
+            else "OSYN_CONTROLLER_READY"
+            if controller_ready
+            else "INCOMPATIBLE"
+            if controller_error.get("code") in {
+                "INCOMPATIBLE_PROTOCOL",
+                "INCOMPATIBLE_CONTROLLER",
+                "WRONG_PROTOCOL",
+                "WRONG_VERSION",
+            }
+            else "ERROR"
+            if controller_error
+            else "MICROPYTHON"
+            if validated
+            else "CANDIDATE"
+            if candidate
+            else "DETECTED"
         )
         ports = device.endpoints.get("serial", ())
         mode = state
@@ -159,12 +334,17 @@ class MicrocontrolService:
             connected=device.connected,
             validated=validated,
             firmware=str(
-                info.get("controller_firmware")
+                controller_info.get("firmware_version")
+                or info.get("controller_firmware")
                 or ("OSYN Pico non installé" if validated else "À valider")
             ),
             connection="USB" if device.connected else "Aucune",
             health=(
-                "Maintenance MicroPython disponible"
+                str(controller_health.get("status") or "Sain")
+                if controller_ready
+                else str(controller_error.get("message"))
+                if controller_error
+                else "Maintenance MicroPython disponible"
                 if validated
                 else "Validation explicite disponible"
                 if candidate and device.connected
@@ -179,18 +359,27 @@ class MicrocontrolService:
                 "serial_number": device.serial_number,
                 "micro_python_version": info.get("firmware"),
                 "maintenance_warnings": info.get("warnings", ()),
-                "protocol_version": None,
-                "uptime": None,
-                "cpu_frequency": None,
-                "memory": None,
+                "controller_identity": controller_info.get("device_id"),
+                "protocol_version": controller_info.get("protocol_version"),
+                "uptime": controller_health.get("uptime_ms"),
+                "cpu_frequency": controller_health.get("cpu_frequency_hz"),
+                "memory": {
+                    "free": controller_health.get("memory_free"),
+                    "allocated": controller_health.get("memory_allocated"),
+                },
                 "reconnection_count": reconnects,
                 "protocol_errors": errors,
                 "stable_identity": device.identifier,
+                "transport_owner": self.transport_ownership.snapshot().get(identifier),
+                "last_controller_error": controller_error or None,
             },
             mode=mode,
-            modules=_controller_modules(mode),
-            hardware_test_supported=False,
-            restart_supported=False,
+            modules=_controller_modules(mode, controller_capabilities),
+            hardware_test_supported=(
+                controller_ready and "status_led" in controller_capabilities
+            ),
+            restart_supported=controller_ready,
+            controller_ready=controller_ready,
         )
 
     def _submit(
@@ -201,16 +390,91 @@ class MicrocontrolService:
             for record in self.runtime.jobs_manager.list()
         ):
             raise RuntimeError("une action Microcontrol est déjà en cours")
-        return self.runtime.submit_job(name, function, resources=(LogicalResource.PICO,))
+        return self.runtime.submit_job(
+            name,
+            function,
+            resources=(LogicalResource.PICO, LogicalResource.USB),
+        )
+
+    def _controller_command(
+        self,
+        identifier: str,
+        job_name: str,
+        command: PicoCommand,
+        payload: dict[str, Any],
+    ) -> JobRecord:
+        device = self.devices.get(identifier, require_connected=True)
+        if device is None:
+            raise DeviceOperationError("DEVICE_DISCONNECTED", "contrôleur déconnecté")
+        if DeviceCapability.OSYN_CONTROLLER not in device.capabilities:
+            raise DeviceOperationError(
+                "CONTROLLER_NOT_READY",
+                "le firmware contrôleur OSYN n'est pas validé",
+            )
+
+        def job(context: JobContext) -> dict[str, Any]:
+            context.progress(1, 2, "Commande contrôleur explicite")
+            with self.transport_ownership.reserve(
+                identifier,
+                context.job_id,
+                PicoTransportMode.CONTROLLER,
+            ):
+                current = self.devices.get(identifier, require_connected=True)
+                if current is None:
+                    raise DeviceOperationError("DEVICE_DISCONNECTED", "contrôleur déconnecté")
+                result = self.controller_client.request(current, command, payload)
+            context.progress(2, 2, "Commande contrôleur terminée")
+            return {
+                "operation": job_name,
+                "device_id": identifier,
+                "command": command.value,
+                "result": dict(result),
+            }
+
+        return self._submit(job_name, job)
+
+    def _apply_handshake(
+        self,
+        identifier: str,
+        handshake: ControllerHandshake,
+    ):
+        capabilities = {
+            DeviceCapability.MICROCONTROL,
+            DeviceCapability.OSYN_CONTROLLER,
+            DeviceCapability.RECONNECT,
+        }
+        if "status_led" in handshake.capabilities:
+            capabilities.add(DeviceCapability.STATUS_LED)
+        updated = self.devices.enhance(
+            identifier,
+            capabilities=capabilities,
+            state=DeviceState.READY,
+            metadata={"controller": handshake.to_dict()},
+        )
+        with self._lock:
+            self._controller_errors.pop(identifier, None)
+        return updated
 
 
-def _controller_modules(mode: str) -> tuple[ControllerModuleView, ...]:
+def _controller_modules(
+    mode: str,
+    capabilities: tuple[str, ...] = (),
+) -> tuple[ControllerModuleView, ...]:
     if mode == "OFFLINE":
         controller_state = "OFFLINE"
         controller_detail = "Contrôleur non connecté"
+    elif mode == "OSYN_CONTROLLER_READY":
+        controller_state = "AVAILABLE"
+        controller_detail = "Firmware contrôleur OSYN validé"
     elif mode == "MICROPYTHON":
         controller_state = "MAINTENANCE"
         controller_detail = "MicroPython disponible · firmware OSYN non installé"
+    elif mode == "INCOMPATIBLE":
+        controller_state = "ERROR"
+        controller_detail = "Firmware contrôleur incompatible"
+    elif mode == "ERROR":
+        controller_state = "ERROR"
+        controller_detail = "Handshake contrôleur en échec"
     elif mode == "CANDIDATE":
         controller_state = "CANDIDATE"
         controller_detail = "Validation MicroPython requise"
@@ -223,6 +487,12 @@ def _controller_modules(mode: str) -> tuple[ControllerModuleView, ...]:
             "Système / contrôleur",
             controller_state,
             controller_detail,
+        ),
+        ControllerModuleView(
+            "status_led",
+            "LED de statut",
+            "AVAILABLE" if "status_led" in capabilities else "UNAVAILABLE",
+            "Intégrée et validée" if "status_led" in capabilities else "Non déclarée",
         ),
         ControllerModuleView("cc1101_433", "CC1101 433 MHz", "UNAVAILABLE", "Non installé"),
         ControllerModuleView("cc1101_868", "CC1101 868/915 MHz", "UNAVAILABLE", "Non installé"),

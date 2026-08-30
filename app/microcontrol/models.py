@@ -8,13 +8,14 @@ from typing import Any, Mapping
 class ControllerCommand(str, Enum):
     """Versionable future OSYN Pico protocol surface."""
 
-    PING = "ping"
-    GET_INFO = "get_info"
-    GET_HEALTH = "get_health"
-    GET_CAPABILITIES = "get_capabilities"
-    REBOOT = "reboot"
-    CONFIG_GET = "config_get"
-    CONFIG_SET = "config_set"
+    PING = "system.ping"
+    GET_INFO = "system.get_info"
+    GET_HEALTH = "system.get_health"
+    GET_CAPABILITIES = "system.get_capabilities"
+    REBOOT = "system.reboot"
+    LED_GET = "led.get"
+    LED_SET = "led.set"
+    LED_BLINK = "led.blink"
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,6 +50,7 @@ class ControllerView:
     modules: tuple[ControllerModuleView, ...] = ()
     hardware_test_supported: bool = False
     restart_supported: bool = False
+    controller_ready: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -66,6 +68,7 @@ class ControllerView:
             "modules": [module.to_dict() for module in self.modules],
             "hardware_test_supported": self.hardware_test_supported,
             "restart_supported": self.restart_supported,
+            "controller_ready": self.controller_ready,
         }
 
 

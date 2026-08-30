@@ -23,6 +23,8 @@ class DeviceCapability(str, Enum):
     REMOTE_FILESYSTEM = "remote_filesystem"
     MICROCONTROL_CANDIDATE = "microcontrol_candidate"
     MICROCONTROL = "microcontrol"
+    OSYN_CONTROLLER = "osyn_controller"
+    STATUS_LED = "status_led"
     FILE_TRANSFER = "file_transfer"
     PYTHON_TRANSFER = "python_transfer"
     RUN_PYTHON = "run_python"

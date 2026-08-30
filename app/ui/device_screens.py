@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from tkinter import ttk
+from tkinter import messagebox, ttk
 
 from app.microcontrol.controller import MicrocontrolActionController
 from app.microcontrol.models import microcontrol_ui_state
@@ -99,6 +99,7 @@ class MicrocontrolScreen(ttk.Frame):
         name = str(current.get("name") or "Raspberry Pi Pico 2 W")
         connected = bool(current.get("connected", False))
         validated = bool(current.get("validated", False))
+        controller_ready = bool(current.get("controller_ready", False))
         self._name.configure(text=name)
         badge_state = "AVAILABLE" if connected else "UNAVAILABLE"
         badge_text = "CONNECTÉ" if connected else "HORS LIGNE"
@@ -146,6 +147,7 @@ class MicrocontrolScreen(ttk.Frame):
             self._actions,
             text="Test matériel",
             style="Accent.TButton",
+            command=lambda: self._hardware_test(identifier),
         )
         hardware_test.pack(side="left", padx=(0, 6))
         if "hardware_test" not in ui_state.primary_actions:
@@ -154,6 +156,7 @@ class MicrocontrolScreen(ttk.Frame):
             self._actions,
             text="Redémarrer",
             style="Touch.TButton",
+            command=lambda: self._restart_controller(identifier),
         )
         restart.pack(side="left", padx=(0, 6))
         if "restart" not in ui_state.primary_actions:
@@ -170,10 +173,18 @@ class MicrocontrolScreen(ttk.Frame):
             style="Active.Touch.TButton" if self._advanced_open else "Touch.TButton",
             command=self._toggle_advanced,
         ).pack(side="left")
-        self._render_advanced(identifier, connected, validated, can_reconnect)
+        self._render_advanced(
+            identifier,
+            connected,
+            validated,
+            controller_ready,
+            can_reconnect,
+        )
         self._message.configure(
             text=(
-                "Contrôleur connecté · commandes matérielles indisponibles avant firmware OSYN."
+                "Contrôleur OSYN prêt · commandes matérielles structurées disponibles."
+                if controller_ready
+                else "Contrôleur connecté · commandes matérielles indisponibles avant firmware OSYN."
                 if validated
                 else "Contrôleur détecté · aucune commande envoyée automatiquement."
                 if connected
@@ -186,6 +197,7 @@ class MicrocontrolScreen(ttk.Frame):
         identifier: str,
         connected: bool,
         validated: bool,
+        controller_ready: bool,
         can_reconnect: bool,
     ) -> None:
         clear_children(self._advanced)
@@ -197,34 +209,40 @@ class MicrocontrolScreen(ttk.Frame):
             self._advanced,
             text="MAINTENANCE / DÉVELOPPEUR",
             style="CardMeta.TLabel",
-        ).pack(side="left", padx=(0, 10))
+        ).grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 5))
+        buttons: list[tuple[str, Callable[[], None]]] = []
+        if identifier and connected and not controller_ready:
+            buttons.append(
+                ("Détecter firmware OSYN", lambda: self._connect_controller(identifier))
+            )
         if identifier and connected and not validated and can_reconnect:
-            ttk.Button(
-                self._advanced,
-                text="Valider MicroPython",
-                style="Touch.TButton",
-                command=lambda: self._reconnect(identifier),
-            ).pack(side="left", padx=(0, 5))
+            buttons.append(("Valider MicroPython", lambda: self._reconnect(identifier)))
         if identifier and validated:
-            ttk.Button(
-                self._advanced,
-                text="Fichiers appareil",
-                style="Touch.TButton",
-                command=lambda: self.open_files(identifier),
-            ).pack(side="left", padx=(0, 5))
+            buttons.extend(
+                (
+                    ("Fichiers appareil", lambda: self.open_files(identifier)),
+                    ("Relancer contrôleur", lambda: self._recover_controller(identifier)),
+                )
+            )
         if identifier:
+            buttons.append(("Appareils / console", lambda: self.open_device(identifier)))
+        buttons.append(("Diagnostics développeur", self._show_diagnostics))
+        for index, (label, command) in enumerate(buttons):
+            column = index % 4
+            row = 1 + index // 4
+            self._advanced.columnconfigure(column, weight=1, uniform="maintenance")
             ttk.Button(
                 self._advanced,
-                text="Appareils / console",
+                text=label,
                 style="Touch.TButton",
-                command=lambda: self.open_device(identifier),
-            ).pack(side="left", padx=(0, 5))
-        ttk.Button(
-            self._advanced,
-            text="Diagnostics développeur",
-            style="Touch.TButton",
-            command=self._show_diagnostics,
-        ).pack(side="left")
+                command=command,
+            ).grid(
+                row=row,
+                column=column,
+                sticky="ew",
+                padx=(0 if column == 0 else 3, 0),
+                pady=(0 if row == 1 else 4, 0),
+            )
 
     def _toggle_advanced(self) -> None:
         self._advanced_open = not self._advanced_open
@@ -241,6 +259,56 @@ class MicrocontrolScreen(ttk.Frame):
                 self.request_refresh()
         except Exception as exc:
             self._message.configure(text=f"Connexion impossible · {exc}")
+
+    def _connect_controller(self, identifier: str) -> None:
+        if self.actions is None:
+            return
+        try:
+            result = self.actions.connect_controller(identifier)
+            self._message.configure(text=f"Handshake OSYN en cours · #{result.id[:8].upper()}")
+            if self.request_refresh is not None:
+                self.request_refresh()
+        except Exception as exc:
+            self._message.configure(text=f"Firmware OSYN indisponible · {exc}")
+
+    def _hardware_test(self, identifier: str) -> None:
+        if self.actions is None or not identifier:
+            return
+        try:
+            result = self.actions.hardware_test(identifier)
+            self._message.configure(text=f"Test LED soumis · #{result.id[:8].upper()}")
+            if self.request_refresh is not None:
+                self.request_refresh()
+        except Exception as exc:
+            self._message.configure(text=f"Test matériel impossible · {exc}")
+
+    def _recover_controller(self, identifier: str) -> None:
+        if self.actions is None or not identifier:
+            return
+        try:
+            result = self.actions.recover_controller(identifier)
+            self._message.configure(text=f"Relance maintenance soumise · #{result.id[:8].upper()}")
+            if self.request_refresh is not None:
+                self.request_refresh()
+        except Exception as exc:
+            self._message.configure(text=f"Relance impossible · {exc}")
+
+    def _restart_controller(self, identifier: str) -> None:
+        if self.actions is None or not identifier:
+            return
+        if not messagebox.askyesno(
+            "Redémarrer le contrôleur ?",
+            "Le Pico sera momentanément indisponible puis devra se reconnecter.",
+            parent=self,
+        ):
+            return
+        try:
+            result = self.actions.restart_controller(identifier)
+            self._message.configure(text=f"Redémarrage soumis · #{result.id[:8].upper()}")
+            if self.request_refresh is not None:
+                self.request_refresh()
+        except Exception as exc:
+            self._message.configure(text=f"Redémarrage impossible · {exc}")
 
     def _show_details(self) -> None:
         module_rows = tuple(

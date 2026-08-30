@@ -416,6 +416,18 @@ class MpremoteFilesystem:
             result.warnings,
         )
 
+    def reset_runtime(
+        self,
+        device: DeviceRecord,
+        context: JobContext | None = None,
+    ) -> CommandResult:
+        """Request a MicroPython reset; controller handshake proves recovery later."""
+
+        result = self._run_raw(self._command(device, "reset"), context)
+        if result.returncode and not _is_cleanup_only_eproto(result):
+            raise _command_failure(result)
+        return result
+
     def _run_raw(
         self,
         argv: tuple[str, ...],

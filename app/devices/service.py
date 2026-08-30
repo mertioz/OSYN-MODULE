@@ -12,6 +12,7 @@ from app.devices.filesystems import (
     TransferResult,
 )
 from app.devices.models import DeviceCapability
+from app.microcontrol.ownership import PicoTransportCoordinator, PicoTransportMode
 from app.runtime.jobs import JobContext
 from app.runtime.models import JobRecord, LogicalResource
 from app.runtime.service import RuntimeService
@@ -20,9 +21,16 @@ from app.runtime.service import RuntimeService
 class DeviceFilesystemService:
     """Async device file operations with a small shared UI cache."""
 
-    def __init__(self, runtime: RuntimeService, router: DeviceFilesystemRouter) -> None:
+    def __init__(
+        self,
+        runtime: RuntimeService,
+        router: DeviceFilesystemRouter,
+        *,
+        transport_ownership: PicoTransportCoordinator | None = None,
+    ) -> None:
         self.runtime = runtime
         self.router = router
+        self.transport_ownership = transport_ownership or PicoTransportCoordinator()
         self._listings: dict[str, DeviceDirectory] = {}
         self._lock = threading.RLock()
 
@@ -65,10 +73,15 @@ class DeviceFilesystemService:
     def submit_list(self, identifier: str, path: str = "/") -> JobRecord:
         def job(context: JobContext) -> dict[str, Any]:
             context.progress(1, 3, "Connexion au stockage de l'appareil")
-            device, adapter = self.router.adapter_for(identifier)
-            context.check_cancelled()
-            listing = adapter.list(device, path, context)
-            self._ensure_connected(identifier)
+            with self.transport_ownership.reserve(
+                identifier,
+                context.job_id,
+                PicoTransportMode.MAINTENANCE,
+            ):
+                device, adapter = self.router.adapter_for(identifier)
+                context.check_cancelled()
+                listing = adapter.list(device, path, context)
+                self._ensure_connected(identifier)
             with self._lock:
                 self._listings[identifier] = listing
             context.progress(3, 3, "Dossier de l'appareil chargé")
@@ -93,16 +106,21 @@ class DeviceFilesystemService:
         source = Path(local_path)
 
         def job(context: JobContext) -> dict[str, Any]:
-            device, adapter = self.router.adapter_for(identifier)
-            if required_capability not in device.capabilities:
-                raise DeviceOperationError(
-                    "ACTION_UNSUPPORTED",
-                    "le transfert demandé n'est pas validé pour cet appareil",
-                )
-            context.progress(1, 3, "Envoi explicite vers l'appareil")
-            transfer = adapter.upload(device, source, remote_path, context)
-            written, warnings = _transfer_values(transfer)
-            self._ensure_connected(identifier)
+            with self.transport_ownership.reserve(
+                identifier,
+                context.job_id,
+                PicoTransportMode.MAINTENANCE,
+            ):
+                device, adapter = self.router.adapter_for(identifier)
+                if required_capability not in device.capabilities:
+                    raise DeviceOperationError(
+                        "ACTION_UNSUPPORTED",
+                        "le transfert demandé n'est pas validé pour cet appareil",
+                    )
+                context.progress(1, 3, "Envoi explicite vers l'appareil")
+                transfer = adapter.upload(device, source, remote_path, context)
+                written, warnings = _transfer_values(transfer)
+                self._ensure_connected(identifier)
             context.progress(3, 3, "Fichier envoyé")
             return {
                 "operation": "device.files.upload",
@@ -121,11 +139,16 @@ class DeviceFilesystemService:
         target = Path(local_path)
 
         def job(context: JobContext) -> dict[str, Any]:
-            device, adapter = self.router.adapter_for(identifier)
-            context.progress(1, 3, "Téléchargement explicite depuis l'appareil")
-            transfer = adapter.download(device, remote_path, target, context)
-            written, warnings = _transfer_values(transfer)
-            self._ensure_connected(identifier)
+            with self.transport_ownership.reserve(
+                identifier,
+                context.job_id,
+                PicoTransportMode.MAINTENANCE,
+            ):
+                device, adapter = self.router.adapter_for(identifier)
+                context.progress(1, 3, "Téléchargement explicite depuis l'appareil")
+                transfer = adapter.download(device, remote_path, target, context)
+                written, warnings = _transfer_values(transfer)
+                self._ensure_connected(identifier)
             context.progress(3, 3, "Fichier téléchargé")
             return {
                 "operation": "device.files.download",
@@ -141,16 +164,21 @@ class DeviceFilesystemService:
         source = Path(local_path)
 
         def job(context: JobContext) -> dict[str, Any]:
-            device, adapter = self.router.adapter_for(identifier)
-            if DeviceCapability.RUN_PYTHON not in device.capabilities:
-                raise DeviceOperationError(
-                    "ACTION_UNSUPPORTED",
-                    "l'exécution Python n'est pas validée pour cet appareil",
-                )
-            context.progress(1, 2, "Exécution explicite sur le contrôleur")
-            execution = adapter.run_python(device, source, context)
-            output, warnings = _execution_values(execution)
-            self._ensure_connected(identifier)
+            with self.transport_ownership.reserve(
+                identifier,
+                context.job_id,
+                PicoTransportMode.MAINTENANCE,
+            ):
+                device, adapter = self.router.adapter_for(identifier)
+                if DeviceCapability.RUN_PYTHON not in device.capabilities:
+                    raise DeviceOperationError(
+                        "ACTION_UNSUPPORTED",
+                        "l'exécution Python n'est pas validée pour cet appareil",
+                    )
+                context.progress(1, 2, "Exécution explicite sur le contrôleur")
+                execution = adapter.run_python(device, source, context)
+                output, warnings = _execution_values(execution)
+                self._ensure_connected(identifier)
             context.progress(2, 2, "Exécution terminée")
             return {
                 "operation": "device.python.run",

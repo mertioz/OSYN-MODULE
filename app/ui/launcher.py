@@ -9,6 +9,7 @@ from app.devices.controller import DeviceActionController
 from app.devices.filesystems import DeviceFilesystemRouter
 from app.devices.service import DeviceFilesystemService
 from app.microcontrol.controller import MicrocontrolActionController
+from app.microcontrol.ownership import PicoTransportCoordinator
 from app.microcontrol.service import MicrocontrolService
 from app.runtime.service import RuntimeService
 from app.network.controller import NetworkActionController
@@ -65,14 +66,24 @@ def launch_ui(
     network_actions = NetworkActionController(network_service)
     usb_handlers = USBHandlerRegistry()
     usb_handlers.register(ProfileUSBHandler(config.hardware.profiles))
-    usb_service = USBService(runtime, handlers=usb_handlers)
+    pico_transport = PicoTransportCoordinator()
+    usb_service = USBService(
+        runtime,
+        handlers=usb_handlers,
+        transport_ownership=pico_transport,
+    )
     usb_actions = USBActionController(usb_service)
     device_filesystems = DeviceFilesystemService(
         runtime,
         DeviceFilesystemRouter(usb_service.devices),
+        transport_ownership=pico_transport,
     )
     device_actions = DeviceActionController(device_filesystems)
-    microcontrol_service = MicrocontrolService(runtime, usb_service.devices)
+    microcontrol_service = MicrocontrolService(
+        runtime,
+        usb_service.devices,
+        transport_ownership=pico_transport,
+    )
     microcontrol_actions = MicrocontrolActionController(microcontrol_service)
     wireless_service = WirelessService(usb_service.devices)
     usb_service.start()
