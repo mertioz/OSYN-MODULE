@@ -9,9 +9,11 @@ def _run_vcgencmd(command):
             capture_output=True,
             text=True,
             check=True,
+            timeout=2.0,
+            shell=False,
         )
         return result.stdout.strip()
-    except (subprocess.CalledProcessError, FileNotFoundError):
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
         return "indisponible"
 
 

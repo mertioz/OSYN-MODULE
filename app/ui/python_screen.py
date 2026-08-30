@@ -14,7 +14,7 @@ from app.python_runner.runner import (
     RunnerError,
 )
 from app.ui.components import StatusBadge
-from app.ui.design import ACCENT, MUTED, RED, SURFACE_ALT, TEXT_SOFT
+from app.ui.design import ACCENT, MUTED, RED, SURFACE_ALT
 from app.ui.viewmodels import UISnapshot
 from app.ui.virtual_keyboard import KeyboardSpec, TouchInputDialog
 
@@ -40,6 +40,18 @@ class PythonWorkspaceLayout:
 class ExecutionControls:
     run_enabled: bool
     stop_enabled: bool
+
+
+@dataclass(frozen=True, slots=True)
+class PythonUIState:
+    file_tools_open: bool = False
+    advanced_open: bool = False
+
+    def toggle_files(self) -> PythonUIState:
+        return PythonUIState(not self.file_tools_open, False)
+
+    def toggle_advanced(self) -> PythonUIState:
+        return PythonUIState(False, not self.advanced_open)
 
 
 def python_workspace_layout(
@@ -113,6 +125,7 @@ class PythonScreen(ttk.Frame):
         self._autoscroll = tk.BooleanVar(value=True)
         self._cwd = tk.StringVar(value=self.runner.settings.working_directory or "")
         self._arguments = tk.StringVar()
+        self._ui_state = PythonUIState()
         self.columnconfigure(0, weight=1)
         self.rowconfigure(3, weight=1)
         self._build_toolbar()
@@ -165,30 +178,29 @@ class PythonScreen(ttk.Frame):
     def _build_toolbar(self) -> None:
         toolbar = ttk.Frame(self, style="Root.TFrame")
         toolbar.grid(row=0, column=0, sticky="ew", pady=(0, 4))
-        actions = (
-            ("Nouveau", self._new_document, "Touch.TButton"),
-            ("Ouvrir", self._open_document, "Touch.TButton"),
-            ("Enregistrer", self._save_document, "Touch.TButton"),
-            ("Sous…", self._save_as, "Touch.TButton"),
-        )
-        for index, (label, command, style) in enumerate(actions):
-            ttk.Button(toolbar, text=label, style=style, command=command).grid(
-                row=0, column=index, padx=(0, 5)
-            )
-        ttk.Separator(toolbar, orient="vertical", style="OSYN.TSeparator").grid(
-            row=0, column=4, sticky="ns", padx=(3, 8)
-        )
+        toolbar.columnconfigure(6, weight=1)
+        ttk.Button(
+            toolbar, text="Enregistrer", style="Touch.TButton", command=self._save_document
+        ).grid(row=0, column=0, padx=(0, 5))
         self._run_button = ttk.Button(
-            toolbar, text="▶ Exécuter", style="Accent.TButton", command=self._run_script
+            toolbar, text="▶ Run", style="Accent.TButton", command=self._run_script
         )
-        self._run_button.grid(row=0, column=5, padx=(0, 5))
+        self._run_button.grid(row=0, column=1, padx=(0, 5))
         self._stop_button = ttk.Button(
             toolbar, text="■ Stop", style="Touch.TButton", command=self._stop_script
         )
-        self._stop_button.grid(row=0, column=6, padx=(0, 5))
+        self._stop_button.grid(row=0, column=2, padx=(0, 12))
+        self._files_button = ttk.Button(
+            toolbar, text="Fichiers…", style="Touch.TButton", command=self._toggle_file_tools
+        )
+        self._files_button.grid(row=0, column=3, padx=(0, 5))
+        self._advanced_button = ttk.Button(
+            toolbar, text="Avancé", style="Touch.TButton", command=self._toggle_advanced
+        )
+        self._advanced_button.grid(row=0, column=4, padx=(0, 5))
         ttk.Button(
-            toolbar, text="Effacer console", style="Touch.TButton", command=self._clear_console
-        ).grid(row=0, column=7)
+            toolbar, text="Effacer sortie", style="Touch.TButton", command=self._clear_console
+        ).grid(row=0, column=5)
 
     def _build_metadata(self) -> None:
         metadata = ttk.Frame(self, style="Root.TFrame")
@@ -202,8 +214,28 @@ class PythonScreen(ttk.Frame):
         self._state.grid(row=0, column=2, sticky="e")
 
     def _build_run_options(self) -> None:
-        options = ttk.Frame(self, style="Root.TFrame")
-        options.grid(row=2, column=0, sticky="ew", pady=(0, 5))
+        disclosure = ttk.Frame(self, style="Root.TFrame")
+        disclosure.grid(row=2, column=0, sticky="ew", pady=(0, 5))
+        disclosure.columnconfigure(0, weight=1)
+        self._file_options = ttk.Frame(disclosure, style="Surface.TFrame", padding=(8, 5))
+        self._file_options.grid(row=0, column=0, sticky="ew")
+        for index, (label, command) in enumerate(
+            (
+                ("Nouveau", self._new_document),
+                ("Ouvrir", self._open_document),
+                ("Enregistrer sous…", self._save_as),
+            )
+        ):
+            ttk.Button(
+                self._file_options,
+                text=label,
+                style="Touch.TButton",
+                command=command,
+            ).pack(side="left", padx=(0, 5))
+        self._file_options.grid_remove()
+        options = ttk.Frame(disclosure, style="Surface.TFrame", padding=(8, 5))
+        self._advanced_options = options
+        options.grid(row=0, column=0, sticky="ew")
         options.columnconfigure(1, weight=3)
         options.columnconfigure(3, weight=2)
         ttk.Label(options, text="Arguments", style="ScreenMeta.TLabel").grid(
@@ -227,11 +259,22 @@ class PythonScreen(ttk.Frame):
         ttk.Button(
             options, text="…", width=3, style="Touch.TButton", command=self._choose_cwd
         ).grid(row=0, column=4)
+        limits = self.runner.settings
+        ttk.Label(
+            options,
+            text=(
+                f"Timeout {limits.timeout_seconds:g}s · CPU {limits.cpu_time_seconds or '—'}s · "
+                f"RAM {limits.memory_limit_mb or '—'} Mio · processus {limits.process_limit or '—'} · "
+                f"descripteurs {limits.file_descriptor_limit or '—'}"
+            ),
+            style="Muted.Surface.TLabel",
+        ).grid(row=1, column=0, columnspan=5, sticky="w", pady=(5, 0))
+        self._advanced_options.grid_remove()
 
     def _build_workspace(self) -> None:
-        workspace = ttk.Panedwindow(self, orient="horizontal")
+        workspace = ttk.Panedwindow(self, orient="horizontal", style="OSYN.TPanedwindow")
         workspace.grid(row=3, column=0, sticky="nsew")
-        editor_panel = ttk.Frame(workspace, style="Card.TFrame", padding=(1, 1))
+        editor_panel = ttk.Frame(workspace, style="Code.TFrame", padding=(1, 1))
         editor_panel.rowconfigure(0, weight=1)
         editor_panel.columnconfigure(1, weight=1)
         self._editor = tk.Text(
@@ -241,12 +284,8 @@ class PythonScreen(ttk.Frame):
             autoseparators=True,
             wrap="none",
             tabs=("2c",),
-            background="#0B1016",
-            foreground=TEXT_SOFT,
-            insertbackground=ACCENT,
-            selectbackground="#123342",
-            selectforeground="#F4F7FA",
             relief="flat",
+            highlightthickness=1,
             font=("TkFixedFont", 10),
             padx=8,
             pady=7,
@@ -259,7 +298,10 @@ class PythonScreen(ttk.Frame):
             style="OSYN.Vertical.TScrollbar",
         )
         editor_x = ttk.Scrollbar(
-            editor_panel, orient="horizontal", command=self._editor.xview
+            editor_panel,
+            orient="horizontal",
+            command=self._editor.xview,
+            style="OSYN.Horizontal.TScrollbar",
         )
         self._editor.configure(
             yscrollcommand=lambda first, last: self._editor_scrolled(
@@ -302,16 +344,15 @@ class PythonScreen(ttk.Frame):
             wraplength=370,
         )
         self._command.grid(row=1, column=0, sticky="ew", pady=(2, 4))
+        self._command.grid_remove()
         console_frame = ttk.Frame(console_panel, style="Card.TFrame")
         console_frame.grid(row=2, column=0, sticky="nsew")
         console_frame.rowconfigure(0, weight=1)
         console_frame.columnconfigure(0, weight=1)
         self._console = tk.Text(
             console_frame,
-            background="#080C11",
-            foreground=TEXT_SOFT,
-            selectbackground="#123342",
             relief="flat",
+            highlightthickness=1,
             wrap="word",
             font=("TkFixedFont", 9),
             padx=8,
@@ -332,7 +373,7 @@ class PythonScreen(ttk.Frame):
         ttk.Checkbutton(
             console_panel, text="Défilement auto", variable=self._autoscroll
         ).grid(row=3, column=0, sticky="w", pady=(3, 0))
-        notebook.add(console_panel, text="Console")
+        notebook.add(console_panel, text="Output")
 
         history_panel = ttk.Frame(notebook, style="Card.TFrame", padding=(3, 3))
         history_panel.rowconfigure(0, weight=1)
@@ -361,9 +402,40 @@ class PythonScreen(ttk.Frame):
         self._history.grid(row=0, column=0, sticky="nsew")
         history_y.grid(row=0, column=1, sticky="ns")
         notebook.add(history_panel, text="Historique")
+        notebook.hide(history_panel)
+        self._notebook = notebook
+        self._history_panel = history_panel
 
         workspace.add(editor_panel, weight=3)
         workspace.add(right, weight=2)
+
+    def _toggle_file_tools(self) -> None:
+        self._ui_state = self._ui_state.toggle_files()
+        self._sync_disclosure()
+
+    def _toggle_advanced(self) -> None:
+        self._ui_state = self._ui_state.toggle_advanced()
+        self._sync_disclosure()
+
+    def _sync_disclosure(self) -> None:
+        if self._ui_state.file_tools_open:
+            self._file_options.grid()
+        else:
+            self._file_options.grid_remove()
+        if self._ui_state.advanced_open:
+            self._advanced_options.grid()
+            self._command.grid()
+            self._notebook.add(self._history_panel, text="Historique")
+        else:
+            self._advanced_options.grid_remove()
+            self._command.grid_remove()
+            self._notebook.hide(self._history_panel)
+        self._files_button.configure(
+            style="Active.Touch.TButton" if self._ui_state.file_tools_open else "Touch.TButton"
+        )
+        self._advanced_button.configure(
+            style="Active.Touch.TButton" if self._ui_state.advanced_open else "Touch.TButton"
+        )
 
     def _new_document(self) -> None:
         if not self._confirm_replace_document():

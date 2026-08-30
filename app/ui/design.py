@@ -88,7 +88,7 @@ class ShellLayout:
         return self.dock_item_width >= 120 and self.dock_height >= MIN_TOUCH_TARGET
 
 
-def shell_layout(width: int = WINDOW_WIDTH, height: int = WINDOW_HEIGHT, dock_items: int = 6) -> ShellLayout:
+def shell_layout(width: int = WINDOW_WIDTH, height: int = WINDOW_HEIGHT, dock_items: int = 5) -> ShellLayout:
     if width < 1 or height < 1 or dock_items < 1:
         raise ValueError("dimensions de layout invalides")
     available = width - (DOCK_SIDE_MARGIN * 2) - (DOCK_GAP * (dock_items - 1))

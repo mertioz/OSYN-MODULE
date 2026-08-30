@@ -58,6 +58,7 @@ def install_rounded_button_style(
     pressed: str,
     disabled: str,
     border: str,
+    focus_border: str | None = None,
     radius: int = 10,
 ) -> None:
     generation = int(getattr(root, "_osyn_rounded_generation", 0)) + 1
@@ -69,6 +70,7 @@ def install_rounded_button_style(
         _rounded_image(root, active, border, radius),
         _rounded_image(root, pressed, border, radius),
         _rounded_image(root, disabled, border, radius),
+        _rounded_image(root, normal, focus_border or border, radius),
     )
     style.element_create(
         element,
@@ -77,6 +79,7 @@ def install_rounded_button_style(
         ("disabled", images[3]),
         ("pressed", images[2]),
         ("active", images[1]),
+        ("focus", images[4]),
         border=(radius, radius, radius, radius),
         sticky="nsew",
     )

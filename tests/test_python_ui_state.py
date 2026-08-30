@@ -1,10 +1,22 @@
 import unittest
 
 from app.python_runner.runner import ExecutionState
-from app.ui.python_screen import execution_controls, python_workspace_layout
+from app.ui.python_screen import PythonUIState, execution_controls, python_workspace_layout
 
 
 class PythonUIStateTests(unittest.TestCase):
+    def test_beginner_view_hides_file_tools_and_advanced_controls(self):
+        state = PythonUIState()
+
+        self.assertFalse(state.file_tools_open)
+        self.assertFalse(state.advanced_open)
+        self.assertEqual(state.toggle_files(), PythonUIState(True, False))
+        self.assertEqual(state.toggle_advanced(), PythonUIState(False, True))
+
+    def test_progressive_disclosure_keeps_only_one_secondary_panel_open(self):
+        state = PythonUIState(True, False).toggle_advanced()
+
+        self.assertEqual(state, PythonUIState(False, True))
     def test_1024x600_content_keeps_editor_and_console_usable(self):
         layout = python_workspace_layout()
 

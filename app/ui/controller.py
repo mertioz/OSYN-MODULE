@@ -24,13 +24,40 @@ class RefreshResult:
         return self.snapshot is not None and self.error is None
 
 
+@dataclass(frozen=True, slots=True)
+class SnapshotDiff:
+    changed: frozenset[str]
+
+    def has_any(self, *fields: str) -> bool:
+        return bool(self.changed.intersection(fields))
+
+
+def diff_snapshots(previous: UISnapshot | None, current: UISnapshot) -> SnapshotDiff:
+    if previous is None:
+        return SnapshotDiff(
+            frozenset(current.__dataclass_fields__.keys())
+        )
+    changed = frozenset(
+        name
+        for name in current.__dataclass_fields__
+        if getattr(previous, name) != getattr(current, name)
+    )
+    return SnapshotDiff(changed)
+
+
 class RefreshController:
     """Runs at most one data refresh away from Tk's main thread."""
 
-    def __init__(self, loader: SnapshotLoader) -> None:
+    def __init__(
+        self,
+        loader: SnapshotLoader,
+        *,
+        invalidator: Callable[[], None] | None = None,
+    ) -> None:
         if not callable(loader):
             raise TypeError("loader doit etre appelable")
         self._loader = loader
+        self._invalidator = invalidator
         self._executor = ThreadPoolExecutor(
             max_workers=1,
             thread_name_prefix="osyn-ui-refresh",
@@ -38,6 +65,7 @@ class RefreshController:
         self._results: queue.Queue[RefreshResult] = queue.Queue(maxsize=1)
         self._lock = threading.Lock()
         self._pending = False
+        self._rerun_requested = False
         self._closed = False
 
     @property
@@ -50,9 +78,15 @@ class RefreshController:
         with self._lock:
             return self._closed
 
-    def request_refresh(self) -> bool:
+    def request_refresh(self, *, invalidate: bool = False) -> bool:
+        if invalidate and self._invalidator is not None:
+            self._invalidator()
         with self._lock:
-            if self._closed or self._pending:
+            if self._closed:
+                return False
+            if self._pending:
+                if invalidate:
+                    self._rerun_requested = True
                 return False
             self._pending = True
         try:
@@ -93,8 +127,14 @@ class RefreshController:
                 pass
             self._results.put_nowait(result)
         finally:
+            rerun = False
             with self._lock:
                 self._pending = False
+                if self._rerun_requested and not self._closed:
+                    self._rerun_requested = False
+                    rerun = True
+            if rerun:
+                self.request_refresh()
 
     def close(self, *, wait: bool = True) -> None:
         with self._lock:

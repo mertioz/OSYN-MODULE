@@ -156,10 +156,11 @@ Effectuer ensuite ce parcours tactile, dans l'ordre :
 
 1. confirmer que **Home** apparaît directement, sans bureau Linux, panel ou
    curseur, et que l'écran couvre exactement 1024×600 sans clipping ;
-2. toucher successivement **Files**, **Python**, **Network**, **Wireless**,
-   **USB** et **Settings**, puis toucher le logo **OSYN** pour revenir au Home ;
+2. toucher successivement **Files**, **Python**, **Network**, **Appareils** et
+   **Plus**, puis ouvrir **Wireless**, **Microcontrol** et **Settings** depuis
+   Plus; toucher le logo **OSYN** pour revenir au Home ;
 3. confirmer visuellement les coins arrondis et les états pressé, sélectionné et
-   désactivé sur Home, Files, Network, USB et Settings ;
+   désactivé sur Home, Files, Network, Appareils et Settings ;
 4. dans **Files**, toucher **Root**, ouvrir `/etc` puis `/proc`, tester **Back**,
    **Up** et **Home**, afficher les détails d'un fichier et d'un lien symbolique,
    puis ouvrir `/root` et confirmer l'état propre `Permission refusée` ;
@@ -175,7 +176,7 @@ Effectuer ensuite ce parcours tactile, dans l'ordre :
    `Connecter` lorsqu'il est déconnecté et `Connecté`/Déconnecter lorsqu'il est
    connecté, puis contrôler la vue **Détails** ;
 8. brancher un périphérique USB connu et confirmer son apparition automatique
-   sous deux secondes. Ouvrir **Détails** et relever VID/PID, numéro de série,
+   avec un toast. Toucher le toast, ouvrir **Détails** dans Appareils et relever VID/PID, numéro de série,
    classes, interfaces, driver, nœuds `/dev` et badges de capacité ;
 9. pour un périphérique CDC/TTY documenté, ouvrir **Console série**, choisir son
    TTY, son baudrate et son format, toucher **Connecter**, envoyer uniquement une

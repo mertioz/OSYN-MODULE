@@ -5,6 +5,11 @@ import os
 
 from app.application import OSYNApplication
 from app.configuration import OSYNConfig
+from app.devices.controller import DeviceActionController
+from app.devices.filesystems import DeviceFilesystemRouter
+from app.devices.service import DeviceFilesystemService
+from app.microcontrol.controller import MicrocontrolActionController
+from app.microcontrol.service import MicrocontrolService
 from app.runtime.service import RuntimeService
 from app.network.controller import NetworkActionController
 from app.network.service import NetworkService
@@ -16,6 +21,7 @@ from app.ui.preferences import UISettingsStore
 from app.usb.controller import USBActionController
 from app.usb.handlers import ProfileUSBHandler, USBHandlerRegistry
 from app.usb.service import USBService
+from app.wireless.service import WirelessService
 
 
 class UIUnavailableError(RuntimeError):
@@ -61,14 +67,31 @@ def launch_ui(
     usb_handlers.register(ProfileUSBHandler(config.hardware.profiles))
     usb_service = USBService(runtime, handlers=usb_handlers)
     usb_actions = USBActionController(usb_service)
+    device_filesystems = DeviceFilesystemService(
+        runtime,
+        DeviceFilesystemRouter(usb_service.devices),
+    )
+    device_actions = DeviceActionController(device_filesystems)
+    microcontrol_service = MicrocontrolService(runtime, usb_service.devices)
+    microcontrol_actions = MicrocontrolActionController(microcontrol_service)
+    wireless_service = WirelessService(usb_service.devices)
+    usb_service.start()
     provider = OSYNUIDataProvider(
         application,
         runtime,
         network_provider=network_service.snapshot,
         usb_provider=usb_service.snapshot,
         battery_provider=lambda: read_battery_status().to_dict(),
+        devices_provider=usb_service.devices.snapshot,
+        device_files_provider=device_filesystems.snapshot,
+        microcontrol_provider=microcontrol_service.snapshot,
+        wireless_provider=wireless_service.snapshot,
+        activity_provider=runtime.ui_activity,
     )
-    controller = RefreshController(provider.load)
+    controller = RefreshController(
+        provider.load,
+        invalidator=provider.invalidate_dynamic,
+    )
     python_runner = PythonRunner(config.python_runner, event_bus=runtime.events_bus)
     settings_store = UISettingsStore()
     ui_settings = settings_store.load()
@@ -82,6 +105,9 @@ def launch_ui(
                 hide_cursor=hide_cursor,
                 network_actions=network_actions,
                 usb_actions=usb_actions,
+                device_actions=device_actions,
+                microcontrol_actions=microcontrol_actions,
+                event_bus=runtime.events_bus,
                 settings_store=settings_store,
                 ui_settings=ui_settings,
                 python_runner=python_runner,

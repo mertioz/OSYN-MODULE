@@ -116,6 +116,18 @@ class RuntimeService:
             "storage_error": storage_error,
         }
 
+    def ui_activity(self, limit: int = 20) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Fast in-memory activity for the UI; avoids periodic SQLite reads."""
+
+        if limit < 1:
+            raise ValueError("limit doit etre positif")
+        jobs = self.jobs_manager.list(limit)
+        events = self.events_bus.snapshot(limit)
+        return (
+            {"jobs": [job.to_dict() for job in jobs]},
+            {"events": [event.to_dict() for event in events]},
+        )
+
     def purge_jobs(self) -> dict[str, Any]:
         try:
             removed = self.store.purge_jobs()

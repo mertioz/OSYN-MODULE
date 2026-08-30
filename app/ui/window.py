@@ -2,21 +2,25 @@ from __future__ import annotations
 
 import time
 import tkinter as tk
+import queue
 from datetime import datetime
 from pathlib import Path
 from tkinter import ttk
 from typing import Any
 
 from app.filesystem.explorer import FileExplorer, FileExplorerError
+from app.devices.controller import DeviceActionController
+from app.microcontrol.controller import MicrocontrolActionController
 from app.network.controller import NetworkActionController
 from app.python_runner.runner import PythonRunner
 from app.ui.appliance_screens import (
     FilesScreen,
     HomeScreen,
     SettingsScreen,
-    WirelessScreen,
 )
-from app.ui.controller import RefreshController
+from app.runtime.events import EventBus, EventSubscription
+from app.ui.controller import RefreshController, diff_snapshots
+from app.ui.device_screens import MicrocontrolScreen, MoreScreen, WirelessScreen
 from app.ui.design import (
     DOCK_GAP,
     DOCK_HEIGHT,
@@ -33,8 +37,9 @@ from app.ui.navigation import NAVIGATION_ITEMS, NavigationState, ScreenId
 from app.ui.network_screen import NetworkScreen
 from app.ui.preferences import UISettings, UISettingsStore
 from app.ui.python_screen import PythonScreen
-from app.ui.theme import configure_osyn_theme
+from app.ui.theme import apply_native_widget_theme, configure_osyn_theme
 from app.ui.usb_screen import USBScreen
+from app.ui.toasts import ToastOverlay, ToastQueue
 from app.ui.viewmodels import UISnapshot
 from app.ui.virtual_keyboard import VirtualKeyboardController, VirtualKeyboardPanel
 from app.usb.controller import USBActionController
@@ -46,8 +51,10 @@ SCREEN_TITLES = {
     ScreenId.PYTHON: "Python",
     ScreenId.NETWORK: "Network Center",
     ScreenId.WIRELESS: "Wireless",
-    ScreenId.USB: "USB",
+    ScreenId.MICROCONTROL: "Microcontrol",
+    ScreenId.DEVICES: "Appareils",
     ScreenId.SETTINGS: "Settings",
+    ScreenId.MORE: "Plus",
 }
 
 
@@ -61,6 +68,9 @@ class OSYNWindow:
         hide_cursor: bool = False,
         network_actions: NetworkActionController | None = None,
         usb_actions: USBActionController | None = None,
+        device_actions: DeviceActionController | None = None,
+        microcontrol_actions: MicrocontrolActionController | None = None,
+        event_bus: EventBus | None = None,
         settings_store: UISettingsStore | None = None,
         ui_settings: UISettings | None = None,
         file_explorer: FileExplorer | None = None,
@@ -72,6 +82,8 @@ class OSYNWindow:
         self.controller = controller
         self.network_actions = network_actions
         self.usb_actions = usb_actions
+        self.device_actions = device_actions
+        self.microcontrol_actions = microcontrol_actions
         self.refresh_ms = refresh_ms
         self.settings_store = settings_store or UISettingsStore()
         self.settings = ui_settings or self.settings_store.load()
@@ -96,7 +108,13 @@ class OSYNWindow:
         self._poll_handle: str | None = None
         self._clock_handle: str | None = None
         self._last_snapshot: UISnapshot | None = None
+        self._event_subscription: EventSubscription | None = (
+            event_bus.subscribe(capacity=16) if event_bus is not None else None
+        )
+        self._toast_queue = ToastQueue()
         self._build_layout()
+        apply_native_widget_theme(self.root, self.settings.theme)
+        self._toast_overlay = ToastOverlay(self.root, self._toast_queue, self._open_device)
         self._select_screen(ScreenId.HOME)
         self._tick_clock()
         self.root.protocol("WM_DELETE_WINDOW", self._close_window)
@@ -146,7 +164,7 @@ class OSYNWindow:
         network = NetworkScreen(
             container,
             self.network_actions,
-            request_refresh=self.controller.request_refresh,
+            request_refresh=self._request_action_refresh,
         )
         settings = SettingsScreen(
             container,
@@ -155,23 +173,38 @@ class OSYNWindow:
             self._open_network,
         )
         python = PythonScreen(container, self.python_runner)
+        files = FilesScreen(
+            container,
+            self.file_explorer,
+            open_python=self._open_python,
+            device_actions=self.device_actions,
+        )
+        devices = USBScreen(
+            container,
+            self.usb_actions,
+            device_actions=self.device_actions,
+            microcontrol_actions=self.microcontrol_actions,
+            open_device_files=self._open_device_files,
+            open_microcontrol=self._open_microcontrol,
+            request_refresh=self._request_action_refresh,
+        )
+        microcontrol = MicrocontrolScreen(
+            container,
+            self.microcontrol_actions,
+            open_files=self._open_device_files,
+            open_device=self._open_device,
+            request_refresh=self._request_action_refresh,
+        )
         self._screens = {
             ScreenId.HOME: home,
-            ScreenId.FILES: FilesScreen(
-                container,
-                self.file_explorer,
-                open_python=self._open_python,
-            ),
+            ScreenId.FILES: files,
             ScreenId.PYTHON: python,
             ScreenId.NETWORK: network,
-            ScreenId.WIRELESS: WirelessScreen(container, self._open_network),
-            ScreenId.USB: USBScreen(
-                container,
-                self.usb_actions,
-                open_files=self._open_files,
-                request_refresh=self.controller.request_refresh,
-            ),
+            ScreenId.WIRELESS: WirelessScreen(container),
+            ScreenId.MICROCONTROL: microcontrol,
+            ScreenId.DEVICES: devices,
             ScreenId.SETTINGS: settings,
+            ScreenId.MORE: MoreScreen(container, self._select_screen),
         }
         for screen in self._screens.values():
             screen.grid(row=0, column=0, sticky="nsew")
@@ -235,8 +268,17 @@ class OSYNWindow:
             else:
                 panel.grid_remove()
         for identifier, button in self._nav_buttons.items():
+            secondary = selected in {
+                ScreenId.WIRELESS,
+                ScreenId.MICROCONTROL,
+                ScreenId.SETTINGS,
+            }
             button.configure(
-                style="Active.Dock.TButton" if identifier is selected else "Dock.TButton"
+                style=(
+                    "Active.Dock.TButton"
+                    if identifier is selected or (identifier is ScreenId.MORE and secondary)
+                    else "Dock.TButton"
+                )
             )
         if self._last_snapshot is not None:
             self._screens[selected].render(self._last_snapshot)
@@ -253,6 +295,29 @@ class OSYNWindow:
             files.navigate(path)
         self._select_screen(ScreenId.FILES)
 
+    def _open_device_files(self, identifier: str) -> None:
+        files = self._screens[ScreenId.FILES]
+        if isinstance(files, FilesScreen):
+            files.open_device(identifier)
+        self._select_screen(ScreenId.FILES)
+        self._request_action_refresh()
+
+    def _open_microcontrol(self, identifier: str) -> None:
+        screen = self._screens[ScreenId.MICROCONTROL]
+        if isinstance(screen, MicrocontrolScreen):
+            screen.select_device(identifier)
+        self._select_screen(ScreenId.MICROCONTROL)
+
+    def _open_device(self, identifier: str) -> None:
+        screen = self._screens[ScreenId.DEVICES]
+        if isinstance(screen, USBScreen):
+            screen.open_device(identifier)
+        self._select_screen(ScreenId.DEVICES)
+        self._request_action_refresh()
+
+    def _request_action_refresh(self) -> bool:
+        return self.controller.request_refresh(invalidate=True)
+
     def _open_python(self, path: str) -> None:
         python = self._screens[ScreenId.PYTHON]
         if isinstance(python, PythonScreen) and python.open_path(path):
@@ -262,6 +327,7 @@ class OSYNWindow:
         applied = self.settings_store.save(settings)
         self.settings = applied
         configure_osyn_theme(self.root, applied.theme)
+        apply_native_widget_theme(self.root, applied.theme)
         home = self._screens[ScreenId.HOME]
         if isinstance(home, HomeScreen):
             home.set_appearance(applied)
@@ -291,6 +357,8 @@ class OSYNWindow:
                 self._clock_handle = None
 
     def _poll_refresh(self) -> None:
+        self._drain_device_events()
+        self._toast_overlay.update()
         result = self.controller.poll()
         if result is not None:
             if result.succeeded and result.snapshot is not None:
@@ -304,7 +372,7 @@ class OSYNWindow:
                 result.snapshot is not None
                 and any(
                     job.state in {"RUNNING", "QUEUED"}
-                    and job.name.startswith(("network.", "usb."))
+                    and job.name.startswith(("network.", "usb.", "device.", "microcontrol."))
                     for job in result.snapshot.jobs
                 )
             )
@@ -319,9 +387,35 @@ class OSYNWindow:
             self._poll_handle = None
 
     def _render(self, snapshot: UISnapshot) -> None:
+        previous = self._last_snapshot
+        changes = diff_snapshots(previous, snapshot)
         self._last_snapshot = snapshot
-        self._battery_label.configure(text=snapshot.battery.display)
-        self._screens[self.navigation.current].render(snapshot)
+        if changes.has_any("battery"):
+            self._battery_label.configure(text=snapshot.battery.display)
+        relevant = {
+            ScreenId.HOME: ("dashboard", "network", "devices", "simulation_enabled"),
+            ScreenId.FILES: ("device_files", "jobs"),
+            ScreenId.PYTHON: (),
+            ScreenId.NETWORK: ("network", "jobs"),
+            ScreenId.WIRELESS: ("wireless",),
+            ScreenId.MICROCONTROL: ("microcontrol", "jobs", "device_files"),
+            ScreenId.DEVICES: ("devices", "usb", "jobs"),
+            ScreenId.SETTINGS: (),
+            ScreenId.MORE: (),
+        }
+        fields = relevant[self.navigation.current]
+        if previous is None or (fields and changes.has_any(*fields)):
+            self._screens[self.navigation.current].render(snapshot)
+
+    def _drain_device_events(self) -> None:
+        if self._event_subscription is None:
+            return
+        for _index in range(16):
+            try:
+                event = self._event_subscription.get(timeout=0)
+            except queue.Empty:
+                break
+            self._toast_queue.push_runtime_event(event)
 
     def layout_report(self) -> dict[str, Any]:
         self.root.update_idletasks()
@@ -353,6 +447,9 @@ class OSYNWindow:
             if isinstance(python, PythonScreen):
                 python.close()
             self.virtual_keyboard.close()
+            self._toast_overlay.close()
+            if self._event_subscription is not None:
+                self._event_subscription.close()
 
     def _close_window(self) -> None:
         python = self._screens.get(ScreenId.PYTHON)
@@ -364,6 +461,9 @@ class OSYNWindow:
         if isinstance(python, PythonScreen):
             python.close()
         self.virtual_keyboard.close()
+        self._toast_overlay.close()
+        if self._event_subscription is not None:
+            self._event_subscription.close()
         self.root.destroy()
 
 

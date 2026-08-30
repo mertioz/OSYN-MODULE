@@ -5,10 +5,11 @@ import queue
 import tkinter as tk
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from pathlib import Path
-from tkinter import filedialog, ttk
+from pathlib import Path, PurePosixPath
+from tkinter import filedialog, messagebox, ttk
 from typing import Callable
 
+from app.devices.controller import DeviceActionController
 from app.filesystem.explorer import DirectoryView, FileEntryView, FileExplorer
 from app.ui.components import (
     Card,
@@ -19,6 +20,7 @@ from app.ui.components import (
     clear_children,
 )
 from app.ui.design import THEME_PALETTES, ThemePalette, theme_palette
+from app.ui.device_viewmodels import DeviceDirectoryView, DeviceFileEntryView, DeviceSourceView
 from app.ui.preferences import BUILTIN_WALLPAPERS, UISettings
 from app.ui.viewmodels import UISnapshot
 
@@ -37,10 +39,14 @@ class HomeScreen(ttk.Frame):
         super().__init__(parent, style="Root.TFrame")
         self.settings = settings
         self._snapshot: UISnapshot | None = None
+        self._pending_device_id: str | None = None
         self._wallpaper_image: tk.PhotoImage | None = None
         self._wallpaper_key = ""
         self._failed_wallpaper_key = ""
         self.wallpaper_error: str | None = None
+        self._static_key: tuple[object, ...] | None = None
+        self._dynamic_key: tuple[object, ...] | None = None
+        self._dynamic_ids: dict[str, int] = {}
         self.canvas = tk.Canvas(self, highlightthickness=0, borderwidth=0)
         self.canvas.pack(fill="both", expand=True)
         self.canvas.bind("<Configure>", self._redraw)
@@ -51,17 +57,40 @@ class HomeScreen(ttk.Frame):
             self._wallpaper_key = ""
             self._failed_wallpaper_key = ""
         self.settings = settings
+        self._static_key = None
         self._redraw()
 
     def render(self, snapshot: UISnapshot) -> None:
         self._snapshot = snapshot
-        self._redraw()
+        key = self._dynamic_values()
+        if self._dynamic_ids and key != self._dynamic_key:
+            self._dynamic_key = key
+            device_name, runtime, network, connected, simulation = key
+            self.canvas.itemconfigure(
+                self._dynamic_ids["device"],
+                text=f"{device_name} · {connected} appareil(s) · opérations locales prêtes",
+            )
+            self.canvas.itemconfigure(
+                self._dynamic_ids["status"],
+                text=f"CORE  {runtime}     NETWORK  {network}",
+            )
+            self.canvas.itemconfigure(
+                self._dynamic_ids["simulation"],
+                text="SIMULATION · AUCUN MATÉRIEL" if simulation else "",
+            )
+        elif not self._dynamic_ids:
+            self._redraw()
 
     def _redraw(self, _event=None) -> None:
         width = max(1, self.canvas.winfo_width())
         height = max(1, self.canvas.winfo_height())
         palette = theme_palette(self.settings.theme)
+        static_key = (width, height, self.settings.theme, self.settings.wallpaper)
+        if static_key == self._static_key and self._dynamic_ids:
+            return
+        self._static_key = static_key
         self.canvas.delete("all")
+        self._dynamic_ids.clear()
         self.canvas.configure(background=palette.background)
         self.wallpaper_error = None
         if self.settings.wallpaper == "grid":
@@ -71,11 +100,8 @@ class HomeScreen(ttk.Frame):
         elif self.settings.wallpaper not in BUILTIN_WALLPAPERS:
             self._draw_image_wallpaper(width, height, palette)
 
-        snapshot = self._snapshot
-        device_name = snapshot.device_name if snapshot is not None else "OSYN"
-        runtime = snapshot.dashboard.runtime_status if snapshot is not None else "UNKNOWN"
-        network = snapshot.network.status if snapshot is not None else "UNAVAILABLE"
-        simulation = snapshot.simulation_enabled if snapshot is not None else False
+        device_name, runtime, network, connected, simulation = self._dynamic_values()
+        self._dynamic_key = (device_name, runtime, network, connected, simulation)
 
         self.canvas.create_rectangle(44, 55, 50, 265, fill=palette.accent, outline="")
         self.canvas.create_text(
@@ -90,26 +116,40 @@ class HomeScreen(ttk.Frame):
             72, 157, text="Bienvenue dans votre espace système.", anchor="nw",
             fill=palette.text_soft, font=("TkDefaultFont", 17),
         )
-        self.canvas.create_text(
+        self._dynamic_ids["device"] = self.canvas.create_text(
             72, 199,
-            text=f"{device_name} · prêt pour les opérations locales",
+            text=f"{device_name} · {connected} appareil(s) · opérations locales prêtes",
             anchor="nw", fill=palette.muted, font=("TkDefaultFont", 10),
         )
         status_text = f"CORE  {runtime}     NETWORK  {network}"
-        self.canvas.create_text(
+        self._dynamic_ids["status"] = self.canvas.create_text(
             72, 242, text=status_text, anchor="nw", fill=palette.muted,
             font=("TkDefaultFont", 9, "bold"),
         )
-        if simulation:
-            self.canvas.create_text(
-                72, 282, text="SIMULATION · AUCUN MATÉRIEL", anchor="nw",
-                fill="#B29AFF", font=("TkDefaultFont", 9, "bold"),
-            )
+        self._dynamic_ids["simulation"] = self.canvas.create_text(
+            72, 282,
+            text="SIMULATION · AUCUN MATÉRIEL" if simulation else "",
+            anchor="nw",
+            fill="#B29AFF",
+            font=("TkDefaultFont", 9, "bold"),
+        )
 
         self.canvas.create_text(
             width - 54, height - 30,
-            text="FILES  ·  NETWORK  ·  SYSTEM",
+            text="FILES  ·  PYTHON  ·  NETWORK  ·  APPAREILS",
             anchor="se", fill=palette.muted, font=("TkDefaultFont", 8, "bold"),
+        )
+
+    def _dynamic_values(self) -> tuple[str, str, str, int, bool]:
+        snapshot = self._snapshot
+        if snapshot is None:
+            return ("OSYN", "UNKNOWN", "UNAVAILABLE", 0, False)
+        return (
+            snapshot.device_name,
+            snapshot.dashboard.runtime_status,
+            snapshot.network.status,
+            len(snapshot.devices.devices),
+            snapshot.simulation_enabled,
         )
 
     def _draw_grid(self, width: int, height: int, palette: ThemePalette) -> None:
@@ -169,11 +209,19 @@ class FilesScreen(ttk.Frame):
         explorer: FileExplorer,
         *,
         open_python: Callable[[str], None] | None = None,
+        device_actions: DeviceActionController | None = None,
     ) -> None:
         super().__init__(parent, style="Root.TFrame", padding=(22, 8, 22, 12))
         self.explorer = explorer
         self._open_python = open_python
+        self._device_actions = device_actions
         self._entries: dict[str, FileEntryView] = {}
+        self._remote_entries: dict[str, DeviceFileEntryView] = {}
+        self._remote_device_id: str | None = None
+        self._remote_path = "/"
+        self._snapshot: UISnapshot | None = None
+        self._source_key: tuple[object, ...] | None = None
+        self._remote_key: tuple[object, ...] | None = None
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="osyn-files")
         self._results: queue.Queue[DirectoryView] = queue.Queue(maxsize=1)
         self._pending = False
@@ -181,7 +229,7 @@ class FilesScreen(ttk.Frame):
         self._closed = False
         self._poll_handle: str | None = None
         self.columnconfigure(0, weight=1)
-        self.rowconfigure(2, weight=1)
+        self.rowconfigure(3, weight=1)
         controls = ttk.Frame(self, style="Root.TFrame")
         controls.grid(row=0, column=0, sticky="ew", pady=(0, 8))
         controls.columnconfigure(4, weight=1)
@@ -195,10 +243,12 @@ class FilesScreen(ttk.Frame):
         self._root_button.grid(row=0, column=3, padx=(0, 12))
         self._path = ttk.Label(controls, style="ScreenMeta.TLabel", anchor="w")
         self._path.grid(row=0, column=4, sticky="ew")
+        self._sources = ttk.Frame(self, style="Root.TFrame")
+        self._sources.grid(row=1, column=0, sticky="ew", pady=(0, 6))
         self._message = ttk.Label(self, style="ScreenMeta.TLabel")
-        self._message.grid(row=1, column=0, sticky="ew", pady=(0, 5))
+        self._message.grid(row=2, column=0, sticky="ew", pady=(0, 5))
         table = ttk.Frame(self, style="Root.TFrame")
-        table.grid(row=2, column=0, sticky="nsew")
+        table.grid(row=3, column=0, sticky="nsew")
         table.rowconfigure(0, weight=1)
         table.columnconfigure(0, weight=1)
         self._tree = ttk.Treeview(
@@ -230,7 +280,7 @@ class FilesScreen(ttk.Frame):
         self._tree.bind("<<TreeviewSelect>>", self._selection_changed)
         self._tree.bind("<Double-Button-1>", lambda _event: self._open_selected())
         actions = ttk.Frame(self, style="Root.TFrame")
-        actions.grid(row=3, column=0, sticky="ew", pady=(7, 0))
+        actions.grid(row=4, column=0, sticky="ew", pady=(7, 0))
         actions.columnconfigure(0, weight=1)
         self._open_button = ttk.Button(
             actions, text="Ouvrir", style="Accent.TButton", command=self._open_selected
@@ -240,32 +290,174 @@ class FilesScreen(ttk.Frame):
             actions, text="Détails", style="Touch.TButton", command=self._show_details
         )
         self._details_button.grid(row=0, column=2, padx=(7, 0))
+        self._upload_button = ttk.Button(
+            actions,
+            text="Envoyer ici",
+            style="Touch.TButton",
+            command=self._upload_remote,
+        )
+        self._upload_button.grid(row=0, column=3, padx=(7, 0))
+        self._upload_button.grid_remove()
         self._request(self.explorer.view)
         self._poll_handle = self.after(80, self._poll_results)
 
-    def render(self, _snapshot: UISnapshot) -> None:
-        return
+    def render(self, snapshot: UISnapshot) -> None:
+        self._snapshot = snapshot
+        source_key = tuple(
+            (item.device_id, item.name, item.kind, item.target, item.connected)
+            for item in snapshot.device_files.sources
+        )
+        if source_key != self._source_key:
+            self._source_key = source_key
+            self._render_sources(snapshot.device_files.sources)
+        if self._pending_device_id is not None:
+            pending = self._pending_device_id
+            source = next(
+                (
+                    item
+                    for item in snapshot.device_files.sources
+                    if item.device_id == pending
+                ),
+                None,
+            )
+            if source is not None:
+                self._pending_device_id = None
+                self._open_source(source)
+        if self._remote_device_id is not None:
+            listing = snapshot.device_files.listings.get(self._remote_device_id)
+            jobs = tuple(
+                (job.identifier, job.state, job.progress_text)
+                for job in snapshot.jobs
+                if job.name.startswith("device.files.")
+            )
+            remote_key = (listing, jobs)
+            if remote_key != self._remote_key:
+                self._remote_key = remote_key
+                if listing is not None:
+                    self._show_remote(listing)
 
     def _go_back(self) -> None:
+        if self._remote_device_id is not None:
+            parent = str(PurePosixPath(self._remote_path).parent)
+            self._request_remote(parent if parent.startswith("/") else "/")
+            return
         self._request(self.explorer.back)
 
     def _go_up(self) -> None:
+        if self._remote_device_id is not None:
+            self._go_back()
+            return
         self._request(self.explorer.up)
 
     def _go_home(self) -> None:
+        self._leave_remote()
         self._request(self.explorer.go_home)
 
     def _go_root(self) -> None:
+        self._leave_remote()
         self._request(self.explorer.go_root)
 
     def navigate(self, path: str | Path) -> None:
+        self._leave_remote()
         self._request(lambda: self.explorer.open_directory(path))
 
+    def open_device(self, identifier: str) -> None:
+        if self._snapshot is None:
+            self._pending_device_id = identifier
+            self._message.configure(text="Chargement des sources appareils…")
+            return
+        source = next(
+            (
+                item
+                for item in self._snapshot.device_files.sources
+                if item.device_id == identifier
+            ),
+            None,
+        )
+        if source is None:
+            self._pending_device_id = identifier
+            self._message.configure(text="Le stockage de cet appareil n'est pas disponible")
+            return
+        self._open_source(source)
+
+    def _render_sources(self, sources: tuple[DeviceSourceView, ...]) -> None:
+        clear_children(self._sources)
+        ttk.Label(self._sources, text="Sources", style="ScreenMeta.TLabel").pack(
+            side="left", padx=(0, 6)
+        )
+        ttk.Button(
+            self._sources,
+            text="Ce Raspberry Pi",
+            style="Active.Touch.TButton" if self._remote_device_id is None else "Touch.TButton",
+            command=self._go_home,
+        ).pack(side="left", padx=(0, 5))
+        for source in sources[:5]:
+            label = f"{source.name} · {'USB' if source.kind == 'local' else 'Appareil'}"
+            ttk.Button(
+                self._sources,
+                text=label,
+                style=(
+                    "Active.Touch.TButton"
+                    if source.device_id == self._remote_device_id
+                    else "Touch.TButton"
+                ),
+                command=lambda item=source: self._open_source(item),
+            ).pack(side="left", padx=(0, 5))
+
+    def _open_source(self, source: DeviceSourceView) -> None:
+        if source.kind == "local":
+            self.navigate(source.target)
+            return
+        self._remote_device_id = source.device_id
+        self._remote_path = source.target or "/"
+        self._remote_key = None
+        self._upload_button.grid()
+        self._request_remote(self._remote_path)
+        if self._snapshot is not None:
+            self._render_sources(self._snapshot.device_files.sources)
+
+    def _request_remote(self, path: str) -> None:
+        if self._remote_device_id is None or self._device_actions is None:
+            return
+        try:
+            job = self._device_actions.list_files(self._remote_device_id, path)
+            self._remote_path = path
+            self._message.configure(
+                text=f"Chargement du stockage appareil… #{job.id[:8].upper()}"
+            )
+        except Exception as exc:
+            self._message.configure(text=f"Stockage appareil indisponible · {exc}")
+
+    def _leave_remote(self) -> None:
+        self._remote_device_id = None
+        self._remote_entries.clear()
+        self._remote_key = None
+        self._upload_button.grid_remove()
+        if self._snapshot is not None:
+            self._render_sources(self._snapshot.device_files.sources)
+
     def _selected(self) -> FileEntryView | None:
+        if self._remote_device_id is not None:
+            return None
         selected = self._tree.selection()
         return self._entries.get(selected[0]) if selected else None
 
+    def _selected_remote(self) -> DeviceFileEntryView | None:
+        if self._remote_device_id is None:
+            return None
+        selected = self._tree.selection()
+        return self._remote_entries.get(selected[0]) if selected else None
+
     def _selection_changed(self, _event=None) -> None:
+        remote = self._selected_remote()
+        if remote is not None:
+            self._open_button.state(("!disabled",))
+            self._open_button.configure(
+                text="Ouvrir" if remote.kind == "directory" else "Télécharger"
+            )
+            self._details_button.state(("!disabled",))
+            self._message.configure(text=f"{remote.name} · stockage de l'appareil")
+            return
         entry = self._selected()
         can_open_python = bool(entry and self._can_open_python(entry))
         self._open_button.state(
@@ -283,6 +475,13 @@ class FilesScreen(ttk.Frame):
             )
 
     def _open_selected(self) -> None:
+        remote = self._selected_remote()
+        if remote is not None:
+            if remote.kind == "directory":
+                self._request_remote(remote.path)
+            else:
+                self._download_remote(remote)
+            return
         entry = self._selected()
         if entry is not None and entry.can_open_directory:
             self._request(lambda: self.explorer.open_directory(entry.path))
@@ -294,6 +493,15 @@ class FilesScreen(ttk.Frame):
         return self._open_python is not None and is_python_entry_openable(entry)
 
     def _show_details(self) -> None:
+        remote = self._selected_remote()
+        if remote is not None:
+            DetailsDialog.show(
+                self,
+                remote.name,
+                remote.path,
+                (("Appareil", (("Type", remote.kind), ("Taille", _format_size(remote.size_bytes)))),),
+            )
+            return
         entry = self._selected()
         if entry is None:
             return
@@ -321,6 +529,86 @@ class FilesScreen(ttk.Frame):
                 ),
             ),
         )
+
+    def _show_remote(self, view: DeviceDirectoryView) -> None:
+        if view.device_id != self._remote_device_id:
+            return
+        self._remote_path = view.path
+        self._path.configure(text=f"Appareil / {view.path.lstrip('/')}")
+        self._back.state(("!disabled",) if view.path != "/" else ("disabled",))
+        self._up.state(("!disabled",) if view.path != "/" else ("disabled",))
+        self._home.state(("!disabled",))
+        self._root_button.state(("disabled",))
+        if view.error:
+            self._message.configure(text=view.error)
+        elif view.truncated:
+            self._message.configure(text=f"Affichage limité à {len(view.entries)} éléments distants")
+        else:
+            self._message.configure(text=f"{len(view.entries)} élément(s) sur l'appareil")
+        self._tree.delete(*self._tree.get_children())
+        self._entries.clear()
+        self._remote_entries.clear()
+        for index, entry in enumerate(view.entries):
+            identifier = f"remote-{index}"
+            self._remote_entries[identifier] = entry
+            self._tree.insert(
+                "",
+                "end",
+                iid=identifier,
+                values=(
+                    entry.name,
+                    "Dossier" if entry.kind == "directory" else "Fichier",
+                    _format_size(entry.size_bytes),
+                    "—",
+                    "permissions appareil",
+                ),
+            )
+        self._open_button.state(("disabled",))
+        self._open_button.configure(text="Ouvrir")
+        self._details_button.state(("disabled",))
+
+    def _download_remote(self, entry: DeviceFileEntryView) -> None:
+        if self._device_actions is None or self._remote_device_id is None:
+            return
+        selected = filedialog.asksaveasfilename(
+            title="Télécharger depuis l'appareil",
+            initialdir=str(Path.home()),
+            initialfile=entry.name,
+        )
+        if not selected:
+            return
+        if Path(selected).exists():
+            messagebox.showerror(
+                "Destination existante",
+                "Choisissez un nouveau fichier : OSYN ne remplace pas automatiquement une destination locale.",
+                parent=self,
+            )
+            return
+        try:
+            job = self._device_actions.download(
+                self._remote_device_id, entry.path, selected
+            )
+            self._message.configure(text=f"Téléchargement soumis · #{job.id[:8].upper()}")
+        except Exception as exc:
+            self._message.configure(text=f"Téléchargement impossible · {exc}")
+
+    def _upload_remote(self) -> None:
+        if self._device_actions is None or self._remote_device_id is None:
+            return
+        selected = filedialog.askopenfilename(
+            title="Envoyer un fichier vers l'appareil",
+            initialdir=str(Path.home()),
+        )
+        if not selected:
+            return
+        remote = f"{self._remote_path.rstrip('/')}/{Path(selected).name}"
+        try:
+            job = self._device_actions.send_file(
+                self._remote_device_id, selected, remote
+            )
+            self._message.configure(text=f"Envoi soumis · #{job.id[:8].upper()} · aucune exécution automatique")
+        except Exception as exc:
+            self._message.configure(text=f"Envoi impossible · {exc}")
 
     def _request(self, operation: Callable[[], DirectoryView]) -> None:
         if self._closed or self._pending:

@@ -3,7 +3,9 @@ import time
 import unittest
 from unittest.mock import Mock
 
-from app.ui.controller import RefreshController
+from dataclasses import replace
+
+from app.ui.controller import RefreshController, diff_snapshots
 from app.ui.data import OSYNUIDataProvider
 from tests.test_ui_viewmodels import build_sample_snapshot, sample_payloads
 
@@ -19,6 +21,15 @@ def wait_for_result(controller: RefreshController, timeout: float = 1.0):
 
 
 class RefreshControllerTests(unittest.TestCase):
+    def test_snapshot_diff_reports_only_changed_sections(self):
+        first = build_sample_snapshot(False)
+        second = replace(first, generated_at="later")
+
+        changes = diff_snapshots(first, second)
+
+        self.assertEqual(changes.changed, frozenset({"generated_at"}))
+        self.assertFalse(changes.has_any("network", "usb", "devices"))
+
     def test_refresh_runs_outside_calling_thread(self):
         caller = threading.get_ident()
         worker_identifiers = []
@@ -49,6 +60,29 @@ class RefreshControllerTests(unittest.TestCase):
         self.assertTrue(controller.pending)
         release.set()
         self.assertTrue(wait_for_result(controller).succeeded)
+
+    def test_explicit_refresh_during_pending_load_is_coalesced_into_one_rerun(self):
+        release = threading.Event()
+        calls = []
+
+        def load():
+            calls.append(len(calls) + 1)
+            if len(calls) == 1:
+                release.wait(1)
+            return build_sample_snapshot()
+
+        invalidator = Mock()
+        controller = RefreshController(load, invalidator=invalidator)
+        self.addCleanup(controller.close)
+        controller.request_refresh()
+        self.assertFalse(controller.request_refresh(invalidate=True))
+        release.set()
+        deadline = time.monotonic() + 1
+        while len(calls) < 2 and time.monotonic() < deadline:
+            time.sleep(0.005)
+
+        self.assertEqual(len(calls), 2)
+        invalidator.assert_called_once_with()
 
     def test_loader_exception_is_normalized(self):
         def fail():
@@ -95,6 +129,62 @@ class RefreshControllerTests(unittest.TestCase):
 
 
 class DataProviderTests(unittest.TestCase):
+    def test_stable_and_slow_metadata_are_cached_between_fast_ui_ticks(self):
+        status, modules, runtime_health, jobs, events, config = sample_payloads()
+        application = Mock()
+        application.status.return_value = status
+        application.modules.return_value = modules
+        application.effective_config.return_value = config
+        runtime = Mock()
+        runtime.health.return_value = runtime_health
+        runtime.list_jobs.return_value = jobs
+        runtime.list_events.return_value = events
+        network = Mock(return_value={})
+        battery = Mock(return_value={})
+        clock = [0.0]
+        provider = OSYNUIDataProvider(
+            application,
+            runtime,
+            network_provider=network,
+            battery_provider=battery,
+            monotonic=lambda: clock[0],
+        )
+
+        provider.load()
+        clock[0] = 1.0
+        provider.load()
+
+        application.status.assert_called_once_with()
+        application.modules.assert_called_once_with()
+        application.effective_config.assert_called_once_with()
+        network.assert_called_once_with()
+        battery.assert_called_once_with()
+        self.assertEqual(runtime.list_jobs.call_count, 2)
+
+    def test_explicit_action_invalidation_refreshes_dynamic_providers(self):
+        status, modules, runtime_health, jobs, events, config = sample_payloads()
+        application = Mock()
+        application.status.return_value = status
+        application.modules.return_value = modules
+        application.effective_config.return_value = config
+        runtime = Mock()
+        runtime.health.return_value = runtime_health
+        runtime.list_jobs.return_value = jobs
+        runtime.list_events.return_value = events
+        network = Mock(return_value={})
+        provider = OSYNUIDataProvider(
+            application,
+            runtime,
+            network_provider=network,
+            monotonic=lambda: 1.0,
+        )
+
+        provider.load()
+        provider.invalidate_dynamic()
+        provider.load()
+
+        self.assertEqual(application.status.call_count, 2)
+        self.assertEqual(network.call_count, 2)
     def test_provider_consumes_existing_public_apis(self):
         status, modules, runtime_health, jobs, events, config = sample_payloads()
         application = Mock()

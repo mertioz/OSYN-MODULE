@@ -1,37 +1,89 @@
 from __future__ import annotations
 
 import tkinter as tk
-from collections.abc import Callable
-from tkinter import ttk
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+from tkinter import filedialog, messagebox, ttk
 
+from app.devices.controller import DeviceActionController
+from app.microcontrol.controller import MicrocontrolActionController
 from app.ui.components import Card, DetailsDialog, EmptyState, ScrollableFrame, StatusBadge, clear_children
-from app.ui.usb_viewmodels import USBCenterView, USBDeviceView
+from app.ui.device_viewmodels import DeviceCenterView, DeviceView
+from app.ui.usb_viewmodels import USBCenterView
 from app.ui.viewmodels import UISnapshot
 from app.usb.controller import USBActionController
 from app.usb.serial_session import COMMON_BAUD_RATES
 
 
-class USBScreen(ttk.Frame):
+ACTION_LABELS = {
+    "open": "Ouvrir",
+    "details": "Détails",
+    "microcontrol": "Microcontrol",
+    "send_python": "Envoyer un .py",
+    "send_files": "Envoyer un fichier",
+    "run_python": "Exécuter un .py",
+    "reconnect": "Reconnecter",
+    "serial_console": "Console série",
+}
+
+CAPABILITY_LABELS = {
+    "local_filesystem": "Fichiers locaux",
+    "remote_filesystem": "Fichiers appareil",
+    "serial_console": "Série",
+    "microcontrol_candidate": "Contrôleur détecté",
+    "microcontrol": "MicroPython prêt",
+    "file_transfer": "Transfert",
+    "python_transfer": "Python",
+    "run_python": "Exécution explicite",
+    "proxmark_candidate": "Proxmark détecté",
+}
+
+
+class DevicesScreen(ttk.Frame):
+    """Beginner-first device center with the existing serial console in details."""
+
     def __init__(
         self,
         parent,
-        actions: USBActionController | None,
+        usb_actions: USBActionController | None,
         *,
-        open_files: Callable[[str], None],
+        device_actions: DeviceActionController | None = None,
+        microcontrol_actions: MicrocontrolActionController | None = None,
+        open_device_files: Callable[[str], None],
+        open_microcontrol: Callable[[str], None] | None = None,
         request_refresh: Callable[[], bool] | None = None,
     ) -> None:
         super().__init__(parent, style="Root.TFrame", padding=(20, 7, 20, 12))
-        self.actions = actions
-        self.open_files = open_files
+        self.usb_actions = usb_actions
+        self.device_actions = device_actions
+        self.microcontrol_actions = microcontrol_actions
+        self.open_device_files = open_device_files
+        self.open_microcontrol = open_microcontrol
         self.request_refresh = request_refresh
-        self._view: USBCenterView | None = None
-        self._selected_device: USBDeviceView | None = None
+        self._usb: USBCenterView | None = None
+        self._devices: DeviceCenterView | None = None
+        self._selected_device: DeviceView | None = None
         self._last_job_id: str | None = None
         self._mode = "devices"
+        self._render_key: tuple[object, ...] | None = None
+        self._pending_open_device: str | None = None
         self.columnconfigure(0, weight=1)
         self.rowconfigure(1, weight=1)
-        self._message = ttk.Label(self, text="Détection USB passive", style="ScreenMeta.TLabel")
-        self._message.grid(row=0, column=0, sticky="ew", pady=(0, 5))
+        header = ttk.Frame(self, style="Root.TFrame")
+        header.grid(row=0, column=0, sticky="ew", pady=(0, 5))
+        header.columnconfigure(0, weight=1)
+        self._message = ttk.Label(
+            header,
+            text="Les appareils apparaissent automatiquement, sans être ouverts.",
+            style="ScreenMeta.TLabel",
+        )
+        self._message.grid(row=0, column=0, sticky="ew")
+        ttk.Button(
+            header,
+            text="Actualiser",
+            style="Touch.TButton",
+            command=self._manual_refresh,
+        ).grid(row=0, column=1, padx=(8, 0))
         self._device_panel = ttk.Frame(self, style="Root.TFrame")
         self._device_panel.grid(row=1, column=0, sticky="nsew")
         self._device_panel.rowconfigure(0, weight=1)
@@ -42,8 +94,17 @@ class USBScreen(ttk.Frame):
         self._serial_panel.grid(row=1, column=0, sticky="nsew")
         self._serial_panel.grid_remove()
 
+    def open_device(self, identifier: str) -> None:
+        self._pending_open_device = identifier
+        if self._devices is not None:
+            device = self._devices.find(identifier)
+            if device is not None:
+                self._pending_open_device = None
+                self._message.configure(text=f"{device.name} · actions disponibles ci-dessous")
+
     def render(self, snapshot: UISnapshot) -> None:
-        self._view = snapshot.usb
+        self._usb = snapshot.usb
+        self._devices = snapshot.devices
         if self._last_job_id is not None:
             current = next(
                 (job for job in snapshot.jobs if job.identifier == self._last_job_id),
@@ -53,115 +114,176 @@ class USBScreen(ttk.Frame):
                 self._last_job_id = None
         if self._mode == "serial":
             self._render_serial(snapshot.usb)
-        else:
-            self._render_devices(snapshot.usb)
+            return
+        render_key = (snapshot.devices.revision, snapshot.usb.errors)
+        if render_key != self._render_key:
+            self._render_key = render_key
+            self._render_devices(snapshot.devices, snapshot.usb)
 
-    def _render_devices(self, view: USBCenterView) -> None:
+    def _render_devices(self, center: DeviceCenterView, usb: USBCenterView) -> None:
         clear_children(self._scroll.content)
-        if view.errors:
-            self._message.configure(text=" · ".join(view.errors[:2]))
-        elif view.added:
-            self._message.configure(text=f"Connecté · {len(view.added)} nouveau(x) périphérique(s)")
-        elif view.removed:
-            self._message.configure(text=f"Déconnecté · {len(view.removed)} périphérique(s)")
+        if usb.errors:
+            self._message.configure(text=" · ".join(usb.errors[:2]))
         else:
             self._message.configure(
-                text=f"{len(view.devices)} périphérique(s) · actualisation automatique bornée"
+                text=f"{len(center.devices)} appareil(s) connecté(s) · détection passive par événements"
             )
-        if not view.devices:
+        if not center.devices:
             EmptyState(
                 self._scroll.content,
-                "Aucun périphérique USB",
-                "Branchez un appareil : OSYN le détectera sans ouvrir de port.",
+                "Aucun appareil connecté",
+                "Branchez un appareil. OSYN l'identifiera sans ouvrir de port ni exécuter de commande.",
             ).pack(fill="x")
             self._scroll.refresh_input_bindings()
             return
-        for device in view.devices:
-            self._device_card(device).pack(fill="x", pady=(0, 7))
+        pending = self._pending_open_device
+        for device in center.devices:
+            card = self._device_card(device)
+            card.pack(fill="x", pady=(0, 7))
+            if pending == device.identifier:
+                self._message.configure(text=f"{device.name} · sélectionné depuis la notification")
+                self._pending_open_device = None
         self._scroll.refresh_input_bindings()
 
-    def _device_card(self, device: USBDeviceView) -> Card:
+    def _device_card(self, device: DeviceView) -> Card:
         card = Card(self._scroll.content, padding=(14, 10))
         card.columnconfigure(0, weight=1)
         ttk.Label(card, text=device.name, style="CardTitle.TLabel").grid(
             row=0, column=0, sticky="w"
         )
-        StatusBadge(
-            card,
-            "AVAILABLE" if device.connected else "UNAVAILABLE",
-            "CONNECTÉ" if device.connected else "DÉCONNECTÉ",
-        ).grid(row=0, column=1, padx=5)
-        ttk.Button(
-            card,
-            text="Détails",
-            style="Touch.TButton",
-            command=lambda: self._details(device),
-        ).grid(row=0, column=2, padx=(4, 0))
-        if device.serial_ports:
-            ttk.Button(
-                card,
-                text="Console série",
-                style="Accent.TButton",
-                command=lambda: self._open_serial(device),
-            ).grid(row=0, column=3, padx=(4, 0))
-        if device.mount_points:
-            ttk.Button(
-                card,
-                text="Ouvrir dans Fichiers",
-                style="Touch.TButton",
-                command=lambda: self.open_files(device.mount_points[0]),
-            ).grid(row=0, column=4, padx=(4, 0))
-        capabilities = " · ".join(device.capabilities) or "UNSUPPORTED CONTROL"
-        identity = f"{device.vendor_id}:{device.product_id} · bus {device.bus_device}"
+        state_label = {
+            "READY": "PRÊT",
+            "CANDIDATE": "DÉTECTÉ",
+            "CONNECTED": "CONNECTÉ",
+        }.get(device.state, device.state)
+        StatusBadge(card, device.state, state_label).grid(row=0, column=1, sticky="e")
+        badges = tuple(
+            CAPABILITY_LABELS[value]
+            for value in device.capabilities
+            if value in CAPABILITY_LABELS
+        )
         ttk.Label(
             card,
-            text=f"{identity}\n{capabilities}",
+            text=f"{device.connection} · {' · '.join(badges) if badges else 'Informations uniquement'}",
             style="Muted.TLabel",
-            justify="left",
-        ).grid(row=1, column=0, columnspan=5, sticky="w", pady=(5, 0))
+        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 7))
+        actions = ttk.Frame(card, style="Surface.TFrame")
+        actions.grid(row=2, column=0, columnspan=2, sticky="ew")
+        for index, action in enumerate(device.actions):
+            column = index % 4
+            row = index // 4
+            actions.columnconfigure(column, weight=1, uniform="device-actions")
+            ttk.Button(
+                actions,
+                text=ACTION_LABELS.get(action, action),
+                style="Accent.TButton" if index == 0 and action != "details" else "Touch.TButton",
+                command=lambda selected=action, item=device: self._invoke_device_action(item, selected),
+            ).grid(
+                row=row,
+                column=column,
+                sticky="ew",
+                padx=(0 if column == 0 else 3, 3 if column < 3 else 0),
+                pady=(0 if row == 0 else 4, 0),
+            )
         return card
 
-    def _details(self, device: USBDeviceView) -> None:
-        interface_rows = tuple(
-            (
-                interface.name,
-                f"#{interface.number} · classe {interface.class_code}/{interface.subclass_code}/{interface.protocol_code} · {interface.driver}",
+    def _invoke_device_action(self, device: DeviceView, action: str) -> None:
+        if action == "details":
+            self._details(device)
+        elif action == "open":
+            self.open_device_files(device.identifier)
+        elif action == "serial_console":
+            self._open_serial(device)
+        elif action == "microcontrol" and self.open_microcontrol is not None:
+            self.open_microcontrol(device.identifier)
+        elif action == "reconnect" and self.microcontrol_actions is not None:
+            self._call(lambda: self.microcontrol_actions.reconnect(device.identifier))
+        elif action in {"send_python", "send_files", "run_python"}:
+            self._choose_transfer(device, action)
+
+    def _choose_transfer(self, device: DeviceView, action: str) -> None:
+        if self.device_actions is None:
+            return
+        python_only = action in {"send_python", "run_python"}
+        selected = filedialog.askopenfilename(
+            title=ACTION_LABELS[action],
+            initialdir=str(Path.home()),
+            filetypes=(("Python", "*.py"),) if python_only else (("Tous les fichiers", "*.*"),),
+        )
+        if not selected:
+            return
+        if action == "run_python":
+            if not messagebox.askyesno(
+                "Exécuter sur le contrôleur ?",
+                "Le code sélectionné sera exécuté explicitement sur cet appareil. Continuer ?",
+                parent=self,
+            ):
+                return
+            self._call(lambda: self.device_actions.run_python(device.identifier, selected))
+        elif action == "send_python":
+            self._call(lambda: self.device_actions.send_python(device.identifier, selected))
+        else:
+            self._call(
+                lambda: self.device_actions.send_file(
+                    device.identifier,
+                    selected,
+                    f"/{Path(selected).name}",
+                )
             )
-            for interface in device.interfaces
+
+    def _details(self, device: DeviceView) -> None:
+        metadata = device.metadata
+        interfaces = tuple(
+            (
+                str(item.get("name") or "Interface"),
+                f"classe {_hex(item.get('class'))}/{_hex(item.get('subclass'))}/{_hex(item.get('protocol'))} · {item.get('driver') or '—'}",
+            )
+            for item in _mappings(metadata.get("interfaces"))
         ) or (("Interfaces", "—"),)
         DetailsDialog.show(
             self,
             device.name,
-            f"{device.vendor_id}:{device.product_id} · {device.identifier}",
+            f"{device.connection} · {device.state}",
             (
                 (
-                    "Identité USB",
+                    "Appareil",
                     (
                         ("Fabricant", device.manufacturer),
                         ("Produit", device.product),
                         ("Numéro de série", device.serial_number),
-                        ("Bus:périphérique", device.bus_device),
-                        ("Classe", device.class_code),
-                        ("Sous-classe", device.subclass_code),
-                        ("Protocole", device.protocol_code),
-                        ("Vitesse", f"{device.speed} Mbit/s"),
-                        ("Chemin sysfs", device.sysfs_path),
+                        ("Identité OSYN", device.identifier),
+                        ("État", device.state),
+                        ("Capacités", device.capabilities),
+                        ("Actions", device.actions),
                     ),
                 ),
-                ("Interfaces", interface_rows),
                 (
-                    "Capacités OSYN",
+                    "USB · avancé",
                     (
-                        ("Badges", device.capabilities),
-                        ("Handlers", device.handlers),
-                        ("Nœuds /dev", device.device_nodes),
+                        ("VID:PID", f"{metadata.get('vendor_id_hex', '????')}:{metadata.get('product_id_hex', '????')}"),
+                        ("Bus:périphérique", f"{metadata.get('bus_number', '—')}:{metadata.get('device_number', '—')}"),
+                        ("Classe", _hex(metadata.get("class"))),
+                        ("Sous-classe", _hex(metadata.get("subclass"))),
+                        ("Protocole", _hex(metadata.get("protocol"))),
+                        ("Chemin sysfs", metadata.get("sysfs_path")),
+                        ("Nœuds /dev", metadata.get("device_nodes")),
                         ("Ports série", device.serial_ports),
-                        ("Stockage bloc", device.block_devices),
+                        ("Stockage bloc", metadata.get("block_devices")),
                         ("Montages", device.mount_points),
+                        ("Handlers", metadata.get("handlers")),
                     ),
                 ),
+                ("Interfaces", interfaces),
             ),
         )
+
+    def _manual_refresh(self) -> None:
+        accepted = self.usb_actions.refresh_devices() if self.usb_actions else False
+        self._message.configure(
+            text="Actualisation des appareils en arrière-plan…" if accepted else "Actualisation déjà en cours"
+        )
+        if self.request_refresh is not None:
+            self.request_refresh()
 
     def _build_serial_panel(self) -> ttk.Frame:
         panel = ttk.Frame(self, style="Root.TFrame")
@@ -170,7 +292,7 @@ class USBScreen(ttk.Frame):
         controls = ttk.Frame(panel, style="Root.TFrame")
         controls.grid(row=0, column=0, sticky="ew", pady=(0, 6))
         ttk.Button(
-            controls, text="← USB", style="Touch.TButton", command=self._back_to_devices
+            controls, text="← Appareils", style="Touch.TButton", command=self._back_to_devices
         ).pack(side="left", padx=(0, 6))
         self._port = ttk.Combobox(controls, state="readonly", width=18)
         self._port.pack(side="left", padx=3, ipady=5)
@@ -198,7 +320,6 @@ class USBScreen(ttk.Frame):
             controls, text="Annuler", style="Touch.TButton", command=self._cancel_job
         )
         self._cancel.pack(side="left", padx=3)
-
         transmit = ttk.Frame(panel, style="Root.TFrame")
         transmit.grid(row=1, column=0, sticky="ew", pady=(0, 6))
         transmit.columnconfigure(0, weight=1)
@@ -215,21 +336,19 @@ class USBScreen(ttk.Frame):
         ttk.Button(
             transmit, text="Effacer", style="Touch.TButton", command=self._clear_console
         ).grid(row=0, column=3, padx=(6, 0))
-
-        console_frame = ttk.Frame(panel, style="Card.TFrame", padding=(1, 1))
+        console_frame = ttk.Frame(panel, style="Code.TFrame", padding=(1, 1))
         console_frame.grid(row=2, column=0, sticky="nsew")
         console_frame.rowconfigure(0, weight=1)
         console_frame.columnconfigure(0, weight=1)
         self._console = tk.Text(
             console_frame,
-            background="#0B1016",
-            foreground="#C5CED8",
-            insertbackground="#43C7F4",
             relief="flat",
+            highlightthickness=1,
             wrap="word",
             font=("TkFixedFont", 10),
             padx=10,
             pady=8,
+            takefocus=True,
         )
         console_scroll = ttk.Scrollbar(
             console_frame,
@@ -242,22 +361,25 @@ class USBScreen(ttk.Frame):
         console_scroll.grid(row=0, column=1, sticky="ns")
         return panel
 
-    def _open_serial(self, device: USBDeviceView) -> None:
+    def _open_serial(self, device: DeviceView) -> None:
+        if not device.serial_ports:
+            return
         self._selected_device = device
         self._port.configure(values=device.serial_ports)
         self._port.set(device.serial_ports[0])
         self._mode = "serial"
         self._device_panel.grid_remove()
         self._serial_panel.grid()
-        if self._view is not None:
-            self._render_serial(self._view)
+        if self._usb is not None:
+            self._render_serial(self._usb)
 
     def _back_to_devices(self) -> None:
         self._mode = "devices"
         self._serial_panel.grid_remove()
         self._device_panel.grid()
-        if self._view is not None:
-            self._render_devices(self._view)
+        self._render_key = None
+        if self._devices is not None and self._usb is not None:
+            self._render_devices(self._devices, self._usb)
 
     def _render_serial(self, view: USBCenterView) -> None:
         serial = view.serial
@@ -278,9 +400,9 @@ class USBScreen(ttk.Frame):
         self._message.configure(text=message)
         lines = []
         for record in serial.records:
-            text = record.text.replace("\r", "\\r").replace("\n", "\\n")
+            visible = record.text.replace("\r", "\\r").replace("\n", "\\n")
             lines.append(
-                f"{record.timestamp} {record.direction} {record.size:>4} B  {text}\n"
+                f"{record.timestamp} {record.direction} {record.size:>4} B  {visible}\n"
                 f"    HEX {record.hex_data}"
             )
         content = "\n".join(lines)
@@ -292,10 +414,10 @@ class USBScreen(ttk.Frame):
         self._console.configure(state="disabled")
 
     def _toggle_connection(self) -> None:
-        if self.actions is None or self._view is None:
+        if self.usb_actions is None or self._usb is None:
             return
-        if self._view.serial.connected:
-            self._call(self.actions.disconnect_serial)
+        if self._usb.serial.connected:
+            self._call(self.usb_actions.disconnect_serial)
             return
         port = self._port.get()
         if not port:
@@ -303,7 +425,7 @@ class USBScreen(ttk.Frame):
             return
         word_format = self._format.get() or "8N1"
         self._call(
-            lambda: self.actions.connect_serial(
+            lambda: self.usb_actions.connect_serial(
                 port=port,
                 baudrate=int(self._baud.get() or "115200"),
                 bytesize=int(word_format[0]),
@@ -313,23 +435,23 @@ class USBScreen(ttk.Frame):
         )
 
     def _transmit_text(self) -> None:
-        if self.actions is not None and self._input.get():
-            self._call(lambda: self.actions.send_text(self._input.get()))
+        if self.usb_actions is not None and self._input.get():
+            self._call(lambda: self.usb_actions.send_text(self._input.get()))
 
     def _transmit_hex(self) -> None:
-        if self.actions is not None and self._input.get():
-            self._call(lambda: self.actions.send_hex(self._input.get()))
+        if self.usb_actions is not None and self._input.get():
+            self._call(lambda: self.usb_actions.send_hex(self._input.get()))
 
     def _clear_console(self) -> None:
-        if self.actions is not None:
-            self.actions.clear_console()
+        if self.usb_actions is not None:
+            self.usb_actions.clear_console()
             if self.request_refresh is not None:
                 self.request_refresh()
 
     def _cancel_job(self) -> None:
-        if self.actions is not None and self._last_job_id is not None:
+        if self.usb_actions is not None and self._last_job_id is not None:
             try:
-                self.actions.cancel(self._last_job_id)
+                self.usb_actions.cancel(self._last_job_id)
             except Exception as exc:
                 self._message.configure(text=f"Échec annulation · {exc}")
             if self.request_refresh is not None:
@@ -341,8 +463,27 @@ class USBScreen(ttk.Frame):
             identifier = getattr(result, "id", None)
             self._last_job_id = str(identifier) if identifier else None
             if self._last_job_id:
-                self._message.configure(text=f"Action USB soumise · #{self._last_job_id[:8].upper()}")
+                self._message.configure(text=f"Action soumise · #{self._last_job_id[:8].upper()}")
             if self.request_refresh is not None:
                 self.request_refresh()
         except Exception as exc:
-            self._message.configure(text=f"Échec USB · {exc}")
+            self._message.configure(text=f"Échec · {exc}")
+
+
+# Public compatibility for existing imports; the visible section is Appareils.
+USBScreen = DevicesScreen
+
+
+def _mappings(value: object) -> tuple[Mapping[str, object], ...]:
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes)):
+        return ()
+    return tuple(item for item in value if isinstance(item, Mapping))
+
+
+def _hex(value: object) -> str:
+    if value is None or isinstance(value, bool):
+        return "—"
+    try:
+        return f"0x{int(value):02X}"
+    except (TypeError, ValueError):
+        return "—"

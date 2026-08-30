@@ -13,6 +13,8 @@ SERIAL = "SERIAL"
 STORAGE = "STORAGE"
 HID = "HID"
 KNOWN_DEVICE = "KNOWN DEVICE"
+PICO_CANDIDATE = "PICO CANDIDATE"
+PROXMARK_CANDIDATE = "PROXMARK CANDIDATE"
 UNSUPPORTED_CONTROL = "UNSUPPORTED CONTROL"
 
 
@@ -76,9 +78,19 @@ class ProfileUSBHandler:
             product=device.product,
             location=device.sysfs_name,
         )
-        if not any(matcher.matches(candidate) for matcher in self._profiles.values()):
+        matched = tuple(
+            name.casefold()
+            for name, matcher in self._profiles.items()
+            if matcher.matches(candidate)
+        )
+        if not matched:
             return None
-        return HandlerSupport((KNOWN_DEVICE,), False)
+        capabilities = [KNOWN_DEVICE]
+        if "pico" in matched:
+            capabilities.append(PICO_CANDIDATE)
+        if "proxmark" in matched:
+            capabilities.append(PROXMARK_CANDIDATE)
+        return HandlerSupport(tuple(capabilities), False)
 
 
 class USBHandlerRegistry:

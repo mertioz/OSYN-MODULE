@@ -10,8 +10,11 @@ class ScreenId(str, Enum):
     PYTHON = "python"
     NETWORK = "network"
     WIRELESS = "wireless"
-    USB = "usb"
+    MICROCONTROL = "microcontrol"
+    DEVICES = "devices"
+    USB = "devices"  # compatibility alias for older integrations
     SETTINGS = "settings"
+    MORE = "more"
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,10 +28,18 @@ NAVIGATION_ITEMS = (
     NavigationItem(ScreenId.FILES, "Files", "▤"),
     NavigationItem(ScreenId.PYTHON, "Python", ">_"),
     NavigationItem(ScreenId.NETWORK, "Network", "⌁"),
+    NavigationItem(ScreenId.DEVICES, "Appareils", "◈"),
+    NavigationItem(ScreenId.MORE, "Plus", "•••"),
+)
+
+
+SECONDARY_ITEMS = (
     NavigationItem(ScreenId.WIRELESS, "Wireless", "◌"),
-    NavigationItem(ScreenId.USB, "USB", "USB"),
+    NavigationItem(ScreenId.MICROCONTROL, "Microcontrol", "µC"),
     NavigationItem(ScreenId.SETTINGS, "Settings", "⚙"),
 )
+
+SECTION_ITEMS = (*NAVIGATION_ITEMS[:3], *SECONDARY_ITEMS[:2], NAVIGATION_ITEMS[3], SECONDARY_ITEMS[2])
 
 
 class NavigationState:

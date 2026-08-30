@@ -17,7 +17,15 @@ class RunVcgencmdTests(unittest.TestCase):
             capture_output=True,
             text=True,
             check=True,
+            timeout=2.0,
+            shell=False,
         )
+
+    @patch("app.core.system_health.subprocess.run")
+    def test_timeout_is_a_clean_unavailable_value(self, mock_run):
+        mock_run.side_effect = subprocess.TimeoutExpired("vcgencmd", 2.0)
+
+        self.assertEqual(_run_vcgencmd("measure_temp"), "indisponible")
 
     @patch("app.core.system_health.subprocess.run")
     def test_strips_command_output(self, mock_run):

@@ -77,6 +77,8 @@ class NetworkScreen(ttk.Frame):
         self._scroll.grid(row=2, column=0, sticky="nsew")
 
     def render(self, snapshot: UISnapshot) -> None:
+        previous_view = self._last_view
+        previous_message = self._runtime_message
         self._last_view = snapshot.network
         network_jobs = tuple(job for job in snapshot.jobs if job.name.startswith("network."))
         active_job = next(
@@ -94,6 +96,10 @@ class NetworkScreen(ttk.Frame):
             self._runtime_message = f"ÉCHEC · {failed_job.error or failed_job.name}"
         else:
             self._runtime_message = ""
+        if previous_view == self._last_view:
+            if previous_message != self._runtime_message:
+                self._update_message()
+            return
         self._render_section()
 
     def select_section(self, section: str) -> None:
@@ -110,12 +116,7 @@ class NetworkScreen(ttk.Frame):
         if view is None:
             EmptyState(self._scroll.content, "Chargement réseau", "Lecture des services système…").pack(fill="x")
             return
-        if self._runtime_message:
-            self._message.configure(text=self._runtime_message)
-        elif view.errors:
-            self._message.configure(text=" · ".join(view.errors[:2]))
-        else:
-            self._message.configure(text="Actions explicites · l'interface OSYN reste non-root")
+        self._update_message()
         if self._section == "wifi":
             self._render_wifi(view)
         elif self._section == "bluetooth":
@@ -123,6 +124,17 @@ class NetworkScreen(ttk.Frame):
         else:
             self._render_lan(view)
         self._scroll.refresh_input_bindings()
+
+    def _update_message(self) -> None:
+        view = self._last_view
+        if view is None:
+            return
+        if self._runtime_message:
+            self._message.configure(text=self._runtime_message)
+        elif view.errors:
+            self._message.configure(text=" · ".join(view.errors[:2]))
+        else:
+            self._message.configure(text="Actions explicites · l'interface OSYN reste non-root")
 
     def _render_wifi(self, view: NetworkCenterView) -> None:
         header = Card(self._scroll.content, padding=(14, 10))

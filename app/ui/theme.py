@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import tkinter as tk
 from tkinter import Tk, ttk
 
 from app.ui.design import all_status_visuals, theme_palette
@@ -21,6 +22,15 @@ def configure_osyn_theme(root: Tk, theme_id: str = "osyn") -> ttk.Style:
     style.configure("Sidebar.TFrame", background=palette.header)
     style.configure("Header.TFrame", background=palette.background)
     style.configure("Surface.TFrame", background=palette.surface)
+    style.configure(
+        "Code.TFrame",
+        background=palette.header,
+        bordercolor=palette.border,
+        lightcolor=palette.border,
+        darkcolor=palette.border,
+        borderwidth=1,
+        relief="flat",
+    )
     style.configure("Keyboard.TFrame", background=palette.header)
     style.configure(
         "Card.TFrame",
@@ -87,6 +97,10 @@ def configure_osyn_theme(root: Tk, theme_id: str = "osyn") -> ttk.Style:
     style.configure(
         "Muted.TLabel", background=palette.surface, foreground=palette.muted,
         font=(family, 9),
+    )
+    style.configure(
+        "Muted.Surface.TLabel", background=palette.surface, foreground=palette.muted,
+        font=(family, 8),
     )
     style.configure(
         "MetricLabel.TLabel", background=palette.surface, foreground=palette.muted,
@@ -178,6 +192,7 @@ def configure_osyn_theme(root: Tk, theme_id: str = "osyn") -> ttk.Style:
             pressed=pressed,
             disabled=palette.header,
             border=palette.border,
+            focus_border=palette.accent,
             radius=10,
         )
         foreground_map = list(style.map(style_name, "foreground"))
@@ -202,6 +217,81 @@ def configure_osyn_theme(root: Tk, theme_id: str = "osyn") -> ttk.Style:
     style.configure(
         "OSYN.Vertical.TScrollbar", background=palette.surface_alt,
         troughcolor=palette.background, borderwidth=0, arrowcolor=palette.muted, width=12,
+    )
+    style.configure(
+        "OSYN.Horizontal.TScrollbar", background=palette.surface_alt,
+        troughcolor=palette.header, borderwidth=0, arrowcolor=palette.muted,
+    )
+    style.map(
+        "OSYN.Vertical.TScrollbar",
+        background=[("active", palette.accent_dark), ("pressed", palette.accent)],
+    )
+    style.map(
+        "OSYN.Horizontal.TScrollbar",
+        background=[("active", palette.accent_dark), ("pressed", palette.accent)],
+    )
+    style.configure(
+        "TEntry",
+        fieldbackground=palette.header,
+        foreground=palette.text_soft,
+        insertcolor=palette.accent,
+        bordercolor=palette.border,
+        lightcolor=palette.border,
+        darkcolor=palette.border,
+        borderwidth=1,
+        relief="flat",
+        padding=(7, 6),
+    )
+    style.map(
+        "TEntry",
+        fieldbackground=[("disabled", palette.surface), ("readonly", palette.surface_alt)],
+        foreground=[("disabled", palette.muted)],
+        bordercolor=[("focus", palette.accent), ("!focus", palette.border)],
+        lightcolor=[("focus", palette.accent)],
+        darkcolor=[("focus", palette.accent)],
+    )
+    style.configure(
+        "TCombobox",
+        fieldbackground=palette.header,
+        background=palette.surface_alt,
+        foreground=palette.text_soft,
+        arrowcolor=palette.muted,
+        bordercolor=palette.border,
+        lightcolor=palette.border,
+        darkcolor=palette.border,
+        borderwidth=1,
+        relief="flat",
+        padding=(6, 5),
+    )
+    style.map(
+        "TCombobox",
+        fieldbackground=[("readonly", palette.header), ("disabled", palette.surface)],
+        foreground=[("readonly", palette.text_soft), ("disabled", palette.muted)],
+        bordercolor=[("focus", palette.accent), ("!focus", palette.border)],
+        arrowcolor=[("active", palette.accent), ("disabled", palette.muted)],
+    )
+    style.configure(
+        "TCheckbutton",
+        background=palette.surface,
+        foreground=palette.text_soft,
+        indicatorbackground=palette.header,
+        indicatorforeground=palette.accent,
+        focuscolor=palette.accent,
+        focusthickness=1,
+    )
+    style.map(
+        "TCheckbutton",
+        background=[("active", palette.surface)],
+        foreground=[("active", palette.text), ("focus", palette.accent)],
+        indicatorbackground=[("selected", palette.accent_dark)],
+    )
+    style.configure(
+        "OSYN.TPanedwindow",
+        background=palette.background,
+        borderwidth=0,
+        relief="flat",
+        sashwidth=6,
+        sashrelief="flat",
     )
     style.configure("OSYN.TSeparator", background=palette.border)
     style.configure(
@@ -265,6 +355,24 @@ def configure_osyn_theme(root: Tk, theme_id: str = "osyn") -> ttk.Style:
     return style
 
 
+def apply_native_widget_theme(parent: tk.Misc, theme_id: str = "osyn") -> None:
+    """Apply the shared palette to classic Tk widgets that ttk cannot style."""
+
+    palette = theme_palette(theme_id)
+    for child in parent.winfo_children():
+        if isinstance(child, tk.Text):
+            child.configure(
+                background=palette.header,
+                foreground=palette.text_soft,
+                insertbackground=palette.accent,
+                selectbackground=palette.accent_dark,
+                selectforeground=palette.text,
+                highlightbackground=palette.border,
+                highlightcolor=palette.accent,
+            )
+        apply_native_widget_theme(child, theme_id)
+
+
 def _button_style(
     style: ttk.Style,
     name: str,
@@ -280,14 +388,16 @@ def _button_style(
     borderwidth: int = 0,
 ) -> None:
     style.configure(
-        name, background=background, foreground=foreground, borderwidth=borderwidth,
-        bordercolor=bordercolor or background, focusthickness=0, anchor=anchor,
+        name, background=background, foreground=foreground, borderwidth=max(1, borderwidth),
+        bordercolor=bordercolor or background, focuscolor=active_foreground,
+        focusthickness=1, anchor=anchor,
         padding=padding, font=font,
     )
     style.map(
         name,
         background=[("pressed", active_background), ("active", active_background)],
         foreground=[("pressed", active_foreground), ("active", active_foreground)],
+        bordercolor=[("focus", active_foreground)],
     )
 
 

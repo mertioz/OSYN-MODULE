@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import time
+import threading
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -20,6 +22,12 @@ class OSYNUIDataProvider:
         network_provider: Callable[[], Mapping[str, Any]] | None = None,
         usb_provider: Callable[[], Mapping[str, Any]] | None = None,
         battery_provider: Callable[[], Mapping[str, Any]] | None = None,
+        devices_provider: Callable[[], Mapping[str, Any]] | None = None,
+        device_files_provider: Callable[[], Mapping[str, Any]] | None = None,
+        microcontrol_provider: Callable[[], Mapping[str, Any]] | None = None,
+        wireless_provider: Callable[[], Mapping[str, Any]] | None = None,
+        activity_provider: Callable[[int], tuple[Mapping[str, Any], Mapping[str, Any]]] | None = None,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         if history_limit < 1:
             raise ValueError("history_limit doit etre positif")
@@ -29,22 +37,102 @@ class OSYNUIDataProvider:
         self._network_provider = network_provider
         self._usb_provider = usb_provider
         self._battery_provider = battery_provider
+        self._devices_provider = devices_provider
+        self._device_files_provider = device_files_provider
+        self._microcontrol_provider = microcontrol_provider
+        self._wireless_provider = wireless_provider
+        self._activity_provider = activity_provider
+        self._monotonic = monotonic
+        self._cache: dict[str, tuple[float, Mapping[str, Any]]] = {}
+        self._cache_lock = threading.Lock()
+        self._cache_generation = 0
+        self._seen_terminal_network_jobs: set[str] = set()
+
+    def invalidate_dynamic(self) -> None:
+        """Called after explicit user actions, never by the periodic UI tick."""
+
+        with self._cache_lock:
+            for key in ("status", "runtime", "network", "battery"):
+                self._cache.pop(key, None)
+            self._cache_generation += 1
 
     def load(self) -> UISnapshot:
+        now = self._monotonic()
+        if self._activity_provider is None:
+            jobs_payload = self._runtime.list_jobs(self._history_limit)
+            events_payload = self._runtime.list_events(self._history_limit)
+        else:
+            jobs_payload, events_payload = self._activity_provider(self._history_limit)
+        terminal_network = {
+            str(item.get("id"))
+            for item in jobs_payload.get("jobs", ())
+            if isinstance(item, Mapping)
+            and str(item.get("name", "")).startswith("network.")
+            and str(item.get("state", "")) in {"SUCCEEDED", "FAILED", "CANCELLED"}
+        }
+        if terminal_network - self._seen_terminal_network_jobs:
+            with self._cache_lock:
+                self._cache.pop("network", None)
+                self._cache_generation += 1
+        self._seen_terminal_network_jobs = terminal_network
+        usb_payload = self._usb_provider() if self._usb_provider is not None else None
+        shared_from_usb = (
+            usb_payload.get("shared")
+            if isinstance(usb_payload, Mapping)
+            and isinstance(usb_payload.get("shared"), Mapping)
+            else None
+        )
         return build_ui_snapshot(
-            status_payload=self._application.status(),
-            modules_payload=self._application.modules(),
-            runtime_payload=self._runtime.health(),
-            jobs_payload=self._runtime.list_jobs(self._history_limit),
-            events_payload=self._runtime.list_events(self._history_limit),
-            config_payload=self._application.effective_config(),
+            status_payload=self._cached("status", self._application.status, 12.0, now),
+            modules_payload=self._cached("modules", self._application.modules, 60.0, now),
+            runtime_payload=self._cached("runtime", self._runtime.health, 2.0, now),
+            jobs_payload=jobs_payload,
+            events_payload=events_payload,
+            config_payload=self._cached("config", self._application.effective_config, 300.0, now),
             network_payload=(
-                self._network_provider() if self._network_provider is not None else None
+                self._cached("network", self._network_provider, 12.0, now)
+                if self._network_provider is not None else None
             ),
-            usb_payload=(
-                self._usb_provider() if self._usb_provider is not None else None
-            ),
+            usb_payload=usb_payload,
             battery_payload=(
-                self._battery_provider() if self._battery_provider is not None else None
+                self._cached("battery", self._battery_provider, 30.0, now)
+                if self._battery_provider is not None else None
+            ),
+            devices_payload=(
+                shared_from_usb
+                if shared_from_usb is not None
+                else self._devices_provider()
+                if self._devices_provider is not None
+                else None
+            ),
+            device_files_payload=(
+                self._device_files_provider() if self._device_files_provider is not None else None
+            ),
+            microcontrol_payload=(
+                self._microcontrol_provider() if self._microcontrol_provider is not None else None
+            ),
+            wireless_payload=(
+                self._wireless_provider() if self._wireless_provider is not None else None
             ),
         )
+
+    def _cached(
+        self,
+        key: str,
+        provider: Callable[[], Mapping[str, Any]],
+        ttl: float,
+        now: float,
+    ) -> Mapping[str, Any]:
+        with self._cache_lock:
+            cached = self._cache.get(key)
+            generation = self._cache_generation
+        if cached is not None and now - cached[0] < ttl:
+            return cached[1]
+        value = provider()
+        if not isinstance(value, Mapping):
+            raise TypeError(f"provider UI {key} invalide")
+        detached = dict(value)
+        with self._cache_lock:
+            if generation == self._cache_generation:
+                self._cache[key] = (now, detached)
+        return detached

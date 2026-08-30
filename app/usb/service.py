@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import copy
 import threading
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
+from app.devices.hotplug import HotplugEvent, UdevMonitor
+from app.devices.registry import SharedDeviceRegistry
 from app.runtime.jobs import JobContext
 from app.runtime.models import JobRecord, LogicalResource
 from app.runtime.service import RuntimeService
@@ -22,19 +26,81 @@ class USBService:
         discovery: USBDiscovery | None = None,
         handlers: USBHandlerRegistry | None = None,
         serial_session: USBSerialSession | None = None,
+        device_registry: SharedDeviceRegistry | None = None,
+        hotplug_monitor: UdevMonitor | None = None,
     ) -> None:
         self.runtime = runtime
         self.discovery = discovery or USBDiscovery()
         self.handlers = handlers or USBHandlerRegistry()
         self.serial = serial_session or USBSerialSession()
+        self.devices = device_registry or SharedDeviceRegistry()
         self._lock = threading.RLock()
         self._last_devices: tuple[str, ...] = ()
+        self._cached: dict[str, Any] = {
+            "status": "INITIALIZING",
+            "available": False,
+            "discovered_at": "—",
+            "devices": [],
+            "errors": [],
+            "hotplug": {"added": [], "removed": []},
+            "hotplug_backend": {"running": False, "error": None},
+        }
+        self._executor = ThreadPoolExecutor(
+            max_workers=1,
+            thread_name_prefix="osyn-device-refresh",
+        )
+        self._refresh_pending = False
+        self._started = False
+        self._closed = False
+        self._hotplug_timer: threading.Timer | None = None
+        self._hotplug_monitor = hotplug_monitor or UdevMonitor(self._on_hotplug)
+
+    def start(self) -> None:
+        """Start one event source and one asynchronous initial inventory."""
+
+        with self._lock:
+            if self._closed or self._started:
+                return
+            self._started = True
+        self._hotplug_monitor.start()
+        self.request_refresh()
+
+    def request_refresh(self) -> bool:
+        with self._lock:
+            if self._closed or self._refresh_pending:
+                return False
+            self._refresh_pending = True
+        try:
+            self._executor.submit(self._refresh_worker)
+        except RuntimeError:
+            with self._lock:
+                self._refresh_pending = False
+            return False
+        return True
 
     def snapshot(self) -> dict[str, Any]:
+        # Direct/CLI consumers retain the historical synchronous behavior. The UI
+        # calls start() first, so it only reads the cache and never enumerates here.
+        with self._lock:
+            started = self._started
+            closed = self._closed
+        if not started and not closed:
+            return self.refresh_now()
+        with self._lock:
+            payload = copy.deepcopy(self._cached)
+        payload["serial"] = self.serial.snapshot()
+        payload["shared"] = self.devices.snapshot()
+        payload["hotplug_backend"] = {
+            "running": self._hotplug_monitor.running,
+            "error": self._hotplug_monitor.error,
+        }
+        return payload
+
+    def refresh_now(self) -> dict[str, Any]:
         try:
             inventory = self.discovery.discover()
         except Exception as exc:
-            return {
+            payload = {
                 "status": "ERROR",
                 "available": False,
                 "discovered_at": "—",
@@ -47,12 +113,15 @@ class USBService:
                     }
                 ],
                 "hotplug": {"added": [], "removed": []},
-                "serial": self.serial.snapshot(),
             }
+            with self._lock:
+                self._cached = payload
+            return {**copy.deepcopy(payload), "serial": self.serial.snapshot(), "shared": self.devices.snapshot()}
         devices = tuple(self.handlers.describe(device) for device in inventory.devices)
         ports = {port for device in devices for port in device.serial_ports}
         self.serial.reconcile_ports(ports)
         identifiers = tuple(device.identifier for device in devices)
+        delta = self.devices.replace_usb(devices)
         with self._lock:
             previous = self._last_devices
             self._last_devices = identifiers
@@ -62,7 +131,19 @@ class USBService:
             "added": [identifier for identifier in identifiers if identifier not in previous],
             "removed": [identifier for identifier in previous if identifier not in identifiers],
         }
+        payload["shared"] = self.devices.snapshot()
         payload["serial"] = self.serial.snapshot()
+        payload["hotplug_backend"] = {
+            "running": self._hotplug_monitor.running,
+            "error": self._hotplug_monitor.error,
+        }
+        with self._lock:
+            self._cached = {
+                key: copy.deepcopy(value)
+                for key, value in payload.items()
+                if key not in {"serial", "shared"}
+            }
+        self._publish_delta(delta)
         return payload
 
     def submit_serial_connect(self, settings: SerialSettings) -> JobRecord:
@@ -108,7 +189,65 @@ class USBService:
         return self.runtime.jobs_manager.cancel(job_id)
 
     def close(self) -> None:
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            timer = self._hotplug_timer
+            self._hotplug_timer = None
+        if timer is not None:
+            timer.cancel()
+        self._hotplug_monitor.stop()
+        self._executor.shutdown(wait=True, cancel_futures=True)
         self.serial.disconnect()
+
+    def _refresh_worker(self) -> None:
+        try:
+            self.refresh_now()
+        finally:
+            with self._lock:
+                self._refresh_pending = False
+
+    def _on_hotplug(self, _event: HotplugEvent) -> None:
+        """Coalesce USB/tty/block bursts so sysfs is read only after it settles."""
+
+        with self._lock:
+            if self._closed:
+                return
+            if self._hotplug_timer is not None and self._hotplug_timer.is_alive():
+                return
+            self._hotplug_timer = threading.Timer(0.25, self._finish_hotplug_batch)
+            self._hotplug_timer.daemon = True
+            self._hotplug_timer.start()
+
+    def _finish_hotplug_batch(self) -> None:
+        with self._lock:
+            self._hotplug_timer = None
+            if self._closed:
+                return
+        self.request_refresh()
+
+    def _publish_delta(self, delta) -> None:
+        bus = getattr(self.runtime, "events_bus", None)
+        publish = getattr(bus, "publish", None)
+        if not callable(publish):
+            return
+        for event_type, records in (
+            ("device.connected", delta.added),
+            ("device.disconnected", delta.removed),
+        ):
+            for record in records:
+                publish(
+                    event_type,
+                    source="devices",
+                    payload={
+                        "device_id": record.identifier,
+                        "name": record.name,
+                        "connection": record.connection,
+                        "state": record.state.value,
+                    },
+                    persist=False,
+                )
 
     def _submit_write(self, name: str, writer: Callable[[], int]) -> JobRecord:
         def job(context: JobContext) -> dict[str, Any]:

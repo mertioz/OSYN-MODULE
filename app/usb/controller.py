@@ -40,5 +40,8 @@ class USBActionController:
     def clear_console(self) -> None:
         self.service.clear_serial_console()
 
+    def refresh_devices(self) -> bool:
+        return self.service.request_refresh()
+
     def cancel(self, job_id: str) -> bool:
         return self.service.cancel(job_id)

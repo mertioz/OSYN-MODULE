@@ -7,6 +7,16 @@ from datetime import datetime, timezone
 from typing import Any
 
 from app.ui.design import StatusVisual, normalize_status, status_visual
+from app.ui.device_viewmodels import (
+    DeviceCenterView,
+    DeviceFilesView,
+    MicrocontrolView,
+    WirelessCenterView,
+    build_device_center_view,
+    build_device_files_view,
+    build_microcontrol_view,
+    build_wireless_center_view,
+)
 from app.ui.network_viewmodels import NetworkCenterView, build_network_center_view
 from app.ui.usb_viewmodels import USBCenterView, build_usb_center_view
 
@@ -103,6 +113,10 @@ class UISnapshot:
     system_panels: tuple[PanelView, ...]
     network: NetworkCenterView
     usb: USBCenterView
+    devices: DeviceCenterView
+    device_files: DeviceFilesView
+    microcontrol: MicrocontrolView
+    wireless: WirelessCenterView
     battery: BatteryView
     simulation_enabled: bool
 
@@ -117,6 +131,10 @@ def build_ui_snapshot(
     config_payload: Mapping[str, Any],
     network_payload: Mapping[str, Any] | None = None,
     usb_payload: Mapping[str, Any] | None = None,
+    devices_payload: Mapping[str, Any] | None = None,
+    device_files_payload: Mapping[str, Any] | None = None,
+    microcontrol_payload: Mapping[str, Any] | None = None,
+    wireless_payload: Mapping[str, Any] | None = None,
     battery_payload: Mapping[str, Any] | None = None,
     now: datetime | None = None,
 ) -> UISnapshot:
@@ -183,6 +201,10 @@ def build_ui_snapshot(
         ),
         network=build_network_center_view(network_payload),
         usb=build_usb_center_view(usb_payload),
+        devices=build_device_center_view(devices_payload),
+        device_files=build_device_files_view(device_files_payload),
+        microcontrol=build_microcontrol_view(microcontrol_payload),
+        wireless=build_wireless_center_view(wireless_payload),
         battery=battery,
         simulation_enabled=simulation_enabled,
     )

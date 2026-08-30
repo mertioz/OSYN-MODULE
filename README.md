@@ -2,7 +2,7 @@
 
 Socle applicatif modulaire de la mallette OSYN. La cible principale est un Raspberry Pi 3 Model A+ sous Raspberry Pi OS Lite 32 bits / Debian 13 (`armv7l`) avec Python 3.13+. Le développement et les tests sans matériel fonctionnent aussi sous Windows.
 
-Ce socle ne contient encore aucun protocole matériel spécifique actif. Il fournit une découverte série/USB passive, une console USB série générique uniquement après connexion et émission explicites, des transports réutilisables, le codec logiciel JSONL du futur protocole Pico et un runtime léger pour les futurs traitements longs. Les déclarations Pico 2 W, Proxmark3, Sub-GHz, infrarouge et iButton n'exécutent aucune commande sur un périphérique.
+Le socle conserve une découverte série/USB passive et n'ouvre jamais automatiquement un périphérique. Il fournit une console série générique explicite, un registre partagé d'appareils/capacités, un adaptateur de fichiers MicroPython via `mpremote` uniquement après validation demandée par l'utilisateur, le codec JSONL du futur protocole Pico et un runtime léger. Les déclarations Pico 2 W, Proxmark3, Sub-GHz, infrarouge et iButton n'exécutent aucune commande à la découverte.
 
 ## Architecture
 
@@ -20,6 +20,13 @@ app/
     discovery.py          inventaire passif via pyserial
     inventory.py          modèle série/USB sérialisable
     matching.py           profils de reconnaissance configurables
+  devices/
+    models.py             identité, état, capacités et actions partagés
+    registry.py           cycle de vie unique pour Appareils/Files/Microcontrol/Wireless
+    hotplug.py            écoute udev Linux, debounce et arrêt borné
+    filesystems.py        routage stockage monté/mpremote et commandes argv bornées
+    service.py            opérations de fichiers distants via jobs
+    controller.py         actions explicites consommables par l'UI
   filesystem/
     explorer.py           navigation locale bornée au home utilisateur
   python_runner/
@@ -39,6 +46,13 @@ app/
     fake.py               transport mémoire pour les tests
   protocols/
     pico_v1.py            enveloppes et codec JSON Lines V1
+  microcontrol/
+    models.py             états et commandes structurées du futur protocole Pico
+    service.py            validation MicroPython explicite et diagnostics
+    controller.py         actions Microcontrol consommables par l'UI
+  wireless/
+    models.py             backends, sessions/captures et gating des actions signal
+    service.py            projection des capacités partagées vers Wireless
   network/
     command.py            subprocess bornés, environnement propre et secrets stdin
     networkmanager.py     Wi-Fi/LAN via l'API NetworkManager exposée par nmcli
@@ -53,7 +67,7 @@ app/
     simulation.py         jobs de démonstration sans matériel
     service.py            assemblage, historique et santé du runtime
   ui/
-    appliance_screens.py  Home, Files, Wireless et Settings
+    appliance_screens.py  Home, Files et Settings
     python_screen.py      éditeur Python tactile, console et historique
     virtual_keyboard.py   clavier tactile auto, texte/code, secrets et numérique
     design.py             couleurs, tailles et styles d'état OSYN
@@ -65,8 +79,11 @@ app/
     network_screen.py     Centre réseau tactile Wi-Fi, Bluetooth et LAN
     network_viewmodels.py adaptation testable des états réseau
     rounded.py            éléments ttk arrondis légers et réutilisables
-    usb_screen.py         Centre USB et console série tactiles
-    usb_viewmodels.py     adaptation testable de l'inventaire USB
+    usb_screen.py         Appareils et console série avancée
+    usb_viewmodels.py     adaptation testable des détails USB
+    device_screens.py     Microcontrol, Wireless et navigation Plus
+    device_viewmodels.py  projections du registre partagé
+    toasts.py             notifications appareil bornées et sans focus
     window.py             fenêtre, navigation et boucle Tk
     launcher.py           démarrage et erreurs graphiques contrôlées
 provisioning/
@@ -133,9 +150,11 @@ python -m app.main ui
 
 ## Interface tactile
 
-L'interface 1024x600 utilise Tkinter/ttk et un thème OSYN sur mesure, sans moteur web, Qt, animation ni dépendance graphique Python supplémentaire. Le Home appliance sombre est l'écran par défaut. Son dock tactile donne accès à **Files**, **Python**, **Network**, **Wireless**, **USB** et **Settings**; le logo OSYN ramène toujours au Home. Les boutons et cartes utilisent des éléments ttk arrondis nine-slice générés en mémoire, avec états normal, pressé, sélectionné et désactivé, sans asset ni boucle d'animation.
+L'interface 1024x600 utilise Tkinter/ttk et un thème OSYN sur mesure, sans moteur web, Qt, animation ni dépendance graphique Python supplémentaire. Le Home sombre est l'écran par défaut. Pour préserver de grandes cibles tactiles, le dock principal contient **Files**, **Python**, **Network**, **Appareils** et **Plus**; Plus ouvre les vraies sections **Wireless**, **Microcontrol** et **Settings**. Le logo OSYN ramène toujours au Home.
 
-Files démarre dans le home mais peut parcourir toute la racine `/` avec les permissions normales du compte `osyn`. Back, Up, Home et Root restent disponibles; seuls le dossier ouvert et un nombre borné d'entrées sont lus sur un worker dédié. Les fichiers masqués, liens symboliques ou cassés, points de montage, taille, type, date, mode, propriétaire et groupe sont présentés sans exécuter ni modifier un fichier. Un dossier protégé produit `Permission refusée` sans élévation ni contournement.
+La surface par défaut suit un principe débutant d'abord : une action principale claire, des états lisibles et peu de contrôles. Les identifiants USB, paramètres série, limites de processus, détails de protocole et diagnostics restent accessibles dans **Détails**, **Avancé** ou **Diagnostics**. Ils ne sont pas supprimés.
+
+Files démarre dans le home mais peut parcourir toute la racine `/` avec les permissions normales du compte `osyn`. Une ligne **Sources** relie le stockage local, les volumes amovibles montés et les systèmes de fichiers distants explicitement validés. Back, Up, Home et Root restent disponibles; seuls le dossier ouvert et un nombre borné d'entrées sont lus sur un worker/job dédié. Les fichiers masqués, liens symboliques ou cassés, points de montage, taille, type, date, mode, propriétaire et groupe sont présentés sans exécuter ni modifier un fichier. Un dossier protégé produit `Permission refusée` sans élévation ni contournement.
 
 Un fichier `.py` lisible sélectionné dans Files propose **Ouvrir dans Python**. Cette action charge uniquement son texte et ne l'exécute jamais. L'écran Python offre Nouveau, Ouvrir, Enregistrer, Enregistrer sous, Exécuter, Stop et Effacer console, avec chemin courant, marqueur de modifications, numéros de ligne visibles, indentation par quatre espaces, annulation Tk et police monospace. Un fichier existant n'est remplacé depuis Enregistrer sous qu'après confirmation explicite; les droits Linux normaux restent l'unique autorité.
 
@@ -143,7 +162,7 @@ Le clavier virtuel OSYN apparaît automatiquement lorsqu'un champ Tk modifiable 
 
 Dans la fenêtre principale, l'en-tête et le dock cèdent temporairement leur place au clavier : le contenu actif est redimensionné au lieu d'être recouvert. L'éditeur, les commandes Run/Stop et les actions fichier restent donc accessibles à 1024×600. Le même composant alimente les arguments et chemins Python, la saisie USB série, les chemins Ouvrir/Enregistrer sous, les mots de passe Wi-Fi/PIN Bluetooth masqués et les champs IP statiques. Aucun historique, aperçu ou log de frappe n'est créé.
 
-Network réutilise intégralement les backends NetworkManager/BlueZ validés. L'état de la radio Wi-Fi vient de `nmcli radio wifi`; les points d'accès et profils actifs sont réconciliés avec l'état courant. Les états Bluetooth soft-block, hard-block, éteint, alimenté, pairé, fiable et connecté sont relus via les propriétés filtrées BlueZ. Après chaque action, l'UI déclenche immédiatement un rafraîchissement et accélère temporairement son polling à 300 ms jusqu'à la fin du job. Les vues **Détails** Wi-Fi, Bluetooth et LAN n'affichent aucun secret.
+Network réutilise intégralement les backends NetworkManager/BlueZ validés. L'état de la radio Wi-Fi vient de `nmcli radio wifi`; les points d'accès et profils actifs sont réconciliés avec l'état courant. Les états Bluetooth soft-block, hard-block, éteint, alimenté, pairé, fiable et connecté sont relus via les propriétés filtrées BlueZ. Après une action, seule l'activité légère des jobs est relue rapidement; les commandes système sont invalidées puis relues après le résultat au lieu d'être relancées à chaque tic. Les vues **Détails** Wi-Fi, Bluetooth et LAN n'affichent aucun secret.
 
 Settings conserve le thème, le fond et les préférences d'horloge dans `~/.config/osyn/ui-settings.json` sous Linux. Le défaut reste noir/graphite avec accent cyan. Les fonds procéduraux n'ajoutent aucun asset; un PNG, GIF, PGM ou PPM local peut être chargé directement par Tk, sans Pillow. Une préférence corrompue, un thème inconnu ou une image supprimée retombe proprement sur les valeurs OSYN. La zone batterie affiche un pourcentage uniquement lorsqu'un périphérique Linux `power_supply` de type `Battery` fournit une capacité valide; sinon elle affiche `BAT —`.
 
@@ -184,15 +203,40 @@ Cette commande est un instantané rapide et n'initie jamais de scan. La liste de
 
 Les réseaux 802.1X nécessitant certificats/identité et WEP sont refusés clairement dans cette première version plutôt que d'être configurés partiellement.
 
-## Centre de périphériques USB
+## Appareils et registre partagé
 
-Le Centre USB lit passivement `/sys/bus/usb/devices`, `/sys/class/tty`, `/sys/class/block` et `/proc/self/mountinfo`. Il ne lance pas de scan récursif du système, ne busy-loop pas et ne suppose aucun nom `/dev`; l'actualisation non bloquante de l'UI rend les branchements et retraits visibles sans redémarrage. Les descripteurs disponibles comprennent bus/device, VID/PID, fabricant, produit, numéro de série, classe/sous-classe/protocole, interfaces, drivers, nœuds `/dev`, TTY, stockage bloc et montages.
+**Appareils** remplace le Centre USB comme vue humaine de tout matériel connecté. La couche Linux continue de lire passivement `/sys/bus/usb/devices`, `/sys/class/tty`, `/sys/class/block` et `/proc/self/mountinfo`. Après l'inventaire initial, un unique `udevadm monitor --udev --property` écoute USB, TTY et block; les rafales sont débouncées avant une nouvelle lecture sysfs. Il n'y a ni `lsusb` périodique, ni ouverture automatique de port, ni scan récursif.
 
-Un registre de handlers attribue uniquement les capacités réellement détectées : `SERIAL`, `STORAGE`, `HID`, `KNOWN DEVICE` et `UNSUPPORTED CONTROL`. Un profil Pico/Proxmark configuré peut marquer un candidat `KNOWN DEVICE`, mais ne le rend jamais disponible et n'autorise aucun protocole arbitraire. HID et les périphériques vendor-specific restent descriptifs lorsque OSYN ne possède pas de handler de contrôle.
+Le registre partagé donne à chaque appareil une identité stable fondée d'abord sur le numéro de série, sinon sur VID/PID et la topologie physique. Un changement de `/dev/ttyACM0` vers `/dev/ttyACM1` ne crée donc pas un nouveau contrôleur. Appareils, Files, Microcontrol et Wireless lisent le même objet et sa même révision. Les anciennes métadonnées expertes — VID/PID, fabricant, produit, série, classes, interfaces, drivers, sysfs, nœuds, stockage et montages — restent sous **Détails**.
 
-La première capacité contrôlable est USB Serial/CDC/TTY. L'utilisateur choisit explicitement port, baudrate et format, puis Connecter/Envoyer/Déconnecter; la découverte seule n'ouvre jamais le transport et n'émet aucun octet. La console réutilise `SerialTransport`, reçoit sur un thread borné, limite son historique à 256 enregistrements/64 Kio, accepte texte ou hexadécimal explicite et normalise timeout, permission, port occupé et disparition. Un volume monté propose **Ouvrir dans Fichiers** et n'exécute jamais son contenu.
+Les actions viennent exclusivement des capacités détectées. Un volume monté reçoit **Ouvrir**; un appareil série reçoit **Console série**; un Pico validé peut recevoir fichiers, Python et exécution explicite; un matériel non pris en charge conserve **Détails** seulement. La console série existante reste disponible comme outil avancé et conserve ses limites de 256 enregistrements/64 Kio.
+
+Les connexions/déconnexions publient un événement mémoire non persistant. Une file de toasts bornée, débouncée et auto-expirante l'affiche en bas à droite sans prendre le focus. Toucher un toast de connexion ouvre l'appareil correspondant.
+
+## Fichiers d'appareils et transferts
+
+Le routeur distingue strictement deux familles :
+
+- un montage local, ouvert par Files avec les permissions normales de `osyn` ;
+- un système de fichiers distant MicroPython, disponible seulement après handshake explicite réussi.
+
+L'adaptateur distant lance `mpremote` avec un argv structuré, `shell=False`, environnement borné, timeout fini, sorties bornées et annulation coopérative. Il ne considère jamais `/dev/ttyACM*` comme un système de fichiers. La navigation distante est limitée à 300 entrées; upload, download et exécution Python sont des jobs explicites. Un upload n'est jamais exécuté automatiquement et un débranchement devient une erreur `DEVICE_DISCONNECTED` exploitable.
+
+## Microcontrol
+
+Microcontrol se concentre sur le Pico 2 W tout en restant utilisable hors ligne. Un Pico seulement visible comme USB générique est affiché comme **détecté**, sans action de protocole. Un profil Pico correspondant produit un **candidat**; le bouton **Reconnecter** demande alors explicitement à `mpremote` de confirmer MicroPython. Seul ce handshake ajoute les capacités fichiers, transferts et exécution, et marque le contrôleur **prêt**.
+
+Le port actuel reste un endpoint remplaçable, pas une identité. Diagnostics expose les identifiants, compteurs et valeurs optionnelles sans inventer firmware, uptime, fréquence ou mémoire. La surface versionnée du futur firmware OSYN prévoit `ping`, `get_info`, `get_health`, `get_capabilities`, `reboot` et configuration get/set; aucune de ces commandes n'est prétendue disponible avant implémentation du firmware.
+
+## Wireless
+
+Wireless est un centre de signaux distinct de Network. Son registre de backends couvre Proxmark3 LF/HF (dont 13,56 MHz), CC1101 433 MHz, CC1101 868/915 MHz et IR. Chaque backend décrit ses capacités, sessions/captures futures et actions autorisées. Sans pilote et capacité validés, l'état reste indisponible et aucun bouton actif n'est montré.
+
+Les actions de transmission, replay, émulation ou écriture ne sont jamais génériques. Elles devront être supportées simultanément par le backend, le matériel et le protocole, rester des actions utilisateur explicites et refuser les contenus protégés, rolling codes, contournements d'authentification ou d'accès.
 
 ## Python Runner local
+
+La page Python par défaut montre l'éditeur, **Enregistrer**, **Run**, **Stop** et **Output**. **Fichiers…** révèle Nouveau/Ouvrir/Enregistrer sous; **Avancé** révèle arguments, dossier de travail, timeout, limites CPU/RAM/processus/descripteurs, commande et historique. Cette divulgation progressive ne modifie pas le backend décrit ci-dessous.
 
 Chaque action **Exécuter** démarre un subprocess distinct avec un argv structuré et `shell=False`. L'interpréteur courant (`sys.executable`) est utilisé par défaut : dans l'appliance, il s'agit donc du Python du venv OSYN. Le processus hérite de l'utilisateur normal `osyn`; ni `sudo`, ni shell, ni élévation ne sont utilisés. Le dossier de travail est le dossier du script par défaut et peut être remplacé par la configuration ou par le champ tactile dédié. Les arguments sont analysés avec `shlex` puis transmis directement; les valeurs des options usuelles de mot de passe, token, secret et clé sont masquées dans la commande affichée.
 
@@ -239,6 +283,14 @@ Le gestionnaire utilise par défaut deux threads workers et une file bornée. Un
 Les ressources logiques `pico`, `proxmark`, `subghz`, `infrared` et `ibutton` sont réservées atomiquement et exclusivement pendant un job. Il s'agit uniquement de verrous logiciels : ce sprint ne contient ni handshake ni commande matérielle.
 
 Le bus d'événements et ses abonnements sont thread-safe et bornés. SQLite conserve par défaut l'historique dans `data/osyn.db`, avec un schéma versionné et des rétentions configurables. Les jobs ne sont écrits qu'à leur état terminal; les événements de progression restent en mémoire afin d'éviter des écritures répétées sur la microSD. `MemoryStore` fournit le même contrat sans fichier pour les tests.
+
+Pour l'interface, l'activité récente des jobs/événements vient directement des buffers mémoire : le rafraîchissement rapide n'interroge plus SQLite. Les métadonnées stables sont mises en cache, la santé système et le réseau ont des TTL lents distincts, et une invalidation immédiate n'a lieu qu'après action utilisateur. Un diff de snapshot limite le rendu à la section modifiée; Home met à jour ses textes dynamiques sans reconstruire son fond, et Network/Appareils ne recréent pas leurs cartes sur une simple progression.
+
+## Budget Raspberry Pi 3 A+
+
+Le sprint n'ajoute aucun framework graphique, navigateur, daemon permanent ou pool massif. En régime UI, les ajouts permanents sont un processus léger `udevadm monitor`, son thread lecteur et un worker unique d'inventaire appareil. Les deux workers runtime existants sont conservés. Les deux lecteurs temporaires de sortie `mpremote` n'existent que pendant une opération explicite. Files conserve son worker unique et le runner Python ses lecteurs uniquement durant une exécution.
+
+Les nouvelles bornes principales sont : 64 appareils USB, 32 tombstones déconnectés, 128 clés de debounce, 4 toasts, 16 événements UI de notification, 300 entrées distantes, 64 Kio par flux `mpremote` et 20 s par commande appareil. La photographie UI réutilise des caches bornés et ne déclenche aucune énumération USB.
 
 Les fichiers `.db`, WAL et SHM sont ignorés par Git. Les purges sont ciblées :
 
@@ -300,9 +352,11 @@ python -m compileall app tests modules provisioning scripts
 git diff --check
 ```
 
-La suite simule notamment l'absence de `vcgencmd`, `/proc/meminfo`, batterie et pyserial, les inventaires et hotplug USB, les capacités/handlers, la console série, les erreurs de pilotes, les matchers, les transports, le protocole JSONL, les jobs et leurs verrous, le bus concurrent, SQLite, la rétention, la simulation explicite, la configuration invalide, la rotation des logs, le Home/dock 1024x600, les contrôles arrondis, les états Wi-Fi/Bluetooth, Files, Settings et les sorties CLI/JSON. Le runner est couvert avec de vrais subprocess non destructifs pour succès, stdout/stderr, erreurs, arrêt, timeout, sorties bruyantes, arguments, dossier de travail et historique; les groupes de processus et `RLIMIT_CPU` sont vérifiés sur POSIX. Le clavier virtuel est vérifié pour focus automatique, modes complet/numérique/secret, Shift/Caps/symboles, édition au curseur, sélection, indentation, flèches, masquage, reflow et saisie Python intégrale avec de vrais widgets Tk lorsque l'affichage est disponible. Elle ne dépend pas du hostname ni d'un périphérique connecté.
+La suite simule notamment l'absence de `vcgencmd`, `/proc/meminfo`, batterie et pyserial, les inventaires et hotplug USB, udev/debounce, la file de toasts, l'identité partagée malgré un changement de port, les actions capability-gated, les routes de fichiers locales/distantes, le débranchement en opération, Microcontrol, Wireless, les capacités/handlers, la console série, les transports, le protocole JSONL, les jobs et leurs verrous, le bus concurrent, SQLite, la rétention, la simulation explicite, la configuration invalide, la rotation des logs, le Home/dock 1024x600, les diffs/TTL UI, les styles sombres/focus, les états Wi-Fi/Bluetooth, Files, Settings et les sorties CLI/JSON. Le runner est couvert avec de vrais subprocess non destructifs pour succès, stdout/stderr, erreurs, arrêt, timeout, sorties bruyantes, arguments, dossier de travail et historique; les groupes de processus et `RLIMIT_CPU` sont vérifiés sur POSIX. Le clavier virtuel est vérifié avec de vrais widgets Tk lorsque l'affichage est disponible. La suite ne dépend pas du hostname ni d'un périphérique connecté.
 
 Le parcours de validation physique OSY-M-47 est détaillé dans [docs/python-runner-validation.md](docs/python-runner-validation.md). La tâche reste `in progress` tant que ce parcours n'a pas été confirmé sur le Raspberry Pi réel.
+
+Le parcours OSY-M-48 pour udev, toasts, Appareils, sources Files, Pico/MicroPython, performances et écran tactile est détaillé dans [docs/device-integration-validation.md](docs/device-integration-validation.md). OSY-M-48 doit rester `in progress` jusqu'à cette validation physique.
 
 ## Workflow Codex vers Raspberry Pi
 
