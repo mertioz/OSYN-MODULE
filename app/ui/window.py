@@ -36,6 +36,7 @@ from app.ui.python_screen import PythonScreen
 from app.ui.theme import configure_osyn_theme
 from app.ui.usb_screen import USBScreen
 from app.ui.viewmodels import UISnapshot
+from app.ui.virtual_keyboard import VirtualKeyboardController, VirtualKeyboardPanel
 from app.usb.controller import USBActionController
 
 
@@ -106,6 +107,7 @@ class OSYNWindow:
 
     def _build_layout(self) -> None:
         shell = ttk.Frame(self.root, style="Root.TFrame")
+        self._shell = shell
         shell.pack(fill="both", expand=True)
         shell.rowconfigure(0, minsize=HEADER_HEIGHT)
         shell.rowconfigure(1, weight=1)
@@ -113,6 +115,7 @@ class OSYNWindow:
         shell.columnconfigure(0, weight=1)
 
         header = ttk.Frame(shell, style="Header.TFrame", padding=(28, 10, 28, 6))
+        self._header = header
         header.grid(row=0, column=0, sticky="nsew")
         header.columnconfigure(2, weight=1)
         ttk.Button(
@@ -176,6 +179,7 @@ class OSYNWindow:
         dock_outer = ttk.Frame(
             shell, style="Root.TFrame", padding=(DOCK_SIDE_MARGIN, 8, DOCK_SIDE_MARGIN, 12)
         )
+        self._dock_outer = dock_outer
         dock_outer.grid(row=2, column=0, sticky="nsew")
         dock = ttk.Frame(dock_outer, style="Surface.TFrame", padding=(7, 5))
         dock.pack(fill="both", expand=True)
@@ -193,8 +197,34 @@ class OSYNWindow:
                 padx=(0 if index == 0 else DOCK_GAP // 2, 0 if index == len(NAVIGATION_ITEMS) - 1 else DOCK_GAP // 2),
             )
             self._nav_buttons[item.screen] = button
+        self.virtual_keyboard = VirtualKeyboardController(
+            self.root,
+            shell,
+            placement=self._place_virtual_keyboard,
+        )
+
+    def _place_virtual_keyboard(
+        self,
+        panel: VirtualKeyboardPanel,
+        visible: bool,
+        height: int,
+    ) -> None:
+        if visible:
+            self._header.grid_remove()
+            self._dock_outer.grid_remove()
+            self._shell.rowconfigure(0, minsize=0)
+            self._shell.rowconfigure(2, minsize=height)
+            panel.grid(row=2, column=0, sticky="nsew")
+        else:
+            panel.grid_remove()
+            self._shell.rowconfigure(0, minsize=HEADER_HEIGHT)
+            self._shell.rowconfigure(2, minsize=DOCK_HEIGHT)
+            self._header.grid()
+            self._dock_outer.grid()
 
     def _select_screen(self, screen: ScreenId | str) -> None:
+        if hasattr(self, "virtual_keyboard"):
+            self.virtual_keyboard.hide()
         selected = ScreenId(screen)
         self.navigation.select(selected)
         self._title_label.configure(text=SCREEN_TITLES[selected])
@@ -307,6 +337,7 @@ class OSYNWindow:
             "touch_friendly": report.touch_friendly,
             "screen": self.navigation.current.value,
             "loaded": self._last_snapshot is not None,
+            "virtual_keyboard": self.virtual_keyboard.visible,
             "dock": tuple(item.label for item in NAVIGATION_ITEMS),
             "screens": tuple(screen.value for screen in self._screens),
         }
@@ -321,6 +352,7 @@ class OSYNWindow:
             python = self._screens.get(ScreenId.PYTHON)
             if isinstance(python, PythonScreen):
                 python.close()
+            self.virtual_keyboard.close()
 
     def _close_window(self) -> None:
         python = self._screens.get(ScreenId.PYTHON)
@@ -331,6 +363,7 @@ class OSYNWindow:
             files.close()
         if isinstance(python, PythonScreen):
             python.close()
+        self.virtual_keyboard.close()
         self.root.destroy()
 
 

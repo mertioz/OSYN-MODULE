@@ -21,6 +21,7 @@ def configure_osyn_theme(root: Tk, theme_id: str = "osyn") -> ttk.Style:
     style.configure("Sidebar.TFrame", background=palette.header)
     style.configure("Header.TFrame", background=palette.background)
     style.configure("Surface.TFrame", background=palette.surface)
+    style.configure("Keyboard.TFrame", background=palette.header)
     style.configure(
         "Card.TFrame",
         background=palette.surface,
@@ -137,6 +138,14 @@ def configure_osyn_theme(root: Tk, theme_id: str = "osyn") -> ttk.Style:
         palette.accent_dark, palette.accent, (12, 9), (family, 9, "bold"),
     )
     _button_style(
+        style, "Keyboard.TButton", palette.surface_alt, palette.text,
+        palette.accent_dark, palette.accent, (3, 2), (family, 9, "bold"),
+    )
+    _button_style(
+        style, "Active.Keyboard.TButton", palette.accent_dark, palette.accent,
+        palette.accent_dark, palette.accent, (3, 2), (family, 9, "bold"),
+    )
+    _button_style(
         style, "Active.Touch.TButton", palette.accent_dark, palette.accent,
         palette.accent_dark, palette.accent, (12, 9), (family, 9, "bold"),
     )
@@ -154,6 +163,8 @@ def configure_osyn_theme(root: Tk, theme_id: str = "osyn") -> ttk.Style:
         "Active.Dock.TButton": (palette.accent_dark, palette.accent_dark, palette.accent_dark),
         "Accent.TButton": (palette.accent, palette.text_soft, palette.text_soft),
         "Touch.TButton": (palette.surface_alt, palette.accent_dark, palette.accent_dark),
+        "Keyboard.TButton": (palette.surface_alt, palette.accent_dark, palette.accent_dark),
+        "Active.Keyboard.TButton": (palette.accent_dark, palette.accent_dark, palette.accent_dark),
         "Active.Touch.TButton": (palette.accent_dark, palette.accent_dark, palette.accent_dark),
         "FileRow.TButton": (palette.surface, palette.surface_alt, palette.accent_dark),
     }

@@ -4,7 +4,7 @@ import shlex
 import tkinter as tk
 from dataclasses import dataclass
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import messagebox, ttk
 
 from app.python_runner.document import DocumentError, PythonDocument
 from app.python_runner.runner import (
@@ -16,6 +16,7 @@ from app.python_runner.runner import (
 from app.ui.components import StatusBadge
 from app.ui.design import ACCENT, MUTED, RED, SURFACE_ALT, TEXT_SOFT
 from app.ui.viewmodels import UISnapshot
+from app.ui.virtual_keyboard import KeyboardSpec, TouchInputDialog
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,7 +32,7 @@ class PythonWorkspaceLayout:
         return (
             self.editor_width >= 520
             and self.console_width >= 340
-            and self.workspace_height >= 280
+            and self.workspace_height >= 200
         )
 
 
@@ -208,13 +209,19 @@ class PythonScreen(ttk.Frame):
         ttk.Label(options, text="Arguments", style="ScreenMeta.TLabel").grid(
             row=0, column=0, padx=(0, 5)
         )
-        ttk.Entry(options, textvariable=self._arguments, font=("TkFixedFont", 9)).grid(
+        self._arguments_entry = ttk.Entry(
+            options, textvariable=self._arguments, font=("TkFixedFont", 9)
+        )
+        self._arguments_entry.grid(
             row=0, column=1, sticky="ew", ipady=4, padx=(0, 10)
         )
         ttk.Label(options, text="Dossier", style="ScreenMeta.TLabel").grid(
             row=0, column=2, padx=(0, 5)
         )
-        ttk.Entry(options, textvariable=self._cwd, font=("TkFixedFont", 9)).grid(
+        self._cwd_entry = ttk.Entry(
+            options, textvariable=self._cwd, font=("TkFixedFont", 9)
+        )
+        self._cwd_entry.grid(
             row=0, column=3, sticky="ew", ipady=4, padx=(0, 6)
         )
         ttk.Button(
@@ -366,12 +373,14 @@ class PythonScreen(ttk.Frame):
         self._message.configure(text="Nouveau script")
 
     def _open_document(self) -> None:
-        initial = self.document.path.parent if self.document.path else Path.home()
-        selected = filedialog.askopenfilename(
-            parent=self,
+        initial = self.document.path or (Path.home() / "script.py")
+        selected = TouchInputDialog.ask(
+            self,
             title="Ouvrir un script Python",
-            initialdir=str(initial),
-            filetypes=(("Scripts Python", "*.py"), ("Tous les fichiers", "*.*")),
+            prompt="Chemin complet du fichier .py · Files permet aussi de parcourir les dossiers.",
+            initial=str(initial),
+            spec=KeyboardSpec.text(),
+            accept_label="Ouvrir",
         )
         if selected:
             self.open_path(selected)
@@ -391,14 +400,14 @@ class PythonScreen(ttk.Frame):
 
     def _save_as(self) -> bool:
         self._sync_document()
-        initial = self.document.path.parent if self.document.path else Path.home()
-        selected = filedialog.asksaveasfilename(
-            parent=self,
+        initial = self.document.path or (Path.home() / "script.py")
+        selected = TouchInputDialog.ask(
+            self,
             title="Enregistrer le script Python",
-            initialdir=str(initial),
-            initialfile=self.document.path.name if self.document.path else "script.py",
-            defaultextension=".py",
-            filetypes=(("Scripts Python", "*.py"),),
+            prompt="Chemin complet du nouveau fichier .py.",
+            initial=str(initial),
+            spec=KeyboardSpec.text(),
+            accept_label="Enregistrer",
         )
         if not selected:
             return False
@@ -571,8 +580,13 @@ class PythonScreen(ttk.Frame):
         initial = self._cwd.get().strip()
         if not initial:
             initial = str(self.document.path.parent if self.document.path else Path.home())
-        selected = filedialog.askdirectory(
-            parent=self, title="Dossier de travail", initialdir=initial
+        selected = TouchInputDialog.ask(
+            self,
+            title="Dossier de travail",
+            prompt="Chemin complet utilisé comme dossier courant du script.",
+            initial=initial,
+            spec=KeyboardSpec.text(),
+            accept_label="Utiliser",
         )
         if selected:
             self._cwd.set(selected)

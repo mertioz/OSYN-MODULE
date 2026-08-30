@@ -28,6 +28,11 @@ from app.ui.network_viewmodels import (
     wifi_control_presentation,
 )
 from app.ui.viewmodels import UISnapshot
+from app.ui.virtual_keyboard import (
+    KeyboardSpec,
+    TouchInputDialog,
+    VirtualKeyboardController,
+)
 
 
 WIFI_DISRUPTION_WARNING = (
@@ -647,75 +652,19 @@ class TouchSecretDialog:
         numeric_only: bool = False,
         max_length: int | None = None,
     ) -> str | None:
-        dialog = tk.Toplevel(parent)
-        dialog.title(title)
-        dialog.configure(background="#0B1016")
-        dialog.transient(parent.winfo_toplevel())
-        dialog.grab_set()
-        value = tk.StringVar()
-        result: dict[str, str | None] = {"value": None}
-        shifted = {"value": False}
-        ttk.Label(dialog, text=title, style="ScreenTitle.TLabel").pack(anchor="w", padx=18, pady=(14, 6))
-        entry = ttk.Entry(dialog, textvariable=value, show="•", font=("TkDefaultFont", 15))
-        entry.pack(fill="x", padx=18, pady=(0, 8), ipady=7)
-        keyboard = ttk.Frame(dialog, style="Root.TFrame")
-        keyboard.pack(fill="both", expand=True, padx=14)
-        rows = (
-            ("1234567890",)
+        spec = (
+            KeyboardSpec.numeric(secret=True, max_length=max_length)
             if numeric_only
-            else (
-                "1234567890",
-                "qwertyuiop",
-                "asdfghjkl",
-                "zxcvbnm",
-                "!@#$%^&*()",
-                "-_=+[]{};:,.?/\\|",
-                "\"'`~",
-            )
+            else KeyboardSpec.text(secret=True, max_length=max_length)
         )
-        key_buttons: list[tuple[ttk.Button, str]] = []
-        def append(character: str) -> None:
-            if max_length is None or len(value.get()) < max_length:
-                value.set(value.get() + character)
-        for row_index, chars in enumerate(rows):
-            row = ttk.Frame(keyboard, style="Root.TFrame")
-            row.pack(fill="x", pady=2)
-            for char in chars:
-                button = ttk.Button(
-                    row,
-                    text=char,
-                    command=lambda item=char: append(
-                        item.upper() if shifted["value"] else item
-                    ),
-                )
-                button.pack(side="left", expand=True, fill="x", padx=2, ipady=5)
-                key_buttons.append((button, char))
-        controls = ttk.Frame(dialog, style="Root.TFrame")
-        controls.pack(fill="x", padx=16, pady=10)
-        def toggle_shift() -> None:
-            shifted["value"] = not shifted["value"]
-            for button, char in key_buttons:
-                button.configure(text=char.upper() if shifted["value"] else char)
-        if not numeric_only:
-            ttk.Button(controls, text="Maj", command=toggle_shift).pack(side="left", padx=2)
-            ttk.Button(
-                controls,
-                text="Espace",
-                command=lambda: append(" "),
-            ).pack(side="left", expand=True, fill="x", padx=2)
-        ttk.Button(controls, text="⌫", command=lambda: value.set(value.get()[:-1])).pack(side="left", padx=2)
-        ttk.Button(controls, text="Annuler", command=dialog.destroy).pack(side="left", padx=6)
-        def accept() -> None:
-            if value.get():
-                result["value"] = value.get()
-                value.set("")
-                dialog.destroy()
-        ttk.Button(controls, text="Valider", style="Accent.TButton", command=accept).pack(side="left", padx=2)
-        dialog.geometry("620x300" if numeric_only else "800x540")
-        entry.focus_set()
-        dialog.wait_window()
-        value.set("")
-        return result["value"]
+        return TouchInputDialog.ask(
+            parent,
+            title,
+            prompt="La valeur reste masquée et n’est ni mémorisée ni journalisée.",
+            spec=spec,
+            secret=True,
+            max_length=max_length,
+        )
 
 
 class PairingDialog:
@@ -931,38 +880,31 @@ class LanStaticDialog:
         dialog.grab_set()
         values = {"address": tk.StringVar(), "gateway": tk.StringVar(), "dns": tk.StringVar()}
         result: dict[str, tuple[str, str, str] | None] = {"value": None}
-        active = {"key": "address"}
+        controller = VirtualKeyboardController(dialog, dialog)
+        entries: list[ttk.Entry] = []
+        numeric_spec = KeyboardSpec.numeric(decimal=True, extra_characters="/:,")
         ttk.Label(dialog, text=f"IP statique · {interface}", style="ScreenTitle.TLabel").pack(anchor="w", padx=20, pady=(16, 8))
         for key, label in (("address", "Adresse/prefixe"), ("gateway", "Passerelle"), ("dns", "DNS séparés par virgule")):
             ttk.Label(dialog, text=label, style="ScreenMeta.TLabel").pack(anchor="w", padx=20)
             entry = ttk.Entry(dialog, textvariable=values[key], font=("TkDefaultFont", 13))
             entry.pack(fill="x", padx=20, pady=(2, 8), ipady=5)
-            entry.bind("<FocusIn>", lambda _event, selected=key: active.update(key=selected))
-        keypad = ttk.Frame(dialog, style="Root.TFrame")
-        keypad.pack(fill="x", padx=20, pady=(0, 6))
-        for character in "1234567890./:,":
-            ttk.Button(
-                keypad,
-                text=character,
-                command=lambda item=character: values[active["key"]].set(
-                    values[active["key"]].get() + item
-                ),
-            ).pack(side="left", expand=True, fill="x", padx=1)
-        ttk.Button(
-            keypad,
-            text="⌫",
-            command=lambda: values[active["key"]].set(
-                values[active["key"]].get()[:-1]
-            ),
-        ).pack(side="left", expand=True, fill="x", padx=1)
+            controller.register(entry, numeric_spec)
+            entries.append(entry)
         buttons = ttk.Frame(dialog, style="Root.TFrame")
         buttons.pack(fill="x", padx=20, pady=12)
-        ttk.Button(buttons, text="Annuler", command=dialog.destroy).pack(side="left", expand=True, fill="x", padx=(0, 5))
+        def finish(value: tuple[str, str, str] | None = None) -> None:
+            result["value"] = value
+            controller.close()
+            dialog.destroy()
+        ttk.Button(buttons, text="Annuler", command=finish).pack(side="left", expand=True, fill="x", padx=(0, 5))
         def accept() -> None:
             if values["address"].get():
-                result["value"] = (values["address"].get(), values["gateway"].get(), values["dns"].get())
-                dialog.destroy()
+                finish((values["address"].get(), values["gateway"].get(), values["dns"].get()))
         ttk.Button(buttons, text="Créer", style="Accent.TButton", command=accept).pack(side="left", expand=True, fill="x", padx=(5, 0))
-        dialog.geometry("760x500")
+        dialog.bind("<<OSYNVirtualEnter>>", lambda _event: accept())
+        dialog.protocol("WM_DELETE_WINDOW", finish)
+        dialog.geometry("960x570")
+        dialog.after_idle(lambda: controller.show_for(entries[0]))
         dialog.wait_window()
+        controller.close()
         return result["value"]

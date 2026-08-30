@@ -18,6 +18,12 @@ class PythonUIStateTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             python_workspace_layout(width=0)
 
+    def test_keyboard_reflow_keeps_python_workspace_visible(self):
+        layout = python_workspace_layout(content_height=354)
+
+        self.assertGreaterEqual(layout.workspace_height, 200)
+        self.assertTrue(layout.usable)
+
     def test_run_and_stop_controls_follow_every_execution_state(self):
         expected = {
             ExecutionState.READY: (True, False),

@@ -55,6 +55,7 @@ app/
   ui/
     appliance_screens.py  Home, Files, Wireless et Settings
     python_screen.py      éditeur Python tactile, console et historique
+    virtual_keyboard.py   clavier tactile auto, texte/code, secrets et numérique
     design.py             couleurs, tailles et styles d'état OSYN
     preferences.py        apparence utilisateur persistée avec fallbacks sûrs
     viewmodels.py         adaptation testable des données applicatives
@@ -137,6 +138,10 @@ L'interface 1024x600 utilise Tkinter/ttk et un thème OSYN sur mesure, sans mote
 Files démarre dans le home mais peut parcourir toute la racine `/` avec les permissions normales du compte `osyn`. Back, Up, Home et Root restent disponibles; seuls le dossier ouvert et un nombre borné d'entrées sont lus sur un worker dédié. Les fichiers masqués, liens symboliques ou cassés, points de montage, taille, type, date, mode, propriétaire et groupe sont présentés sans exécuter ni modifier un fichier. Un dossier protégé produit `Permission refusée` sans élévation ni contournement.
 
 Un fichier `.py` lisible sélectionné dans Files propose **Ouvrir dans Python**. Cette action charge uniquement son texte et ne l'exécute jamais. L'écran Python offre Nouveau, Ouvrir, Enregistrer, Enregistrer sous, Exécuter, Stop et Effacer console, avec chemin courant, marqueur de modifications, numéros de ligne visibles, indentation par quatre espaces, annulation Tk et police monospace. Un fichier existant n'est remplacé depuis Enregistrer sous qu'après confirmation explicite; les droits Linux normaux restent l'unique autorité.
+
+Le clavier virtuel OSYN apparaît automatiquement lorsqu'un champ Tk modifiable reçoit le focus tactile et disparaît lors d'un changement vers un contrôle non éditable ou avec **Masquer**. Il agit directement sur le curseur et la sélection du widget réel, sans tampon de texte parallèle. Le mode complet propose lettres, chiffres, Shift, Caps, Tab, Entrée, Espace, flèches et une couche de symboles Python; le pavé numérique compact n'affiche le point, le signe ou les caractères réseau que lorsqu'ils sont autorisés pour le champ. Les consoles et vues en lecture seule ne l'ouvrent jamais.
+
+Dans la fenêtre principale, l'en-tête et le dock cèdent temporairement leur place au clavier : le contenu actif est redimensionné au lieu d'être recouvert. L'éditeur, les commandes Run/Stop et les actions fichier restent donc accessibles à 1024×600. Le même composant alimente les arguments et chemins Python, la saisie USB série, les chemins Ouvrir/Enregistrer sous, les mots de passe Wi-Fi/PIN Bluetooth masqués et les champs IP statiques. Aucun historique, aperçu ou log de frappe n'est créé.
 
 Network réutilise intégralement les backends NetworkManager/BlueZ validés. L'état de la radio Wi-Fi vient de `nmcli radio wifi`; les points d'accès et profils actifs sont réconciliés avec l'état courant. Les états Bluetooth soft-block, hard-block, éteint, alimenté, pairé, fiable et connecté sont relus via les propriétés filtrées BlueZ. Après chaque action, l'UI déclenche immédiatement un rafraîchissement et accélère temporairement son polling à 300 ms jusqu'à la fin du job. Les vues **Détails** Wi-Fi, Bluetooth et LAN n'affichent aucun secret.
 
@@ -295,7 +300,7 @@ python -m compileall app tests modules provisioning scripts
 git diff --check
 ```
 
-La suite simule notamment l'absence de `vcgencmd`, `/proc/meminfo`, batterie et pyserial, les inventaires et hotplug USB, les capacités/handlers, la console série, les erreurs de pilotes, les matchers, les transports, le protocole JSONL, les jobs et leurs verrous, le bus concurrent, SQLite, la rétention, la simulation explicite, la configuration invalide, la rotation des logs, le Home/dock 1024x600, les contrôles arrondis, les états Wi-Fi/Bluetooth, Files, Settings et les sorties CLI/JSON. Le runner est couvert avec de vrais subprocess non destructifs pour succès, stdout/stderr, erreurs, arrêt, timeout, sorties bruyantes, arguments, dossier de travail et historique; les groupes de processus et `RLIMIT_CPU` sont vérifiés sur POSIX. Elle ne dépend pas du hostname ni d'un périphérique connecté.
+La suite simule notamment l'absence de `vcgencmd`, `/proc/meminfo`, batterie et pyserial, les inventaires et hotplug USB, les capacités/handlers, la console série, les erreurs de pilotes, les matchers, les transports, le protocole JSONL, les jobs et leurs verrous, le bus concurrent, SQLite, la rétention, la simulation explicite, la configuration invalide, la rotation des logs, le Home/dock 1024x600, les contrôles arrondis, les états Wi-Fi/Bluetooth, Files, Settings et les sorties CLI/JSON. Le runner est couvert avec de vrais subprocess non destructifs pour succès, stdout/stderr, erreurs, arrêt, timeout, sorties bruyantes, arguments, dossier de travail et historique; les groupes de processus et `RLIMIT_CPU` sont vérifiés sur POSIX. Le clavier virtuel est vérifié pour focus automatique, modes complet/numérique/secret, Shift/Caps/symboles, édition au curseur, sélection, indentation, flèches, masquage, reflow et saisie Python intégrale avec de vrais widgets Tk lorsque l'affichage est disponible. Elle ne dépend pas du hostname ni d'un périphérique connecté.
 
 Le parcours de validation physique OSY-M-47 est détaillé dans [docs/python-runner-validation.md](docs/python-runner-validation.md). La tâche reste `in progress` tant que ce parcours n'a pas été confirmé sur le Raspberry Pi réel.
 
