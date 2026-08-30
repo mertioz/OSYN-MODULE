@@ -158,6 +158,27 @@ class MpremoteAdapterVerificationTests(unittest.TestCase):
         self.assertEqual(info["board"], "Raspberry Pi Pico 2 W with RP2350")
         self.assertEqual(info["cpu_frequency_hz"], 150_000_000)
 
+    def test_list_and_run_use_mpremote_command_terminator_before_marker(self):
+        commands = []
+
+        class Runner:
+            def run(self, argv, context=None, check=True):
+                commands.append(tuple(argv))
+                marker = next(value for value in argv if "OSYN_MPREMOTE_OK_" in value)
+                marker = marker.split("'")[1]
+                return CommandResult(tuple(argv), 0, marker + "\n", "")
+
+        adapter = MpremoteFilesystem(Runner(), marker_factory=lambda: "token")
+        adapter.list(self._device(), "/")
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "ok.py"
+            source.write_text("value = 1", encoding="utf-8")
+            adapter.run_python(self._device(), source)
+
+        self.assertIn("+", commands[0])
+        self.assertIn("+", commands[1])
+        self.assertLess(commands[0].index("+"), commands[0].index("exec"))
+
     def test_probe_rejects_eproto_before_handshake_marker(self):
         class Runner:
             def run(self, argv, context=None, check=True):
