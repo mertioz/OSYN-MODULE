@@ -31,7 +31,7 @@ def device_from_usb(device: USBDevice) -> DeviceRecord:
         capabilities.add(DeviceCapability.SERIAL_CONSOLE)
     if "STORAGE" in legacy and device.mount_points:
         capabilities.add(DeviceCapability.LOCAL_FILESYSTEM)
-    if "PICO CANDIDATE" in legacy:
+    if "PICO CANDIDATE" in legacy or "MICROPYTHON CANDIDATE" in legacy:
         capabilities.update(
             {
                 DeviceCapability.MICROCONTROL_CANDIDATE,

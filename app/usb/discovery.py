@@ -228,7 +228,17 @@ def _nodes_for_device(
     nodes: tuple[tuple[Path, str], ...],
     device_path: Path,
 ) -> tuple[str, ...]:
-    return tuple(node for resolved, node in nodes if _is_relative_to(resolved, device_path))
+    matched = []
+    interface_prefix = f"{device_path.name}:"
+    for resolved, node in nodes:
+        try:
+            relative = resolved.relative_to(device_path)
+        except ValueError:
+            continue
+        if not relative.parts or not relative.parts[0].startswith(interface_prefix):
+            continue
+        matched.append(node)
+    return tuple(matched)
 
 
 def _read_mounts(path: Path) -> dict[str, tuple[str, ...]]:

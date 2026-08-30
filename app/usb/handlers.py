@@ -14,6 +14,7 @@ STORAGE = "STORAGE"
 HID = "HID"
 KNOWN_DEVICE = "KNOWN DEVICE"
 PICO_CANDIDATE = "PICO CANDIDATE"
+MICROPYTHON_CANDIDATE = "MICROPYTHON CANDIDATE"
 PROXMARK_CANDIDATE = "PROXMARK CANDIDATE"
 UNSUPPORTED_CONTROL = "UNSUPPORTED CONTROL"
 
@@ -61,6 +62,24 @@ class HIDUSBHandler:
         return HandlerSupport((HID,), False)
 
 
+class MicroPythonUSBHandler:
+    identifier = "micropython-cdc-candidate"
+
+    def inspect(self, device: USBDevice) -> HandlerSupport | None:
+        manufacturer = (device.manufacturer or "").strip().casefold()
+        cdc = any(
+            item.class_code in {0x02, 0x0A}
+            and item.driver in {None, "cdc_acm"}
+            for item in device.interfaces
+        )
+        if "micropython" not in manufacturer or not cdc or not device.serial_ports:
+            return None
+        return HandlerSupport(
+            (KNOWN_DEVICE, MICROPYTHON_CANDIDATE),
+            False,
+        )
+
+
 class ProfileUSBHandler:
     identifier = "configured-device-profiles"
 
@@ -98,7 +117,13 @@ class USBHandlerRegistry:
 
     def __init__(self, handlers: tuple[USBDeviceHandler, ...] | None = None) -> None:
         self._handlers: list[USBDeviceHandler] = list(
-            handlers or (SerialUSBHandler(), StorageUSBHandler(), HIDUSBHandler())
+            handlers
+            or (
+                SerialUSBHandler(),
+                StorageUSBHandler(),
+                HIDUSBHandler(),
+                MicroPythonUSBHandler(),
+            )
         )
 
     def register(self, handler: USBDeviceHandler) -> None:

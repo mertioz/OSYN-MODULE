@@ -4,13 +4,14 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from app.ui.usb_viewmodels import build_usb_center_view
-from app.usb.discovery import USBDiscovery
+from app.usb.discovery import USBDiscovery, _nodes_for_device
 from app.usb.handlers import (
     HID,
     SERIAL,
     STORAGE,
     UNSUPPORTED_CONTROL,
     KNOWN_DEVICE,
+    MICROPYTHON_CANDIDATE,
     ProfileUSBHandler,
     USBHandlerRegistry,
 )
@@ -26,6 +27,18 @@ def write(path: Path, value: str) -> None:
 
 
 class USBDiscoveryTests(unittest.TestCase):
+    def test_child_tty_is_not_attributed_to_parent_usb_hub(self):
+        parent = Path(self.temporary.name) / "physical" / "1-1"
+        child = parent / "1-1.3"
+        tty_path = child / "1-1.3:1.0" / "tty" / "ttyACM0"
+        nodes = ((tty_path, "/dev/ttyACM0"),)
+
+        self.assertEqual(_nodes_for_device(nodes, parent), ())
+        self.assertEqual(
+            _nodes_for_device(nodes, child),
+            ("/dev/ttyACM0",),
+        )
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
@@ -126,6 +139,23 @@ class USBDiscoveryTests(unittest.TestCase):
 
 
 class USBHandlerTests(unittest.TestCase):
+    def test_micropython_cdc_is_a_candidate_without_claiming_osyn_ready(self):
+        device = USBHandlerRegistry().describe(
+            self.device(
+                manufacturer="MicroPython",
+                product="Board in FS mode",
+                serial_ports=("/dev/ttyACM7",),
+                interfaces=(
+                    USBInterface("1-1:1.0", 0, 0x02, 0x02, 0, "cdc_acm"),
+                    USBInterface("1-1:1.1", 1, 0x0A, 0, 0, "cdc_acm"),
+                ),
+            )
+        )
+
+        self.assertIn(MICROPYTHON_CANDIDATE, device.capabilities)
+        self.assertIn(KNOWN_DEVICE, device.capabilities)
+        self.assertNotIn("OSYN CONTROLLER", device.capabilities)
+
     def device(self, **changes) -> USBDevice:
         values = {
             "identifier": "usb:001:002:test",

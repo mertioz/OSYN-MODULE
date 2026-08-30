@@ -1,4 +1,5 @@
 import subprocess
+import sys
 import tempfile
 import unittest
 import zlib
@@ -110,6 +111,11 @@ class DeviceCommandRunnerFailureTests(unittest.TestCase):
 
 
 class MpremoteAdapterVerificationTests(unittest.TestCase):
+    def test_default_invocation_uses_current_python_module(self):
+        adapter = MpremoteFilesystem()
+
+        self.assertEqual(adapter.executable, (sys.executable, "-m", "mpremote"))
+
     def _device(self):
         registry = SharedDeviceRegistry()
         registry.replace_usb((usb_device(),))
@@ -129,6 +135,27 @@ class MpremoteAdapterVerificationTests(unittest.TestCase):
 
         self.assertEqual(info["runtime"], "MicroPython")
         self.assertEqual(info["warnings"][0]["code"], "MPREMOTE_CLEANUP_EPROTO")
+
+    def test_probe_parses_structured_board_health_metadata(self):
+        class Runner:
+            def run(self, argv, context=None, check=True):
+                return CommandResult(
+                    tuple(argv),
+                    0,
+                    (
+                        "OSYN_MICROPYTHON\n"
+                        'OSYN_MICROPYTHON_INFO:{"firmware":"MicroPython 1.29",'
+                        '"board":"Raspberry Pi Pico 2 W with RP2350",'
+                        '"cpu_frequency_hz":150000000,"memory_free":100000,'
+                        '"memory_allocated":20000}\n'
+                    ),
+                    "",
+                )
+
+        info = MpremoteFilesystem(Runner()).probe(self._device())
+
+        self.assertEqual(info["board"], "Raspberry Pi Pico 2 W with RP2350")
+        self.assertEqual(info["cpu_frequency_hz"], 150_000_000)
 
     def test_probe_rejects_eproto_before_handshake_marker(self):
         class Runner:

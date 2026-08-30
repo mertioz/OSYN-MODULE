@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import os
+import json
 import re
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -258,22 +260,33 @@ class MpremoteFilesystem:
         self,
         runner: DeviceCommandRunner | None = None,
         *,
-        executable: tuple[str, ...] = ("mpremote",),
+        executable: tuple[str, ...] | None = None,
         marker_factory: Callable[[], str] = lambda: uuid.uuid4().hex,
     ) -> None:
         self.runner = runner or DeviceCommandRunner()
-        self.executable = executable
+        self.executable = executable or (sys.executable, "-m", "mpremote")
         self._marker_factory = marker_factory
 
     def probe(
         self, device: DeviceRecord, context: JobContext | None = None
     ) -> dict[str, Any]:
         marker = "OSYN_MICROPYTHON"
+        info_marker = "OSYN_MICROPYTHON_INFO:"
+        code = (
+            "import sys,os,machine,gc,json;gc.collect();"
+            f"print('{marker}');"
+            f"print('{info_marker}'+json.dumps({{"
+            "'firmware':str(sys.implementation),"
+            "'board':str(os.uname().machine),"
+            "'cpu_frequency_hz':int(machine.freq()),"
+            "'memory_free':int(gc.mem_free()),"
+            "'memory_allocated':int(gc.mem_alloc())}}))"
+        )
         result = self._run_mpremote(
             self._command(
                 device,
                 "exec",
-                f"import sys; print('{marker}'); print(sys.implementation)",
+                code,
             ),
             context,
             evidence=lambda value: marker in value.stdout,
@@ -284,9 +297,34 @@ class MpremoteFilesystem:
                 "le contrôleur n'a pas confirmé MicroPython",
             )
         lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+        details: dict[str, Any] = {}
+        for line in lines:
+            if not line.startswith(info_marker):
+                continue
+            try:
+                parsed = json.loads(line[len(info_marker):])
+            except (json.JSONDecodeError, TypeError):
+                continue
+            if isinstance(parsed, dict):
+                details = parsed
+                break
         return {
             "runtime": "MicroPython",
-            "firmware": next((line for line in lines if line != marker), "indisponible"),
+            "firmware": str(
+                details.get("firmware")
+                or next(
+                    (
+                        line
+                        for line in lines
+                        if line != marker and not line.startswith(info_marker)
+                    ),
+                    "indisponible",
+                )
+            ),
+            "board": details.get("board"),
+            "cpu_frequency_hz": details.get("cpu_frequency_hz"),
+            "memory_free": details.get("memory_free"),
+            "memory_allocated": details.get("memory_allocated"),
             "tool": "mpremote",
             "warnings": [warning.to_dict() for warning in result.warnings],
         }

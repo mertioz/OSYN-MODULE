@@ -329,7 +329,7 @@ class MicrocontrolService:
         mode = state
         return ControllerView(
             device_id=identifier,
-            name=device.name,
+            name=str(controller_info.get("board") or info.get("board") or device.name),
             state=state,
             connected=device.connected,
             validated=validated,
@@ -362,10 +362,16 @@ class MicrocontrolService:
                 "controller_identity": controller_info.get("device_id"),
                 "protocol_version": controller_info.get("protocol_version"),
                 "uptime": controller_health.get("uptime_ms"),
-                "cpu_frequency": controller_health.get("cpu_frequency_hz"),
+                "cpu_frequency": (
+                    controller_health.get("cpu_frequency_hz")
+                    or info.get("cpu_frequency_hz")
+                ),
                 "memory": {
-                    "free": controller_health.get("memory_free"),
-                    "allocated": controller_health.get("memory_allocated"),
+                    "free": controller_health.get("memory_free") or info.get("memory_free"),
+                    "allocated": (
+                        controller_health.get("memory_allocated")
+                        or info.get("memory_allocated")
+                    ),
                 },
                 "reconnection_count": reconnects,
                 "protocol_errors": errors,
