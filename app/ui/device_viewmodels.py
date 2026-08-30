@@ -46,6 +46,7 @@ class DeviceDirectoryView:
     entries: tuple[DeviceFileEntryView, ...]
     truncated: bool
     error: str
+    warnings: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,6 +148,10 @@ def build_device_files_view(payload: Mapping[str, Any] | None) -> DeviceFilesVie
             ),
             bool(item.get("truncated", False)),
             str(item.get("error") or ""),
+            tuple(
+                str(warning.get("message") or warning.get("code") or "Avertissement")
+                for warning in _mappings(item.get("warnings"))
+            ),
         )
     return DeviceFilesView(sources, listings)
 

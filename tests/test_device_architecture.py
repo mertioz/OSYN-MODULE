@@ -15,6 +15,7 @@ from app.devices.models import DeviceAction, DeviceCapability, DeviceState
 from app.devices.registry import SharedDeviceRegistry, stable_usb_identity
 from app.devices.service import DeviceFilesystemService
 from app.microcontrol.service import MicrocontrolService
+from app.microcontrol.models import microcontrol_ui_state
 from app.runtime.models import JobState
 from app.runtime.service import RuntimeService
 from app.runtime.storage import MemoryStore
@@ -217,7 +218,7 @@ class MicrocontrolStateTests(unittest.TestCase):
 
         self.assertEqual(before["state"], "CANDIDATE")
         self.assertIs(finished.state, JobState.SUCCEEDED)
-        self.assertEqual(after["state"], "READY")
+        self.assertEqual(after["state"], "MICROPYTHON")
         self.assertTrue(after["validated"])
         self.assertIn("remote_filesystem", after["capabilities"])
 
@@ -243,6 +244,42 @@ class MicrocontrolStateTests(unittest.TestCase):
         self.assertEqual(current["state"], "DETECTED")
         self.assertFalse(current["validated"])
         self.assertNotIn("remote_filesystem", current["capabilities"])
+
+    def test_beginner_microcontrol_state_hides_maintenance_actions(self):
+        current = {
+            "connected": True,
+            "capabilities": ["remote_filesystem", "serial_console"],
+            "hardware_test_supported": False,
+            "restart_supported": False,
+        }
+
+        beginner = microcontrol_ui_state(current)
+        developer = microcontrol_ui_state(current, advanced=True)
+
+        self.assertEqual(beginner.primary_actions, ("details",))
+        self.assertIn("remote_filesystem", beginner.maintenance_actions)
+        self.assertFalse(beginner.advanced_visible)
+        self.assertTrue(developer.advanced_visible)
+
+    def test_future_modules_are_not_claimed_installed_for_micropython(self):
+        registry = SharedDeviceRegistry()
+        registry.replace_usb((usb_device(),))
+        identifier = registry.list()[0].identifier
+        registry.enhance(
+            identifier,
+            capabilities={DeviceCapability.MICROCONTROL},
+            metadata={"microcontrol": {"firmware": "MicroPython 1.29"}},
+        )
+        runtime = RuntimeService(RuntimeSettings(), store=MemoryStore())
+        self.addCleanup(runtime.close)
+
+        current = MicrocontrolService(runtime, registry).snapshot()["current"]
+        modules = {item["id"]: item for item in current["modules"]}
+
+        self.assertEqual(current["connection"], "USB")
+        self.assertEqual(current["firmware"], "OSYN Pico non installé")
+        self.assertEqual(modules["cc1101_433"]["state"], "UNAVAILABLE")
+        self.assertEqual(modules["infrared"]["detail"], "Non installé")
 
 
 class WirelessCapabilityTests(unittest.TestCase):

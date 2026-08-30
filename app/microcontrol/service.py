@@ -7,7 +7,11 @@ from typing import Any
 from app.devices.filesystems import DeviceOperationError, MpremoteFilesystem
 from app.devices.models import DeviceCapability, DeviceState
 from app.devices.registry import SharedDeviceRegistry
-from app.microcontrol.models import ControllerCommand, ControllerView
+from app.microcontrol.models import (
+    ControllerCommand,
+    ControllerModuleView,
+    ControllerView,
+)
 from app.runtime.jobs import JobContext
 from app.runtime.models import JobRecord, LogicalResource
 from app.runtime.service import RuntimeService
@@ -58,6 +62,8 @@ class MicrocontrolService:
                 "Indisponible",
                 "Aucune",
                 "Non connecté",
+                mode="OFFLINE",
+                modules=_controller_modules("OFFLINE"),
             )
         return {
             "status": current.state,
@@ -142,29 +148,37 @@ class MicrocontrolService:
         state = (
             "OFFLINE"
             if not device.connected
-            else "READY" if validated else "CANDIDATE" if candidate else "DETECTED"
+            else "MICROPYTHON" if validated else "CANDIDATE" if candidate else "DETECTED"
         )
         ports = device.endpoints.get("serial", ())
+        mode = state
         return ControllerView(
-            identifier,
-            device.name,
-            state,
-            device.connected,
-            validated,
-            str(info.get("firmware") or "À valider"),
-            f"USB · {ports[0]}" if ports else "USB",
-            "Prêt"
-            if validated
-            else "Validation explicite disponible"
-            if candidate and device.connected
-            else "Détecté comme USB générique"
-            if device.connected
-            else "Non connecté",
-            tuple(sorted(value.value for value in device.capabilities)),
-            {
+            device_id=identifier,
+            name=device.name,
+            state=state,
+            connected=device.connected,
+            validated=validated,
+            firmware=str(
+                info.get("controller_firmware")
+                or ("OSYN Pico non installé" if validated else "À valider")
+            ),
+            connection="USB" if device.connected else "Aucune",
+            health=(
+                "Maintenance MicroPython disponible"
+                if validated
+                else "Validation explicite disponible"
+                if candidate and device.connected
+                else "Détecté comme USB générique"
+                if device.connected
+                else "Non connecté"
+            ),
+            capabilities=tuple(sorted(value.value for value in device.capabilities)),
+            diagnostics={
                 "usb_identity": device.metadata.get("source_id"),
                 "current_port": ports[0] if ports else None,
                 "serial_number": device.serial_number,
+                "micro_python_version": info.get("firmware"),
+                "maintenance_warnings": info.get("warnings", ()),
                 "protocol_version": None,
                 "uptime": None,
                 "cpu_frequency": None,
@@ -173,6 +187,10 @@ class MicrocontrolService:
                 "protocol_errors": errors,
                 "stable_identity": device.identifier,
             },
+            mode=mode,
+            modules=_controller_modules(mode),
+            hardware_test_supported=False,
+            restart_supported=False,
         )
 
     def _submit(
@@ -184,3 +202,30 @@ class MicrocontrolService:
         ):
             raise RuntimeError("une action Microcontrol est déjà en cours")
         return self.runtime.submit_job(name, function, resources=(LogicalResource.PICO,))
+
+
+def _controller_modules(mode: str) -> tuple[ControllerModuleView, ...]:
+    if mode == "OFFLINE":
+        controller_state = "OFFLINE"
+        controller_detail = "Contrôleur non connecté"
+    elif mode == "MICROPYTHON":
+        controller_state = "MAINTENANCE"
+        controller_detail = "MicroPython disponible · firmware OSYN non installé"
+    elif mode == "CANDIDATE":
+        controller_state = "CANDIDATE"
+        controller_detail = "Validation MicroPython requise"
+    else:
+        controller_state = "DETECTED"
+        controller_detail = "Appareil USB générique"
+    return (
+        ControllerModuleView(
+            "system",
+            "Système / contrôleur",
+            controller_state,
+            controller_detail,
+        ),
+        ControllerModuleView("cc1101_433", "CC1101 433 MHz", "UNAVAILABLE", "Non installé"),
+        ControllerModuleView("cc1101_868", "CC1101 868/915 MHz", "UNAVAILABLE", "Non installé"),
+        ControllerModuleView("infrared", "Infrarouge", "UNAVAILABLE", "Non installé"),
+        ControllerModuleView("ibutton", "iButton", "UNAVAILABLE", "Non installé"),
+    )

@@ -222,11 +222,13 @@ Le routeur distingue strictement deux familles :
 
 L'adaptateur distant lance `mpremote` avec un argv structuré, `shell=False`, environnement borné, timeout fini, sorties bornées et annulation coopérative. Il ne considère jamais `/dev/ttyACM*` comme un système de fichiers. La navigation distante est limitée à 300 entrées; upload, download et exécution Python sont des jobs explicites. Un upload n'est jamais exécuté automatiquement et un débranchement devient une erreur `DEVICE_DISCONNECTED` exploitable.
 
+Linux CDC ACM peut retourner `EPROTO` lorsque `mpremote` a fini l'opération puis tente seulement de désactiver RTS/DTR pendant `transport_serial.close()`. OSYN ne normalise que cette signature de traceback précise et uniquement avec une preuve d'opération propre à la commande. Les listes/probes/exécutions utilisent un marqueur corrélé; une exécution avec traceback reste un échec; un upload anomal est relu sur le Pico et vérifié par taille + CRC32. L'anomalie normalisée reste visible comme warning `MPREMOTE_CLEANUP_EPROTO`. Timeout, permission, disparition, commande distante et transfert non vérifié restent des échecs.
+
 ## Microcontrol
 
-Microcontrol se concentre sur le Pico 2 W tout en restant utilisable hors ligne. Un Pico seulement visible comme USB générique est affiché comme **détecté**, sans action de protocole. Un profil Pico correspondant produit un **candidat**; le bouton **Reconnecter** demande alors explicitement à `mpremote` de confirmer MicroPython. Seul ce handshake ajoute les capacités fichiers, transferts et exécution, et marque le contrôleur **prêt**.
+Microcontrol présente le Pico comme un contrôleur d'appliance, pas comme un éditeur MicroPython généraliste. La vue principale montre connexion, firmware contrôleur, santé et modules. Système/contrôleur est distingué des futurs CC1101 433, CC1101 868/915, IR et iButton, tous affichés **non installés** tant qu'aucun pilote et matériel ne sont validés. Test matériel et Redémarrer restent désactivés avant firmware OSYN compatible.
 
-Le port actuel reste un endpoint remplaçable, pas une identité. Diagnostics expose les identifiants, compteurs et valeurs optionnelles sans inventer firmware, uptime, fréquence ou mémoire. La surface versionnée du futur firmware OSYN prévoit `ping`, `get_info`, `get_health`, `get_capabilities`, `reboot` et configuration get/set; aucune de ces commandes n'est prétendue disponible avant implémentation du firmware.
+Un Pico seulement visible comme USB générique est **détecté**; un profil correspondant produit un **candidat**. La validation MicroPython, le système de fichiers distant, les transferts, Appareils/console série, le port courant, VID/PID et les diagnostics se trouvent sous **Maintenance / Développeur**. Le port reste un endpoint remplaçable, jamais l'identité. La surface versionnée du firmware OSYN réutilise le codec `osyn-pico` existant; aucune commande ni disponibilité de module n'est inventée avant handshake du vrai contrôleur.
 
 ## Wireless
 
@@ -290,7 +292,7 @@ Pour l'interface, l'activité récente des jobs/événements vient directement d
 
 Le sprint n'ajoute aucun framework graphique, navigateur, daemon permanent ou pool massif. En régime UI, les ajouts permanents sont un processus léger `udevadm monitor`, son thread lecteur et un worker unique d'inventaire appareil. Les deux workers runtime existants sont conservés. Les deux lecteurs temporaires de sortie `mpremote` n'existent que pendant une opération explicite. Files conserve son worker unique et le runner Python ses lecteurs uniquement durant une exécution.
 
-Les nouvelles bornes principales sont : 64 appareils USB, 32 tombstones déconnectés, 128 clés de debounce, 4 toasts, 16 événements UI de notification, 300 entrées distantes, 64 Kio par flux `mpremote` et 20 s par commande appareil. La photographie UI réutilise des caches bornés et ne déclenche aucune énumération USB.
+Les nouvelles bornes principales sont : 64 appareils USB, 32 tombstones déconnectés, 128 clés de debounce, 4 toasts, 16 événements UI de notification, 300 entrées distantes, 64 Kio par flux `mpremote` et 20 s par commande appareil. La photographie UI réutilise des caches bornés et ne déclenche aucune énumération USB. L'arrêt du monitor udev ferme explicitement ses pipes, attend de façon bornée, ne tue le processus qu'après expiration puis rejoint le lecteur; l'opération est idempotente.
 
 Les fichiers `.db`, WAL et SHM sont ignorés par Git. Les purges sont ciblées :
 

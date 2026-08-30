@@ -4,6 +4,7 @@ from collections.abc import Callable, Mapping, Sequence
 from tkinter import ttk
 
 from app.microcontrol.controller import MicrocontrolActionController
+from app.microcontrol.models import microcontrol_ui_state
 from app.ui.components import Card, DetailsDialog, ScrollableFrame, StatusBadge, clear_children
 from app.ui.viewmodels import UISnapshot
 
@@ -26,6 +27,7 @@ class MicrocontrolScreen(ttk.Frame):
         self._current: Mapping[str, object] = {}
         self._selected_device_id: str | None = None
         self._render_key: tuple[object, ...] | None = None
+        self._advanced_open = False
         self.columnconfigure(0, weight=1)
         self.rowconfigure(1, weight=1)
         self._message = ttk.Label(
@@ -37,7 +39,6 @@ class MicrocontrolScreen(ttk.Frame):
         self._card = Card(self, padding=(26, 22))
         self._card.grid(row=1, column=0, sticky="nsew")
         self._card.columnconfigure(0, weight=1)
-        self._card.rowconfigure(5, weight=1)
         ttk.Label(self._card, text="CONTRÔLEUR", style="CardMeta.TLabel").grid(
             row=0, column=0, sticky="w"
         )
@@ -57,15 +58,20 @@ class MicrocontrolScreen(ttk.Frame):
             wraplength=780,
         )
         self._summary.grid(row=2, column=0, columnspan=2, sticky="w", pady=(10, 12))
-        self._capabilities = ttk.Label(
-            self._card,
-            style="Muted.TLabel",
-            justify="left",
-            wraplength=820,
+        ttk.Label(self._card, text="MODULES", style="CardMeta.TLabel").grid(
+            row=3, column=0, columnspan=2, sticky="w", pady=(5, 5)
         )
-        self._capabilities.grid(row=3, column=0, columnspan=2, sticky="w")
+        self._modules = ttk.Frame(self._card, style="Surface.TFrame")
+        self._modules.grid(row=4, column=0, columnspan=2, sticky="ew")
         self._actions = ttk.Frame(self._card, style="Surface.TFrame")
-        self._actions.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(18, 0))
+        self._actions.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(14, 0))
+        self._advanced = ttk.Frame(
+            self._card,
+            style="Surface.TFrame",
+            padding=(0, 12, 0, 0),
+        )
+        self._advanced.grid(row=6, column=0, columnspan=2, sticky="ew")
+        self._advanced.grid_remove()
 
     def render(self, snapshot: UISnapshot) -> None:
         current = next(
@@ -91,12 +97,11 @@ class MicrocontrolScreen(ttk.Frame):
 
     def _show_current(self, current: Mapping[str, object]) -> None:
         name = str(current.get("name") or "Raspberry Pi Pico 2 W")
-        state = str(current.get("state") or "OFFLINE").upper()
         connected = bool(current.get("connected", False))
         validated = bool(current.get("validated", False))
         self._name.configure(text=name)
-        badge_state = "READY" if validated else "UNKNOWN" if connected else "UNAVAILABLE"
-        badge_text = "PRÊT" if validated else "DÉTECTÉ" if connected else "HORS LIGNE"
+        badge_state = "AVAILABLE" if connected else "UNAVAILABLE"
+        badge_text = "CONNECTÉ" if connected else "HORS LIGNE"
         self._badge.set_status(badge_state, badge_text)
         firmware = str(current.get("firmware") or "Indisponible")
         connection = str(current.get("connection") or "Aucune")
@@ -106,55 +111,125 @@ class MicrocontrolScreen(ttk.Frame):
         )
         capabilities = tuple(str(value) for value in _sequence(current.get("capabilities")))
         can_reconnect = "reconnect" in capabilities
-        self._capabilities.configure(
-            text=(
-                "Capacités : fichiers, transferts et exécution explicite disponibles."
-                if validated
-                else "Le Pico est un candidat. Reconnecter lance une validation MicroPython explicite."
-                if connected and can_reconnect
-                else "Un Pico USB générique est visible; configurez son profil avant toute validation."
-                if connected
-                else "Branchez un contrôleur compatible pour commencer."
+        clear_children(self._modules)
+        for index, raw_module in enumerate(_mapping_sequence(current.get("modules"))):
+            name = str(raw_module.get("name") or "Module")
+            module_state = str(raw_module.get("state") or "UNAVAILABLE").upper()
+            detail = str(raw_module.get("detail") or "")
+            ttk.Label(
+                self._modules,
+                text=f"• {name}",
+                style="Body.TLabel",
+            ).grid(row=index, column=0, sticky="w", pady=1)
+            visual_state = (
+                "AVAILABLE"
+                if module_state in {"AVAILABLE", "READY"}
+                else "UNKNOWN"
+                if module_state in {"MAINTENANCE", "CANDIDATE", "DETECTED"}
+                else "UNAVAILABLE"
             )
-        )
+            StatusBadge(
+                self._modules,
+                visual_state,
+                _module_state_label(module_state),
+            ).grid(row=index, column=1, sticky="e", padx=(12, 6), pady=1)
+            ttk.Label(
+                self._modules,
+                text=detail,
+                style="Muted.TLabel",
+            ).grid(row=index, column=2, sticky="w", pady=1)
+        self._modules.columnconfigure(2, weight=1)
         clear_children(self._actions)
         identifier = str(current.get("device_id") or "")
-        if identifier and connected and not validated and can_reconnect:
-            ttk.Button(
-                self._actions,
-                text="Reconnecter",
-                style="Accent.TButton",
-                command=lambda: self._reconnect(identifier),
-            ).pack(side="left", padx=(0, 6))
-        if identifier and validated:
-            ttk.Button(
-                self._actions,
-                text="Ouvrir les fichiers",
-                style="Accent.TButton",
-                command=lambda: self.open_files(identifier),
-            ).pack(side="left", padx=(0, 6))
-        if identifier:
-            ttk.Button(
-                self._actions,
-                text="Appareils",
-                style="Touch.TButton",
-                command=lambda: self.open_device(identifier),
-            ).pack(side="left", padx=(0, 6))
+        ui_state = microcontrol_ui_state(current, advanced=self._advanced_open)
+        hardware_test = ttk.Button(
+            self._actions,
+            text="Test matériel",
+            style="Accent.TButton",
+        )
+        hardware_test.pack(side="left", padx=(0, 6))
+        if "hardware_test" not in ui_state.primary_actions:
+            hardware_test.state(("disabled",))
+        restart = ttk.Button(
+            self._actions,
+            text="Redémarrer",
+            style="Touch.TButton",
+        )
+        restart.pack(side="left", padx=(0, 6))
+        if "restart" not in ui_state.primary_actions:
+            restart.state(("disabled",))
         ttk.Button(
             self._actions,
-            text="Diagnostics",
+            text="Détails",
             style="Touch.TButton",
-            command=self._show_diagnostics,
+            command=self._show_details,
+        ).pack(side="left", padx=(0, 6))
+        ttk.Button(
+            self._actions,
+            text="Maintenance",
+            style="Active.Touch.TButton" if self._advanced_open else "Touch.TButton",
+            command=self._toggle_advanced,
         ).pack(side="left")
+        self._render_advanced(identifier, connected, validated, can_reconnect)
         self._message.configure(
             text=(
-                "Contrôleur prêt · les commandes restent indirectes et explicites."
+                "Contrôleur connecté · commandes matérielles indisponibles avant firmware OSYN."
                 if validated
                 else "Contrôleur détecté · aucune commande envoyée automatiquement."
                 if connected
                 else "Aucun contrôleur connecté. L'interface reste utilisable."
             )
         )
+
+    def _render_advanced(
+        self,
+        identifier: str,
+        connected: bool,
+        validated: bool,
+        can_reconnect: bool,
+    ) -> None:
+        clear_children(self._advanced)
+        if not self._advanced_open:
+            self._advanced.grid_remove()
+            return
+        self._advanced.grid()
+        ttk.Label(
+            self._advanced,
+            text="MAINTENANCE / DÉVELOPPEUR",
+            style="CardMeta.TLabel",
+        ).pack(side="left", padx=(0, 10))
+        if identifier and connected and not validated and can_reconnect:
+            ttk.Button(
+                self._advanced,
+                text="Valider MicroPython",
+                style="Touch.TButton",
+                command=lambda: self._reconnect(identifier),
+            ).pack(side="left", padx=(0, 5))
+        if identifier and validated:
+            ttk.Button(
+                self._advanced,
+                text="Fichiers appareil",
+                style="Touch.TButton",
+                command=lambda: self.open_files(identifier),
+            ).pack(side="left", padx=(0, 5))
+        if identifier:
+            ttk.Button(
+                self._advanced,
+                text="Appareils / console",
+                style="Touch.TButton",
+                command=lambda: self.open_device(identifier),
+            ).pack(side="left", padx=(0, 5))
+        ttk.Button(
+            self._advanced,
+            text="Diagnostics développeur",
+            style="Touch.TButton",
+            command=self._show_diagnostics,
+        ).pack(side="left")
+
+    def _toggle_advanced(self) -> None:
+        self._advanced_open = not self._advanced_open
+        self._render_key = None
+        self._show_current(self._current)
 
     def _reconnect(self, identifier: str) -> None:
         if self.actions is None:
@@ -166,6 +241,31 @@ class MicrocontrolScreen(ttk.Frame):
                 self.request_refresh()
         except Exception as exc:
             self._message.configure(text=f"Connexion impossible · {exc}")
+
+    def _show_details(self) -> None:
+        module_rows = tuple(
+            (
+                str(item.get("name") or "Module"),
+                f"{_module_state_label(str(item.get('state') or 'UNAVAILABLE'))} · {item.get('detail') or ''}",
+            )
+            for item in _mapping_sequence(self._current.get("modules"))
+        ) or (("Modules", "Aucun module déclaré"),)
+        DetailsDialog.show(
+            self,
+            str(self._current.get("name") or "Microcontrol"),
+            "État du contrôleur OSYN",
+            (
+                (
+                    "Contrôleur",
+                    (
+                        ("Connexion", self._current.get("connection")),
+                        ("Firmware", self._current.get("firmware")),
+                        ("État", self._current.get("health")),
+                    ),
+                ),
+                ("Modules", module_rows),
+            ),
+        )
 
     def _show_diagnostics(self) -> None:
         diagnostics = _mapping(self._current.get("diagnostics"))
@@ -287,3 +387,19 @@ def _mapping(value: object) -> Mapping[str, object]:
 
 def _sequence(value: object) -> Sequence[object]:
     return value if isinstance(value, Sequence) and not isinstance(value, (str, bytes)) else ()
+
+
+def _mapping_sequence(value: object) -> tuple[Mapping[str, object], ...]:
+    return tuple(item for item in _sequence(value) if isinstance(item, Mapping))
+
+
+def _module_state_label(value: str) -> str:
+    return {
+        "AVAILABLE": "DISPONIBLE",
+        "READY": "PRÊT",
+        "MAINTENANCE": "MAINTENANCE",
+        "CANDIDATE": "À VALIDER",
+        "DETECTED": "DÉTECTÉ",
+        "OFFLINE": "HORS LIGNE",
+        "UNAVAILABLE": "NON INSTALLÉ",
+    }.get(value.upper(), value.upper())

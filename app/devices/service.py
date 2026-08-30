@@ -8,6 +8,8 @@ from app.devices.filesystems import (
     DeviceDirectory,
     DeviceFilesystemRouter,
     DeviceOperationError,
+    ExecutionResult,
+    TransferResult,
 )
 from app.devices.models import DeviceCapability
 from app.runtime.jobs import JobContext
@@ -42,6 +44,7 @@ class DeviceFilesystemService:
                     "path": value.path,
                     "truncated": value.truncated,
                     "error": value.error,
+                    "warnings": [warning.to_dict() for warning in value.warnings],
                     "entries": [
                         {
                             "name": entry.name,
@@ -97,7 +100,8 @@ class DeviceFilesystemService:
                     "le transfert demandé n'est pas validé pour cet appareil",
                 )
             context.progress(1, 3, "Envoi explicite vers l'appareil")
-            written = adapter.upload(device, source, remote_path, context)
+            transfer = adapter.upload(device, source, remote_path, context)
+            written, warnings = _transfer_values(transfer)
             self._ensure_connected(identifier)
             context.progress(3, 3, "Fichier envoyé")
             return {
@@ -106,6 +110,7 @@ class DeviceFilesystemService:
                 "remote_path": remote_path,
                 "bytes": written,
                 "executed": False,
+                "warnings": warnings,
             }
 
         return self._submit("device.files.upload", job)
@@ -118,7 +123,8 @@ class DeviceFilesystemService:
         def job(context: JobContext) -> dict[str, Any]:
             device, adapter = self.router.adapter_for(identifier)
             context.progress(1, 3, "Téléchargement explicite depuis l'appareil")
-            written = adapter.download(device, remote_path, target, context)
+            transfer = adapter.download(device, remote_path, target, context)
+            written, warnings = _transfer_values(transfer)
             self._ensure_connected(identifier)
             context.progress(3, 3, "Fichier téléchargé")
             return {
@@ -126,6 +132,7 @@ class DeviceFilesystemService:
                 "device_id": identifier,
                 "local_path": str(target),
                 "bytes": written,
+                "warnings": warnings,
             }
 
         return self._submit("device.files.download", job)
@@ -141,13 +148,15 @@ class DeviceFilesystemService:
                     "l'exécution Python n'est pas validée pour cet appareil",
                 )
             context.progress(1, 2, "Exécution explicite sur le contrôleur")
-            output = adapter.run_python(device, source, context)
+            execution = adapter.run_python(device, source, context)
+            output, warnings = _execution_values(execution)
             self._ensure_connected(identifier)
             context.progress(2, 2, "Exécution terminée")
             return {
                 "operation": "device.python.run",
                 "device_id": identifier,
                 "output": output[-4096:],
+                "warnings": warnings,
             }
 
         return self._submit("device.python.run", job)
@@ -169,3 +178,20 @@ class DeviceFilesystemService:
             function,
             resources=(LogicalResource.PICO, LogicalResource.USB),
         )
+
+
+def _transfer_values(value: TransferResult | int) -> tuple[int, list[dict[str, Any]]]:
+    if isinstance(value, TransferResult):
+        return (
+            value.bytes_transferred,
+            [warning.to_dict() for warning in value.warnings],
+        )
+    return int(value), []
+
+
+def _execution_values(
+    value: ExecutionResult | str,
+) -> tuple[str, list[dict[str, Any]]]:
+    if isinstance(value, ExecutionResult):
+        return value.output, [warning.to_dict() for warning in value.warnings]
+    return str(value), []

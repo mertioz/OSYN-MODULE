@@ -5,8 +5,10 @@ import re
 import subprocess
 import threading
 import time
+import uuid
+import zlib
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Protocol
 
@@ -21,9 +23,16 @@ DEFAULT_COMMAND_TIMEOUT = 20.0
 
 
 class DeviceOperationError(RuntimeError):
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        details: dict[str, Any] | None = None,
+    ) -> None:
         super().__init__(message)
         self.code = code
+        self.details = dict(details or {})
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -32,7 +41,21 @@ class DeviceOperationError(RuntimeError):
             "backend": "device-filesystem",
             "operation": "explicit-device-operation",
             "retryable": self.code in {"DEVICE_DISCONNECTED", "COMMAND_TIMEOUT"},
-            "details": {},
+            "details": dict(self.details),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class OperationWarning:
+    code: str
+    message: str
+    details: dict[str, Any]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "code": self.code,
+            "message": self.message,
+            "details": dict(self.details),
         }
 
 
@@ -62,6 +85,7 @@ class DeviceDirectory:
     entries: tuple[DeviceFileEntry, ...] = ()
     truncated: bool = False
     error: str | None = None
+    warnings: tuple[OperationWarning, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,6 +112,19 @@ class CommandResult:
     returncode: int
     stdout: str
     stderr: str
+    warnings: tuple[OperationWarning, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class TransferResult:
+    bytes_transferred: int
+    warnings: tuple[OperationWarning, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ExecutionResult:
+    output: str
+    warnings: tuple[OperationWarning, ...] = ()
 
 
 class DeviceCommandRunner:
@@ -106,7 +143,13 @@ class DeviceCommandRunner:
         self.timeout = timeout
         self.max_output = max_output
 
-    def run(self, argv: tuple[str, ...], context: JobContext | None = None) -> CommandResult:
+    def run(
+        self,
+        argv: tuple[str, ...],
+        context: JobContext | None = None,
+        *,
+        check: bool = True,
+    ) -> CommandResult:
         if not argv or any(not isinstance(value, str) or not value for value in argv):
             raise ValueError("argv appareil invalide")
         environment = os.environ.copy()
@@ -163,18 +206,16 @@ class DeviceCommandRunner:
         finally:
             stdout_thread.join(timeout=0.5)
             stderr_thread.join(timeout=0.5)
+            _close_process_pipes(process)
+            if stdout_thread.is_alive():
+                stdout_thread.join(timeout=0.2)
+            if stderr_thread.is_alive():
+                stderr_thread.join(timeout=0.2)
         stdout = "".join(stdout_chunks)[-self.max_output :]
         stderr = "".join(stderr_chunks)[-self.max_output :]
         result = CommandResult(argv, int(process.returncode or 0), stdout, stderr)
-        if result.returncode:
-            message = (stderr or stdout or "échec de la commande appareil").strip()
-            lowered = message.casefold()
-            code = (
-                "DEVICE_DISCONNECTED"
-                if any(value in lowered for value in ("no device", "disconnected", "could not enter raw repl", "port not found"))
-                else "COMMAND_FAILED"
-            )
-            raise DeviceOperationError(code, message[:512])
+        if check and result.returncode:
+            raise _command_failure(result)
         return result
 
 
@@ -192,7 +233,7 @@ class DeviceFilesystemAdapter(Protocol):
         local_path: Path,
         remote_path: str,
         context: JobContext | None = None,
-    ) -> int: ...
+    ) -> TransferResult: ...
 
     def download(
         self,
@@ -200,14 +241,14 @@ class DeviceFilesystemAdapter(Protocol):
         remote_path: str,
         local_path: Path,
         context: JobContext | None = None,
-    ) -> int: ...
+    ) -> TransferResult: ...
 
     def run_python(
         self,
         device: DeviceRecord,
         local_path: Path,
         context: JobContext | None = None,
-    ) -> str: ...
+    ) -> ExecutionResult: ...
 
 
 class MpremoteFilesystem:
@@ -218,21 +259,24 @@ class MpremoteFilesystem:
         runner: DeviceCommandRunner | None = None,
         *,
         executable: tuple[str, ...] = ("mpremote",),
+        marker_factory: Callable[[], str] = lambda: uuid.uuid4().hex,
     ) -> None:
         self.runner = runner or DeviceCommandRunner()
         self.executable = executable
+        self._marker_factory = marker_factory
 
     def probe(
         self, device: DeviceRecord, context: JobContext | None = None
-    ) -> dict[str, str]:
+    ) -> dict[str, Any]:
         marker = "OSYN_MICROPYTHON"
-        result = self.runner.run(
+        result = self._run_mpremote(
             self._command(
                 device,
                 "exec",
                 f"import sys; print('{marker}'); print(sys.implementation)",
             ),
             context,
+            evidence=lambda value: marker in value.stdout,
         )
         if marker not in result.stdout:
             raise DeviceOperationError(
@@ -244,6 +288,7 @@ class MpremoteFilesystem:
             "runtime": "MicroPython",
             "firmware": next((line for line in lines if line != marker), "indisponible"),
             "tool": "mpremote",
+            "warnings": [warning.to_dict() for warning in result.warnings],
         }
 
     def list(
@@ -253,15 +298,27 @@ class MpremoteFilesystem:
         context: JobContext | None = None,
     ) -> DeviceDirectory:
         normalized = _remote_path(path)
-        result = self.runner.run(
-            self._command(device, "fs", "ls", f":{normalized}"), context
+        marker = self._success_marker()
+        result = self._run_mpremote(
+            self._command(
+                device,
+                "fs",
+                "ls",
+                f":{normalized}",
+                "exec",
+                f"print('{marker}')",
+            ),
+            context,
+            evidence=lambda value: marker in value.stdout,
         )
-        entries = _parse_mpremote_listing(result.stdout, normalized)
+        output = _without_marker(result.stdout, marker)
+        entries = _parse_mpremote_listing(output, normalized)
         return DeviceDirectory(
             device.identifier,
             normalized,
             entries[:MAX_REMOTE_ENTRIES],
             truncated=len(entries) > MAX_REMOTE_ENTRIES,
+            warnings=result.warnings,
         )
 
     def upload(
@@ -270,13 +327,26 @@ class MpremoteFilesystem:
         local_path: Path,
         remote_path: str,
         context: JobContext | None = None,
-    ) -> int:
+    ) -> TransferResult:
         source = _readable_local_file(local_path)
         target = _remote_path(remote_path)
-        self.runner.run(
-            self._command(device, "fs", "cp", str(source), f":{target}"), context
+        result = self._run_raw(
+            self._command(device, "fs", "cp", str(source), f":{target}"),
+            context,
         )
-        return source.stat().st_size
+        if result.returncode == 0:
+            return TransferResult(source.stat().st_size)
+        if not _is_cleanup_only_eproto(result):
+            raise _command_failure(result)
+        verification = self._verify_upload(device, source, target, context)
+        normalized = normalize_mpremote_cleanup(
+            result,
+            evidence=lambda _value: True,
+        )
+        return TransferResult(
+            source.stat().st_size,
+            (*normalized.warnings, *verification.warnings),
+        )
 
     def download(
         self,
@@ -284,7 +354,7 @@ class MpremoteFilesystem:
         remote_path: str,
         local_path: Path,
         context: JobContext | None = None,
-    ) -> int:
+    ) -> TransferResult:
         source = _remote_path(remote_path)
         target = local_path.expanduser()
         if target.exists() or not target.parent.is_dir():
@@ -292,27 +362,120 @@ class MpremoteFilesystem:
                 "LOCAL_TARGET_INVALID",
                 "la destination locale doit être nouvelle et dans un dossier accessible",
             )
-        self.runner.run(
-            self._command(device, "fs", "cp", f":{source}", str(target)), context
+        result = self._run_raw(
+            self._command(device, "fs", "cp", f":{source}", str(target)),
+            context,
         )
+        if result.returncode:
+            result = normalize_mpremote_cleanup(
+                result,
+                evidence=lambda _value: target.is_file(),
+            )
+        if not target.is_file():
+            raise DeviceOperationError(
+                "DOWNLOAD_UNVERIFIED",
+                "le fichier local attendu n'a pas été créé",
+            )
         try:
-            return target.stat().st_size
+            size = target.stat().st_size
         except OSError:
-            return 0
+            size = 0
+        return TransferResult(size, result.warnings)
 
     def run_python(
         self,
         device: DeviceRecord,
         local_path: Path,
         context: JobContext | None = None,
-    ) -> str:
+    ) -> ExecutionResult:
         source = _readable_local_file(local_path)
         if source.suffix.casefold() != ".py":
             raise DeviceOperationError("UNSUPPORTED_CONTENT", "seuls les fichiers .py peuvent être exécutés")
-        result = self.runner.run(
-            self._command(device, "run", str(source)), context
+        marker = self._success_marker()
+        result = self._run_mpremote(
+            self._command(
+                device,
+                "run",
+                str(source),
+                "exec",
+                f"print('{marker}')",
+            ),
+            context,
+            evidence=lambda value: (
+                marker in value.stdout and not _remote_execution_failed(value)
+            ),
         )
-        return result.stdout
+        if _remote_execution_failed(result):
+            raise DeviceOperationError(
+                "REMOTE_EXECUTION_FAILED",
+                "le script distant a levé une erreur",
+                details={"output": _without_marker(result.stdout, marker)[-512:]},
+            )
+        return ExecutionResult(
+            _without_marker(result.stdout, marker),
+            result.warnings,
+        )
+
+    def _run_raw(
+        self,
+        argv: tuple[str, ...],
+        context: JobContext | None,
+    ) -> CommandResult:
+        return self.runner.run(argv, context, check=False)
+
+    def _run_mpremote(
+        self,
+        argv: tuple[str, ...],
+        context: JobContext | None,
+        *,
+        evidence: Callable[[CommandResult], bool],
+    ) -> CommandResult:
+        result = self._run_raw(argv, context)
+        if result.returncode == 0:
+            return result
+        return normalize_mpremote_cleanup(result, evidence=evidence)
+
+    def _verify_upload(
+        self,
+        device: DeviceRecord,
+        source: Path,
+        target: str,
+        context: JobContext | None,
+    ) -> CommandResult:
+        expected_size = source.stat().st_size
+        checksum = _file_crc32(source)
+        marker = self._success_marker("VERIFY")
+        path_literal = repr(target)
+        code = (
+            "import binascii\n"
+            f"f=open({path_literal},'rb')\n"
+            "n=0\nc=0\n"
+            "while True:\n"
+            " d=f.read(512)\n"
+            " if not d: break\n"
+            " n+=len(d)\n"
+            " c=binascii.crc32(d,c)\n"
+            "f.close()\n"
+            f"print('{marker}:%d:%d'%(n,c&0xffffffff))"
+        )
+        verification = self._run_mpremote(
+            self._command(device, "exec", code),
+            context,
+            evidence=lambda value: f"{marker}:{expected_size}:{checksum}" in value.stdout,
+        )
+        actual = f"{marker}:{expected_size}:{checksum}"
+        if actual not in verification.stdout:
+            raise DeviceOperationError(
+                "UPLOAD_UNVERIFIED",
+                "le fichier distant ne correspond pas au fichier local",
+            )
+        return verification
+
+    def _success_marker(self, purpose: str = "OK") -> str:
+        token = str(self._marker_factory()).strip()
+        if not token or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", token):
+            raise ValueError("marqueur mpremote invalide")
+        return f"OSYN_MPREMOTE_{purpose}_{token}"
 
     def _command(self, device: DeviceRecord, *arguments: str) -> tuple[str, ...]:
         ports = device.endpoints.get("serial", ())
@@ -427,6 +590,23 @@ def _terminate_process(process: Any) -> None:
             process.kill()
         except OSError:
             pass
+        try:
+            process.wait(timeout=0.5)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+
+def _close_process_pipes(process: Any) -> None:
+    seen: set[int] = set()
+    for name in ("stdin", "stdout", "stderr"):
+        stream = getattr(process, name, None)
+        if stream is None or not hasattr(stream, "close") or id(stream) in seen:
+            continue
+        seen.add(id(stream))
+        try:
+            stream.close()
+        except (OSError, ValueError):
+            pass
 
 
 def _read_bounded_stream(
@@ -450,3 +630,115 @@ def _read_bounded_stream(
                 retained -= len(removed.encode("utf-8", errors="replace"))
     except (OSError, ValueError):
         return
+
+
+def normalize_mpremote_cleanup(
+    result: CommandResult,
+    *,
+    evidence: Callable[[CommandResult], bool],
+) -> CommandResult:
+    """Normalize only a proven post-operation mpremote RTS/DTR EPROTO."""
+
+    if result.returncode == 0:
+        return result
+    if not _is_cleanup_only_eproto(result):
+        raise _command_failure(result)
+    try:
+        completed = bool(evidence(result))
+    except Exception:
+        completed = False
+    if not completed:
+        raise _command_failure(
+            result,
+            details={"cleanup_eproto_candidate": True, "operation_evidence": False},
+        )
+    warning = OperationWarning(
+        "MPREMOTE_CLEANUP_EPROTO",
+        "opération terminée; anomalie EPROTO pendant la fermeture RTS/DTR",
+        {
+            "returncode": result.returncode,
+            "cleanup_only": True,
+            "operation_evidence": True,
+        },
+    )
+    return replace(
+        result,
+        returncode=0,
+        warnings=(*result.warnings, warning),
+    )
+
+
+def _is_cleanup_only_eproto(result: CommandResult) -> bool:
+    stderr = result.stderr.casefold()
+    return bool(
+        result.returncode
+        and "oserror: [errno 71] protocol error" in stderr
+        and "transport_serial.py" in stderr
+        and "close" in stderr
+        and any(
+            marker in stderr
+            for marker in (
+                ".rts = false",
+                ".dtr = false",
+                "self._serial.rts",
+                "self._serial.dtr",
+            )
+        )
+    )
+
+
+def _command_failure(
+    result: CommandResult,
+    *,
+    details: dict[str, Any] | None = None,
+) -> DeviceOperationError:
+    message = (result.stderr or result.stdout or "échec de la commande appareil").strip()
+    lowered = message.casefold()
+    if any(
+        value in lowered
+        for value in (
+            "no device",
+            "device disconnected",
+            "could not enter raw repl",
+            "port not found",
+            "no such file or directory: '/dev/tty",
+            "cannot find any device",
+        )
+    ):
+        code = "DEVICE_DISCONNECTED"
+    elif any(value in lowered for value in ("permission denied", "access is denied")):
+        code = "DEVICE_PERMISSION"
+    else:
+        code = "COMMAND_FAILED"
+    return DeviceOperationError(
+        code,
+        message[:512],
+        details={
+            "returncode": result.returncode,
+            "stderr_tail": result.stderr[-512:],
+            **dict(details or {}),
+        },
+    )
+
+
+def _remote_execution_failed(result: CommandResult) -> bool:
+    output = f"{result.stdout}\n{result.stderr}".casefold()
+    return "traceback (most recent call last):" in output
+
+
+def _without_marker(output: str, marker: str) -> str:
+    cleaned = "\n".join(
+        line for line in output.splitlines() if line.strip() != marker
+    )
+    return cleaned + ("\n" if cleaned and output.endswith("\n") else "")
+
+
+def _file_crc32(path: Path) -> int:
+    checksum = 0
+    with path.open("rb") as stream:
+        while True:
+            chunk = stream.read(8192)
+            if not chunk:
+                break
+            checksum = zlib.crc32(chunk, checksum)
+    return checksum & 0xFFFFFFFF

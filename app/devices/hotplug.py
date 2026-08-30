@@ -72,6 +72,7 @@ class UdevMonitor:
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._lock = threading.Lock()
+        self._stopping = False
         self.error: str | None = None
 
     @property
@@ -84,6 +85,8 @@ class UdevMonitor:
             self.error = "udev indisponible hors Linux"
             return False
         with self._lock:
+            if self._stopping:
+                return False
             if self._thread and self._thread.is_alive():
                 return True
             try:
@@ -121,30 +124,41 @@ class UdevMonitor:
             return True
 
     def stop(self, timeout: float = 1.0) -> None:
+        if timeout < 0:
+            raise ValueError("timeout udev invalide")
         self._stop.set()
         with self._lock:
             process = self._process
             thread = self._thread
-        if process is not None:
-            try:
-                process.terminate()
-            except OSError:
-                pass
-        if thread is not None and thread is not threading.current_thread():
-            thread.join(timeout=max(0.0, timeout))
-        if process is not None:
-            try:
-                process.wait(timeout=0.2)
-            except (OSError, subprocess.TimeoutExpired):
-                try:
-                    process.kill()
-                except OSError:
-                    pass
-        with self._lock:
+            if process is None and thread is None:
+                return
             self._process = None
             self._thread = None
-        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
-            thread.join(timeout=0.5)
+            self._stopping = True
+        deadline = time.monotonic() + timeout
+        try:
+            if process is not None:
+                try:
+                    if process.poll() is None:
+                        process.terminate()
+                except OSError:
+                    pass
+                exited = _wait_process(process, deadline)
+                if not exited:
+                    try:
+                        process.kill()
+                    except OSError:
+                        pass
+                    _wait_process(process, deadline)
+                _close_process_pipes(process)
+            if thread is not None and thread is not threading.current_thread():
+                thread.join(timeout=max(0.0, deadline - time.monotonic()))
+                if thread.is_alive() and process is not None:
+                    _close_process_pipes(process)
+                    thread.join(timeout=0.1)
+        finally:
+            with self._lock:
+                self._stopping = False
 
     def _read_loop(self) -> None:
         with self._lock:
@@ -181,3 +195,25 @@ class UdevMonitor:
             self._callback(event)
         except Exception:
             return
+
+
+def _wait_process(process: Any, deadline: float) -> bool:
+    remaining = max(0.0, deadline - time.monotonic())
+    try:
+        process.wait(timeout=remaining)
+        return True
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _close_process_pipes(process: Any) -> None:
+    seen: set[int] = set()
+    for name in ("stdin", "stdout", "stderr"):
+        stream = getattr(process, name, None)
+        if stream is None or not hasattr(stream, "close") or id(stream) in seen:
+            continue
+        seen.add(id(stream))
+        try:
+            stream.close()
+        except (OSError, ValueError):
+            pass

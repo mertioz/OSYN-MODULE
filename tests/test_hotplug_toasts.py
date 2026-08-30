@@ -1,14 +1,95 @@
 import time
 import unittest
-from unittest.mock import Mock
+import subprocess
+from io import StringIO
+from unittest.mock import Mock, patch
 
-from app.devices.hotplug import HotplugDebouncer, HotplugEvent, parse_udev_properties
+from app.devices.hotplug import (
+    HotplugDebouncer,
+    HotplugEvent,
+    UdevMonitor,
+    parse_udev_properties,
+)
 from app.ui.toasts import ToastQueue
 from app.usb.models import USBDevice, USBInventory
 from app.usb.service import USBService
 
 
 class HotplugEventTests(unittest.TestCase):
+    def test_udev_stop_closes_pipes_waits_and_is_idempotent(self):
+        class Process:
+            def __init__(self):
+                self.stdin = StringIO("")
+                self.stdout = StringIO("")
+                self.stderr = StringIO("")
+                self.returncode = None
+                self.terminate_calls = 0
+                self.wait_calls = 0
+
+            def poll(self):
+                return self.returncode
+
+            def terminate(self):
+                self.terminate_calls += 1
+                self.returncode = 0
+
+            def wait(self, timeout=None):
+                self.wait_calls += 1
+                return self.returncode
+
+            def kill(self):
+                self.returncode = -9
+
+        process = Process()
+        monitor = UdevMonitor(lambda _event: None, popen_factory=lambda *_a, **_k: process)
+        with patch("app.devices.hotplug.os.name", "posix"):
+            self.assertTrue(monitor.start())
+        monitor.stop()
+        monitor.stop()
+
+        self.assertEqual(process.terminate_calls, 1)
+        self.assertGreaterEqual(process.wait_calls, 1)
+        self.assertTrue(process.stdin.closed)
+        self.assertTrue(process.stdout.closed)
+        self.assertTrue(process.stderr.closed)
+        self.assertFalse(monitor.running)
+
+    def test_udev_stop_kills_only_after_bounded_grace_wait(self):
+        class Process:
+            stdin = None
+
+            def __init__(self):
+                self.stdout = StringIO("")
+                self.stderr = None
+                self.returncode = None
+                self.killed = False
+                self.wait_calls = 0
+
+            def poll(self):
+                return self.returncode
+
+            def terminate(self):
+                return None
+
+            def wait(self, timeout=None):
+                self.wait_calls += 1
+                if not self.killed:
+                    raise subprocess.TimeoutExpired("udevadm", timeout)
+                self.returncode = -9
+                return self.returncode
+
+            def kill(self):
+                self.killed = True
+
+        process = Process()
+        monitor = UdevMonitor(lambda _event: None, popen_factory=lambda *_a, **_k: process)
+        with patch("app.devices.hotplug.os.name", "posix"):
+            monitor.start()
+        monitor.stop(timeout=0.05)
+
+        self.assertTrue(process.killed)
+        self.assertGreaterEqual(process.wait_calls, 2)
+        self.assertTrue(process.stdout.closed)
     def test_parser_accepts_only_relevant_udev_properties(self):
         event = parse_udev_properties(
             {

@@ -541,6 +541,10 @@ class FilesScreen(ttk.Frame):
         self._root_button.state(("disabled",))
         if view.error:
             self._message.configure(text=view.error)
+        elif view.warnings:
+            self._message.configure(
+                text=f"{len(view.entries)} élément(s) · avertissement maintenance : {view.warnings[0]}"
+            )
         elif view.truncated:
             self._message.configure(text=f"Affichage limité à {len(view.entries)} éléments distants")
         else:

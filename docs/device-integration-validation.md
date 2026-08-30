@@ -13,10 +13,12 @@ udevadm monitor ── debounce 250 ms ────────├── Files /
                                            ├── Microcontrol
                                            └── Wireless
 
-candidat Pico --[Reconnecter explicite + handshake mpremote]--> contrôleur prêt
-                                                             ├── fichiers distants
-                                                             ├── transfert fichier/.py
-                                                             └── exécution .py explicite
+candidat Pico --[Maintenance + validation mpremote]--> MicroPython maintenance
+                                                     ├── fichiers distants
+                                                     ├── transfert fichier/.py
+                                                     └── exécution .py explicite
+
+MicroPython --[futur handshake osyn-pico validé]--> contrôleur OSYN prêt
 ```
 
 La découverte ne construit pas de transport série, ne lance pas `mpremote` et n'envoie aucun octet. L'identité préfère le numéro de série USB; le port TTY actuel n'est qu'un endpoint. Les capacités validées survivent donc à un changement de numéro de port tant que la même identité physique est retrouvée.
@@ -32,7 +34,7 @@ cd /home/osyn/osyn
 git pull --ff-only origin main
 source .venv/bin/activate
 python -m pip install -r requirements.txt
-python -m unittest discover -v
+python -W error::ResourceWarning -m unittest discover -v
 python -m compileall app tests modules provisioning scripts
 git diff --check
 command -v udevadm
@@ -95,12 +97,13 @@ Utiliser un câble DATA connu et un Pico possédé/autorisé.
 1. Brancher le Pico et relever dans Détails : nom, VID/PID, fabricant, produit, numéro de série, interfaces, driver et port actuel.
 2. Confirmer qu'avant toute action aucun `mpremote` n'est lancé et que le Pico est seulement **détecté** ou **candidat**.
 3. Si seul **détecté** apparaît, configurer un profil Pico avec les métadonnées réellement relevées; ne pas ajouter un VID/PID supposé.
-4. Toucher **Reconnecter**. En cas de MicroPython compatible, vérifier le passage à **prêt**, le firmware rapporté et l'apparition de Fichiers/Transfert/Exécution explicite.
-5. Ouvrir `/` du Pico depuis Microcontrol puis Files. Parcourir un sous-dossier; vérifier la limite et le retour parent.
+4. Ouvrir **Maintenance**, puis **Valider MicroPython**. Vérifier que MicroPython devient disponible sans prétendre qu'un firmware contrôleur OSYN est déjà installé.
+5. Depuis Maintenance, ouvrir `/` du Pico puis Files. Parcourir un sous-dossier; vérifier la limite et le retour parent.
 6. Envoyer un fichier ordinaire et confirmer qu'il n'est pas exécuté. Envoyer un `.py`, puis utiliser séparément Exécuter; vérifier résultat/progression.
 7. Débrancher pendant une liste puis pendant un transfert non critique. Attendu : job en échec `DEVICE_DISCONNECTED`, UI réactive, aucune boucle ni ressource permanente.
 8. Rebrancher de façon à obtenir un autre `/dev/ttyACM*` si possible. L'identité OSYN, le contrôleur et ses surfaces doivent rester les mêmes; seul le port courant change.
 9. Ouvrir la console série depuis Appareils et confirmer que connexion/envoi/déconnexion restent manuels.
+10. Reproduire les opérations qui provoquaient le traceback RTS/DTR. Une opération prouvée réussie doit terminer avec un warning `MPREMOTE_CLEANUP_EPROTO`, pas un faux échec. Une erreur distante volontaire doit rester en échec.
 
 ## Wireless et capacités différées
 
