@@ -280,7 +280,7 @@ class MpremoteFilesystem:
             "'board':str(os.uname().machine),"
             "'cpu_frequency_hz':int(machine.freq()),"
             "'memory_free':int(gc.mem_free()),"
-            "'memory_allocated':int(gc.mem_alloc())}}))"
+            "'memory_allocated':int(gc.mem_alloc())}))"
         )
         result = self._run_mpremote(
             self._command(

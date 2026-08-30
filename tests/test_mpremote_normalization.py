@@ -124,6 +124,7 @@ class MpremoteAdapterVerificationTests(unittest.TestCase):
     def test_probe_accepts_proven_cleanup_eproto_and_exposes_warning(self):
         class Runner:
             def run(self, argv, context=None, check=True):
+                compile(argv[-1], "<mpremote-probe>", "exec")
                 return CommandResult(
                     tuple(argv),
                     1,
