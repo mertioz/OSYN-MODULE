@@ -15,7 +15,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.configuration import OSYNConfig
-from app.devices.filesystems import MpremoteFilesystem
+from app.devices.filesystems import MpremoteFilesystem, DeviceOperationError
 from app.microcontrol.ownership import PicoTransportCoordinator, PicoTransportMode
 from app.microcontrol.protocol_client import PicoControllerClient
 from app.runtime.service import RuntimeService
@@ -23,6 +23,21 @@ from app.runtime.storage import MemoryStore
 from app.usb.service import USBService
 
 SOURCE = Path(__file__).resolve().parents[1] / "firmware/pico_controller"
+
+
+def transfer(adapter, operation, *args):
+    """Retry only idempotent transfers to known, backed-up firmware paths."""
+    for attempt in range(2):
+        try:
+            return getattr(adapter, operation)(*args)
+        except DeviceOperationError as error:
+            if error.code not in {"COMMAND_FAILED", "COMMAND_TIMEOUT", "DEVICE_DISCONNECTED"} or attempt:
+                raise
+            if operation == "download":
+                # This target was allocated in our new backup directory; never
+                # retry into an existing user file or accept a partial download.
+                args[-1].unlink(missing_ok=True)
+            time.sleep(0.3)
 
 
 def deploy(device, adapter, backup_root, *, source=SOURCE, apply=False):
@@ -34,7 +49,7 @@ def deploy(device, adapter, backup_root, *, source=SOURCE, apply=False):
         raise RuntimeError("Installation OSYN existante requise")
     backup_root.mkdir(parents=True, exist_ok=False)
     main_backup = backup_root / "main.py"
-    adapter.download(device, "/main.py", main_backup)
+    transfer(adapter, "download", device, "/main.py", main_backup)
     if "OSYN PICO CONTROLLER" not in main_backup.read_text(encoding="utf-8"):
         raise RuntimeError("main.py ne porte pas le marqueur OSYN : aucun fichier remplacé")
     listing = adapter.list(device, "/osyn_controller")
@@ -48,7 +63,7 @@ def deploy(device, adapter, backup_root, *, source=SOURCE, apply=False):
         relative = file.relative_to(source)
         remote = "/" + relative.as_posix()
         if remote in remote_files:
-            adapter.download(device, remote, backup_root / relative)
+            transfer(adapter, "download", device, remote, backup_root / relative)
     plan = {"backup": str(backup_root), "managed_files": [file.relative_to(source).as_posix() for file in managed],
             "untouched": sorted(paths - {"/main.py", "/osyn_controller"}) + sorted(remote_files - {"/" + file.relative_to(source).as_posix() for file in managed})}
     (backup_root / "manifest.json").write_text(json.dumps(plan, indent=2), encoding="utf-8")
@@ -59,10 +74,11 @@ def deploy(device, adapter, backup_root, *, source=SOURCE, apply=False):
     for file in managed:
         relative = file.relative_to(source)
         remote = "/" + relative.as_posix()
-        adapter.upload(device, file, remote)
+        print(f"Copie et vérification : {relative.as_posix()}", flush=True)
+        transfer(adapter, "upload", device, file, remote)
         reread = verification / relative
         reread.parent.mkdir(parents=True, exist_ok=True)
-        adapter.download(device, remote, reread)
+        transfer(adapter, "download", device, remote, reread)
         if file.read_bytes() != reread.read_bytes():
             raise RuntimeError(f"Vérification firmware échouée : {relative}; sauvegarde : {backup_root}")
     return {**plan, "applied": True, "verified_files": len(managed)}
@@ -94,6 +110,8 @@ def main():
         return 0
     except Exception as error:
         print(f"Déploiement interrompu : {error}", file=sys.stderr)
+        if isinstance(error, DeviceOperationError):
+            print(json.dumps(error.to_dict(), ensure_ascii=True), file=sys.stderr)
         return 1
     finally:
         usb.close()
