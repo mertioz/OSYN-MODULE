@@ -100,13 +100,13 @@ synthétiques ne constituent pas une confirmation humaine de ces points.
 ## Résultats de la session du 9 septembre 2026
 
 - Sources applicatives déployées depuis Windows : `6fc6461`, puis libellés Home
-  finalisés dans `8ead4a2`. Chaque version a été poussée puis récupérée par
+  finalisés dans `8ead4a2`, puis états sonores précisés dans `fe1c09d`. Chaque version a été poussée puis récupérée par
   `git pull --ff-only origin main`; aucun fichier source n'a été édité sur le Pi.
-- Suite Windows, compilation de `app tests modules provisioning scripts firmware`,
+- Suite Windows : 517 tests, deux exclusions de plateforme. Compilation de `app tests modules provisioning scripts firmware`,
   vérification du diff et commandes doctor/hardware/UI/provisioning plan : succès.
   Smoke graphique Windows : neuf destinations plus les trois onglets Réseau,
   1024×600, aucune exception. Captures relues, contrôles bas de Settings ajustés.
-- Suite Pi sans DISPLAY : succès. Avec `DISPLAY=:0`, les six tests graphiques
+- Suite Pi sans DISPLAY : 510 tests, huit exclusions sans affichage. Avec `DISPLAY=:0`, les huit tests
   `tests.test_ui_interaction` passent. Smoke Pi : onze étapes 1024×600, toutes
   réellement fullscreen, contenu de 425 px de haut, aucune exception.
 - Firmware distant inspecté avant écriture : marqueur OSYN confirmé, fichiers
@@ -131,6 +131,11 @@ synthétiques ne constituent pas une confirmation humaine de ces points.
   `get_throttled=0x50000` était déjà présent avant modifications : bits historiques,
   aucun bit de throttling courant. Mesure brève, pas une certification thermique
   prolongée du boîtier.
+- Le contrôle final a relevé des épisodes brefs de sous-tension (`0x50005`),
+  revenus à `0x50000` au repos. Le journal noyau confirme des épisodes identiques
+  le 7 septembre et à 14:45 le 9 septembre, avant tout déploiement du sprint.
+  Ce point d'alimentation préexistant reste à examiner physiquement; il ne faut
+  pas présenter la validation logicielle comme une résolution de cette anomalie.
 - ClickUp : lecture OSY-M-44 refusée avec `Team not authorized`, même avec le
   workspace authentifié explicite. Aucun commentaire, doublon ou changement
   de statut n'a été envoyé.
