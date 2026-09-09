@@ -17,7 +17,7 @@ class CaptureStore:
     """
 
     def __init__(self, path: Path | str | None = None):
-        self.path = Path(path) if path else Path.home() / ".local/share/osyn/captures.sqlite"
+        self.path = Path(path).expanduser() if path else Path.home() / ".local/share/osyn/captures.sqlite"
         self._lock = threading.RLock()
 
     def _connect(self):

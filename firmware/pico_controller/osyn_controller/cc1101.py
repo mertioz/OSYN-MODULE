@@ -58,16 +58,59 @@ class CC1101:
 
     def check(self):
         self.verified = False
+        readings = []
         try:
             part = self.read_status(0x30)
             version = self.read_status(0x31)
+            readings.append([part, version])
             if part != 0 or version in (0, 255):
-                raise ProtocolFailure("CC1101_ID", "identité CC1101 non confirmée")
+                # TI manual reset sequence. Keep both observations so diagnostics
+                # distinguish an initialization problem from a stuck SPI bus.
+                self.cs.value(1)
+                self.clock.sleep_us(40)
+                self.cs.value(0)
+                self.clock.sleep_us(10)
+                self.cs.value(1)
+                self.clock.sleep_us(40)
+                self.strobe(0x30)
+                self.clock.sleep_ms(1)
+                part = self.read_status(0x30)
+                version = self.read_status(0x31)
+                readings.append([part, version])
+            if part != 0 or version in (0, 255):
+                reason = "Réponse SPI nulle" if part == 0 and version == 0 else "Identité CC1101 non prise en charge"
+                raise ProtocolFailure("CC1101_ID", reason,
+                                      details={"identity_reads": readings, "spi_hz": 1000000, "expected_partnum": 0,
+                                               "classification": "zero_response" if part == 0 and version == 0 else "unsupported_identity"})
+            repeated = [self.read_status(0x30), self.read_status(0x31)]
+            if repeated != [part, version]:
+                raise ProtocolFailure("CC1101_UNSTABLE", "Réponses SPI instables",
+                                      details={"identity_reads": readings + [repeated]})
+            self.strobe(0x36)
+            self.clock.sleep_ms(1)
+            state = self.read_status(0x35) & 0x1F
+            if state != 1:
+                raise ProtocolFailure("CC1101_STATE", "La radio ne confirme pas son état de repos",
+                                      details={"partnum": part, "version": version, "marcstate": state})
+            # Verify the register interface even for stable clone revision IDs.
+            # CHANNR is restored, and RF remains IDLE throughout this check.
+            channel = self._transfer((0x8A, 0))[1]
+            try:
+                for value in (0x55, 0xAA):
+                    self.write(0x0A, value)
+                    observed = self._transfer((0x8A, 0))[1]
+                    if observed != value:
+                        raise ProtocolFailure("CC1101_REGISTERS", "Lecture/écriture SPI incohérente",
+                                              details={"partnum": part, "version": version, "expected": value, "observed": observed})
+            finally:
+                self.write(0x0A, channel)
             self.verified = True
-            self.last_health = {"verified": True, "status": "spi_ok", "partnum": part, "version": version}
+            self.last_health = {"verified": True, "status": "spi_ok", "partnum": part, "version": version,
+                                "identity_reads": readings + [repeated], "register_roundtrip": True, "marcstate": state}
             return dict(self.last_health)
-        except Exception:
-            self.last_health = {"verified": False, "status": "unavailable"}
+        except Exception as error:
+            self.last_health = {"verified": False, "status": "unavailable", "identity_reads": readings,
+                                "error": getattr(error, "code", "SPI_ERROR")}
             raise
 
     def configure(self):

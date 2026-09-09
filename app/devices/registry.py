@@ -179,6 +179,19 @@ class SharedDeviceRegistry:
             raise LookupError("appareil introuvable")
         return record
 
+    def revoke(self, identifier: str, capabilities: Iterable[DeviceCapability], *, metadata=None) -> None:
+        """Invalidate previously validated capabilities after a lost handshake."""
+        with self._lock:
+            record = self._devices.get(identifier)
+            if record is None:
+                return
+            updated = record.with_capabilities(set(record.capabilities) - set(capabilities),
+                state=DeviceState.CANDIDATE if record.connected else DeviceState.DISCONNECTED,
+                metadata=metadata)
+            if updated != record:
+                self._devices[identifier] = updated
+                self._revision += 1
+
     @staticmethod
     def _preserve_validated_state(
         previous: DeviceRecord, current: DeviceRecord

@@ -146,13 +146,18 @@ class CaptureFirmwareTests(unittest.TestCase):
         bus.reset.return_value = False
         self.assertEqual(button.read()["status"], "idle")
 
-    def radio(self):
+    def radio(self, *, part=0, version=0x14, writes_work=True):
         clock = Clock()
         spi = Mock()
+        registers = {0x30: part, 0x31: version, 0x35: 1}
         def transfer(data, response):
             response[:] = bytes(len(response))
-            if len(data) > 1 and data[0] == 0xF1:
-                response[1] = 0x14
+            if len(data) == 2:
+                address = data[0] & 0x3F
+                if data[0] & 0x80:
+                    response[1] = registers.get(address, 0)
+                elif writes_work:
+                    registers[address] = data[1]
         spi.write_readinto.side_effect = transfer
         machine = SimpleNamespace(Pin=Pin, SPI=Mock(return_value=spi))
         radio = CC1101(machine, clock)
@@ -164,7 +169,9 @@ class CaptureFirmwareTests(unittest.TestCase):
         spi.write_readinto.assert_not_called()
         self.assertTrue(radio.check()["verified"])
         commands = [call.args[0][0] for call in spi.write_readinto.call_args_list]
-        self.assertEqual(commands, [0xF0, 0xF1])
+        self.assertEqual(commands[:4], [0xF0, 0xF1, 0xF0, 0xF1])
+        self.assertNotIn(0x34, commands)
+        self.assertNotIn(0x35, commands)
         self.assertEqual((radio.cs.number, radio.miso.number, radio.gdo.number, radio.gdo2.number), (17, 16, 20, 21))
 
     def test_radio_missing_spi_is_bounded_and_cs_released(self):
@@ -175,6 +182,30 @@ class CaptureFirmwareTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, "CC1101_TIMEOUT")
         self.assertLess(clock.now, 12000)
         self.assertEqual(radio.cs.value(), 1)
+        self.assertFalse(radio.verified)
+
+    def test_zero_spi_response_remains_an_error_after_bounded_reset(self):
+        radio, spi, clock = self.radio(version=0)
+        with self.assertRaises(ProtocolFailure) as error:
+            radio.check()
+        self.assertEqual(error.exception.details["classification"], "zero_response")
+        self.assertEqual(error.exception.details["identity_reads"], [[0, 0], [0, 0]])
+        self.assertFalse(radio.verified)
+        self.assertLess(clock.now, 15000)
+        self.assertFalse(any(call.args[0][0] in {0x34, 0x35} for call in spi.write_readinto.call_args_list))
+
+    def test_wrong_chip_id_is_not_accepted_as_a_compatible_clone(self):
+        radio, spi, clock = self.radio(part=1)
+        with self.assertRaises(ProtocolFailure) as error:
+            radio.check()
+        self.assertEqual(error.exception.details["classification"], "unsupported_identity")
+        self.assertFalse(radio.verified)
+
+    def test_identity_alone_is_insufficient_without_register_roundtrip(self):
+        radio, spi, clock = self.radio(writes_work=False)
+        with self.assertRaises(ProtocolFailure) as error:
+            radio.check()
+        self.assertEqual(error.exception.code, "CC1101_REGISTERS")
         self.assertFalse(radio.verified)
 
     def test_radio_tx_has_cooldown_and_idle_even_when_pulse_fails(self):

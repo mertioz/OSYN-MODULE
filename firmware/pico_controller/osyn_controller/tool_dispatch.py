@@ -69,3 +69,25 @@ class ToolHardware:
             stop = getattr(instance, "stop", None)
             if stop:
                 stop()
+
+    def status(self):
+        values = {}
+        ir = self.instances.get("ir")
+        if ir is not None:
+            values["infrared"] = {"initialized": True, "rx_gpio": 13, "tx_gpio": 14,
+                                  "receiving": ir.receiver.pin is not None, "pwm_active": ir.pwm is not None,
+                                  "tx_level": ir.tx.value()}
+        ibutton = self.instances.get("ibutton")
+        if ibutton is not None:
+            values["ibutton"] = {"initialized": True, "data_gpio": 15, "line_level": ibutton.pin.value()}
+        radio = self.instances.get("radio")
+        if radio is not None:
+            values["cc1101_433"] = dict(radio.last_health)
+            values["cc1101_433"].update({"receiving": radio.receiver.pin is not None,
+                                        "transmitting": radio.transmitting, "cs_high": bool(radio.cs.value())})
+            if radio.verified:
+                try:
+                    values["cc1101_433"]["current_marcstate"] = radio.read_status(0x35) & 0x1F
+                except Exception as error:
+                    values["cc1101_433"].update({"verified": False, "status": "unavailable", "error": getattr(error, "code", "SPI_ERROR")})
+        return values

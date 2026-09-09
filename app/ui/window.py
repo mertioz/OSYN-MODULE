@@ -37,7 +37,7 @@ from app.ui.design import (
 from app.ui.navigation import NAVIGATION_ITEMS, NavigationState, ScreenId
 from app.ui.network_screen import NetworkScreen
 from app.ui.preferences import UISettings, UISettingsStore
-from app.ui.sound import PressFeedback, TouchFeedbackBindings
+from app.ui.sound import PressFeedback, TouchFeedbackBindings, TOOLS_TOUCH
 from app.ui.python_screen import PythonScreen
 from app.ui.theme import apply_native_widget_theme, configure_osyn_theme
 from app.ui.usb_screen import USBScreen
@@ -65,7 +65,7 @@ SCREEN_DESCRIPTIONS = {
     ScreenId.PYTHON: "Écrivez un script, puis lancez-le pour voir son résultat.",
     ScreenId.NETWORK: "Connectez le Wi-Fi, le Bluetooth ou un câble réseau.",
     ScreenId.TOOLS: "Lisez vos équipements et retrouvez vos captures.",
-    ScreenId.MICROCONTROL: "Connectez le Pico pour utiliser les commandes et le son tactile.",
+    ScreenId.MICROCONTROL: "Modules, connexion et diagnostics du Pico.",
     ScreenId.USB: "Connexions USB, fichiers et console série.",
     ScreenId.SETTINGS: "Personnalisez l’écran, l’horloge et le son tactile.",
     ScreenId.MORE: "Autres outils et réglages de votre OSYN.",
@@ -251,6 +251,8 @@ class OSYNWindow:
                 padx=(0 if index == 0 else DOCK_GAP // 2, 0 if index == len(NAVIGATION_ITEMS) - 1 else DOCK_GAP // 2),
             )
             self._nav_buttons[item.screen] = button
+            if item.screen is ScreenId.TOOLS:
+                button._osyn_sound_profile = TOOLS_TOUCH
         self.virtual_keyboard = VirtualKeyboardController(
             self.root,
             shell,

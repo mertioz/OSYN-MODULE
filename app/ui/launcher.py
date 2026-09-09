@@ -11,6 +11,7 @@ from app.devices.service import DeviceFilesystemService
 from app.microcontrol.controller import MicrocontrolActionController
 from app.microcontrol.ownership import PicoTransportCoordinator
 from app.microcontrol.service import MicrocontrolService
+from app.microcontrol.reconnect import PicoReconnectManager
 from app.runtime.service import RuntimeService
 from app.network.controller import NetworkActionController
 from app.network.service import NetworkService
@@ -89,7 +90,17 @@ def launch_ui(
         usb_service.devices,
         transport_ownership=pico_transport,
     )
-    microcontrol_actions = MicrocontrolActionController(microcontrol_service)
+    pico_reconnect = PicoReconnectManager(microcontrol_service,
+        enabled=appliance and not (simulation or config.runtime.simulation_enabled))
+    microcontrol_actions = MicrocontrolActionController(microcontrol_service, pico_reconnect)
+    def controller_snapshot():
+        pico_reconnect.tick()
+        payload = microcontrol_service.snapshot()
+        policy = pico_reconnect.snapshot()
+        payload["current"]["auto_connect"] = policy
+        for item in payload["controllers"]:
+            item["auto_connect"] = policy
+        return payload
     tools_service = ToolsService(runtime,
         PicoToolAdapter(microcontrol_service, allow_radio_transmit=config.tools.allow_subghz_transmit),
         ProxmarkAdapter(usb_service.devices, pico_transport, executable=config.tools.proxmark_executable),
@@ -103,7 +114,7 @@ def launch_ui(
         battery_provider=lambda: read_battery_status().to_dict(),
         devices_provider=usb_service.devices.snapshot,
         device_files_provider=device_filesystems.snapshot,
-        microcontrol_provider=microcontrol_service.snapshot,
+        microcontrol_provider=controller_snapshot,
         tools_provider=tools_service.snapshot,
         activity_provider=runtime.ui_activity,
     )
@@ -154,6 +165,7 @@ def launch_ui(
             ) from exc
         return 0
     finally:
+        pico_reconnect.close()
         feedback.close()
         controller.close(wait=True)
         python_runner.close()

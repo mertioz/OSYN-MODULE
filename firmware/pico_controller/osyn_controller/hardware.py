@@ -24,6 +24,7 @@ class PicoHardware:
         self._buzzer_pwm = None
         self.started_ms = self.time.ticks_ms()
         self.led = self.machine.Pin("LED", self.machine.Pin.OUT)
+        self.led.value(1)
         self._tools = None
 
     @classmethod
@@ -60,6 +61,9 @@ class PicoHardware:
             "cpu_frequency_hz": int(self.machine.freq()),
             "memory_free": int(self.gc.mem_free()),
             "memory_allocated": int(self.gc.mem_alloc()),
+            "led_on": self.led_get(),
+            "buzzer_active": self._buzzer_pwm is not None,
+            "modules": self._tools.status() if self._tools is not None else {},
         }
 
     def get_capabilities(self):
@@ -73,14 +77,15 @@ class PicoHardware:
         return self.led_get()
 
     def led_blink(self, count, interval_ms):
-        previous = self.led_get()
-        for _index in range(count):
+        try:
+            for _index in range(count):
+                self.led.value(0)
+                self.time.sleep_ms(interval_ms)
+                self.led.value(1)
+                self.time.sleep_ms(interval_ms)
+            return {"count": count, "interval_ms": interval_ms, "state": True}
+        finally:
             self.led.value(1)
-            self.time.sleep_ms(interval_ms)
-            self.led.value(0)
-            self.time.sleep_ms(interval_ms)
-        self.led.value(1 if previous else 0)
-        return {"count": count, "interval_ms": interval_ms, "state": previous}
 
     def reboot(self):
         self.buzzer_stop()
@@ -91,10 +96,17 @@ class PicoHardware:
     def tool_command(self, command, payload):
         # Imports and GPIO setup are lazy; a faulty optional module cannot break
         # the existing system/LED/buzzer handshake or appliance startup.
-        if self._tools is None:
-            from .tool_dispatch import ToolHardware
-            self._tools = ToolHardware(self.machine, self.time)
-        return self._tools.dispatch(command, payload)
+        from .protocol import ProtocolFailure
+        try:
+            if self._tools is None:
+                from .tool_dispatch import ToolHardware
+                self._tools = ToolHardware(self.machine, self.time)
+            return self._tools.dispatch(command, payload)
+        except ProtocolFailure:
+            raise
+        except Exception as error:
+            raise ProtocolFailure("MODULE_UNAVAILABLE", "Le pilote du module Pico n’a pas pu terminer l’opération",
+                                  details={"command": command, "type": type(error).__name__, "message": str(error)[:160]})
 
     def buzzer_stop(self):
         pwm = self._buzzer_pwm

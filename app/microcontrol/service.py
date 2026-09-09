@@ -17,7 +17,7 @@ from app.microcontrol.models import (
     ControllerView,
 )
 from app.microcontrol.ownership import PicoTransportCoordinator, PicoTransportMode
-from app.microcontrol.protocol_client import ControllerHandshake, PicoControllerClient
+from app.microcontrol.protocol_client import ControllerHandshake, PicoControllerClient, ControllerProtocolError
 from app.microcontrol.modules import module_views
 from app.protocols.pico_commands import PicoCommand, validate_buzzer_tone
 from app.runtime.jobs import JobContext
@@ -51,6 +51,7 @@ class MicrocontrolService:
         self._controller_errors: dict[str, dict[str, Any]] = {}
         self._module_health: dict[str, dict[str, Any]] = {}
         self._lock = threading.RLock()
+        self.on_connected = None
 
     def snapshot(self) -> dict[str, Any]:
         records = tuple(
@@ -116,6 +117,7 @@ class MicrocontrolService:
                 context.job_id,
                 PicoTransportMode.MAINTENANCE,
             ):
+                self.invalidate_controller(identifier)
                 current = self.devices.get(identifier, require_connected=True)
                 if current is None:
                     raise DeviceOperationError("DEVICE_DISCONNECTED", "contrôleur déconnecté")
@@ -161,7 +163,7 @@ class MicrocontrolService:
 
         return self._submit("microcontrol.reconnect", job)
 
-    def connect_controller(self, identifier: str) -> JobRecord:
+    def connect_controller(self, identifier: str, *, expected_controller_id: str | None = None) -> JobRecord:
         device = self.devices.get(identifier, require_connected=True)
         if device is None:
             raise DeviceOperationError("DEVICE_DISCONNECTED", "contrôleur déconnecté")
@@ -183,7 +185,10 @@ class MicrocontrolService:
                     raise DeviceOperationError("DEVICE_DISCONNECTED", "contrôleur déconnecté")
                 try:
                     handshake = self.controller_client.handshake(current)
+                    if expected_controller_id and handshake.info.get("device_id") != expected_controller_id:
+                        raise ControllerProtocolError("CONTROLLER_ID_MISMATCH", "identité du Pico différente de celle enregistrée")
                 except Exception as exc:
+                    self.invalidate_controller(identifier)
                     with self._lock:
                         self._protocol_errors[identifier] = self._protocol_errors.get(identifier, 0) + 1
                         serializer = getattr(exc, "to_dict", None)
@@ -297,7 +302,11 @@ class MicrocontrolService:
             current = self.devices.get(device.identifier, require_connected=True)
             if current is None or DeviceCapability.BUZZER not in current.capabilities:
                 return False
-            self.controller_client.request(current, PicoCommand.BUZZER_TONE, payload)
+            try:
+                self.controller_client.request(current, PicoCommand.BUZZER_TONE, payload)
+            except Exception as error:
+                self.record_link_failure(device.identifier, error)
+                raise
         return True
 
     def buzzer_test(self, identifier: str, frequency_hz: int, duration_ms: int) -> JobRecord:
@@ -463,7 +472,13 @@ class MicrocontrolService:
                 current = self.devices.get(identifier, require_connected=True)
                 if current is None:
                     raise DeviceOperationError("DEVICE_DISCONNECTED", "contrôleur déconnecté")
-                result = self.controller_client.request(current, command, payload)
+                try:
+                    result = self.controller_client.request(current, command, payload)
+                except Exception as error:
+                    self.record_link_failure(identifier, error)
+                    raise
+            if command is PicoCommand.SYSTEM_REBOOT:
+                self.invalidate_controller(identifier)
             context.progress(2, 2, "Commande contrôleur terminée")
             return {
                 "operation": job_name,
@@ -488,6 +503,7 @@ class MicrocontrolService:
             capabilities.add(DeviceCapability.STATUS_LED)
         if "buzzer" in handshake.capabilities:
             capabilities.add(DeviceCapability.BUZZER)
+        self.devices.revoke(identifier, {DeviceCapability.OSYN_CONTROLLER, DeviceCapability.STATUS_LED, DeviceCapability.BUZZER})
         updated = self.devices.enhance(
             identifier,
             capabilities=capabilities,
@@ -497,7 +513,33 @@ class MicrocontrolService:
         with self._lock:
             self._controller_errors.pop(identifier, None)
             self._module_health.pop(identifier, None)
+        if self.on_connected is not None:
+            self.on_connected(identifier, handshake)
         return updated
+
+    def invalidate_controller(self, identifier: str) -> None:
+        self.devices.revoke(identifier, {DeviceCapability.OSYN_CONTROLLER, DeviceCapability.STATUS_LED, DeviceCapability.BUZZER},
+                            metadata={"controller": {}})
+        with self._lock:
+            self._module_health.pop(identifier, None)
+
+    def record_link_failure(self, identifier: str, error: Exception) -> None:
+        if isinstance(error, TimeoutError) or getattr(error, "code", "") in {
+            "CONTROLLER_UNAVAILABLE", "UNCORRELATED_RESPONSE", "INCOMPATIBLE_PROTOCOL", "INCOMPLETE_WRITE",
+        }:
+            self.invalidate_controller(identifier)
+            with self._lock:
+                self._controller_errors[identifier] = {"code": getattr(error, "code", "CONTROLLER_UNAVAILABLE"),
+                                                       "message": "Connexion Pico interrompue"}
+
+    def disconnect_controller(self, identifier: str) -> None:
+        for job in self.runtime.jobs_manager.list():
+            if not job.state.terminal and "pico" in job.resources:
+                self.runtime.jobs_manager.cancel(job.id)
+        self.invalidate_controller(identifier)
+
+    def check_controller(self, identifier: str) -> JobRecord:
+        return self._controller_command(identifier, "microcontrol.controller.health", PicoCommand.SYSTEM_PING, {})
 
     def module_health(self, identifier: str) -> dict[str, Any]:
         with self._lock:

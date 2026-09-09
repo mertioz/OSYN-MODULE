@@ -128,11 +128,11 @@ class MicrocontrolScreen(ttk.Frame):
         capabilities = tuple(str(value) for value in _sequence(current.get("capabilities")))
         can_reconnect = "reconnect" in capabilities
         clear_children(self._modules)
+        self._modules.columnconfigure((0, 1), weight=1, uniform="pico-modules")
         for index, raw_module in enumerate(_mapping_sequence(current.get("modules"))):
             if raw_module.get("id") == "system":
                 continue
             row = index - 1
-            self._modules.columnconfigure(row % 2, weight=1, uniform="pico-modules")
             ttk.Button(self._modules,
                        text=f"{raw_module.get('name', 'Module')}  ·  {raw_module.get('detail') if raw_module.get('firmware_supported') else 'Configuré'}",
                        style="Touch.TButton",
@@ -143,8 +143,11 @@ class MicrocontrolScreen(ttk.Frame):
         identifier = str(current.get("device_id") or "")
         ui_state = microcontrol_ui_state(current, advanced=self._advanced_open)
         if connected and not controller_ready and identifier:
-            ttk.Button(self._actions, text="Connecter le Pico", style="Accent.TButton",
-                       command=lambda: self._connect_controller(identifier)).pack(side="left", padx=(0, 6))
+            connect = ttk.Button(self._actions, text="Connecter le Pico", style="Accent.TButton",
+                                 command=lambda: self._connect_controller(identifier))
+            connect.pack(side="left", padx=(0, 6))
+            if _mapping(current.get("auto_connect")).get("pending"):
+                connect.state(("disabled",))
         hardware_test = ttk.Button(
             self._actions,
             text="Tester la LED",
@@ -188,10 +191,17 @@ class MicrocontrolScreen(ttk.Frame):
             can_reconnect,
         )
         self._scroll.refresh_input_bindings()
+        # Repaint the row background after Tk settles the canvas width. Some
+        # Windows Tk builds otherwise retain glyphs from the initial row layout.
+        self._modules.after_idle(lambda: self._modules.event_generate("<Expose>"))
         self._message.configure(
             text=(
                 "Contrôleur OSYN prêt · commandes matérielles structurées disponibles."
                 if controller_ready
+                else "Connexion automatique en pause · utilisez Connecter le Pico pour reprendre."
+                if _mapping(current.get("auto_connect")).get("paused")
+                else "Connexion automatique du Pico · vous pouvez continuer à utiliser OSYN."
+                if _mapping(current.get("auto_connect")).get("enabled") and connected
                 else "Maintenance disponible · connectez le firmware OSYN pour utiliser les commandes."
                 if validated
                 else "Pico détecté · touchez Connecter le Pico pour vérifier son firmware."
@@ -234,6 +244,8 @@ class MicrocontrolScreen(ttk.Frame):
             )
         if identifier:
             buttons.append(("USB / console", lambda: self.open_device(identifier)))
+        if identifier and controller_ready:
+            buttons.append(("Déconnecter le Pico", lambda: self._disconnect_controller(identifier)))
         buttons.append(("Diagnostics développeur", self._show_diagnostics))
         for index, (label, command) in enumerate(buttons):
             column = index % 4
@@ -254,8 +266,17 @@ class MicrocontrolScreen(ttk.Frame):
 
     def _toggle_advanced(self) -> None:
         self._advanced_open = not self._advanced_open
+        if self._advanced_open and self.actions is not None:
+            self.actions.pause_auto_connect()
         self._render_key = None
         self._show_current(self._current)
+
+    def _disconnect_controller(self, identifier):
+        if self.actions is not None:
+            self.actions.disconnect_controller(identifier)
+            self._message.configure(text="Pico déconnecté · connexion automatique en pause")
+            if self.request_refresh:
+                self.request_refresh()
 
     def _reconnect(self, identifier: str) -> None:
         if self.actions is None:
@@ -353,6 +374,7 @@ class MicrocontrolScreen(ttk.Frame):
                         ("Connexion", self._current.get("connection")),
                         ("Firmware", self._current.get("firmware")),
                         ("État", self._current.get("health")),
+                        ("Connexion automatique", self._current.get("auto_connect")),
                     ),
                 ),
                 ("Modules", module_rows),

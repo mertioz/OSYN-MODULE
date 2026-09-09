@@ -14,12 +14,13 @@ from .constants import (
 
 
 class ProtocolFailure(Exception):
-    def __init__(self, code, message, request_id=None, command=None):
+    def __init__(self, code, message, request_id=None, command=None, details=None):
         super().__init__(message)
         self.code = code
         self.message = message
         self.request_id = request_id
         self.command = command
+        self.details = details
 
 
 def decode_request(data):
@@ -81,13 +82,13 @@ def success_response(request, payload=None):
     return _response(request["id"], request["command"], True, payload or {}, None)
 
 
-def error_response(request_id, command, code, message):
+def error_response(request_id, command, code, message, details=None):
     return _response(
         _safe_text(request_id, "invalid"),
         _safe_text(command, "protocol.error"),
         False,
         {},
-        {"code": str(code), "message": str(message)},
+        {"code": str(code), "message": str(message), **({"details": details} if details is not None else {})},
     )
 
 

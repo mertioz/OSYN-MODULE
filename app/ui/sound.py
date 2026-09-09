@@ -7,9 +7,19 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from collections.abc import Callable
 import tkinter as tk
+from dataclasses import dataclass
 
-UI_TONE_HZ = 4000
-UI_TONE_MS = 25
+
+@dataclass(frozen=True, slots=True)
+class SoundProfile:
+    frequency_hz: int
+    duration_ms: int
+
+
+NORMAL_TOUCH = SoundProfile(4000, 25)
+TOOLS_TOUCH = SoundProfile(2000, 35)
+UI_TONE_HZ = NORMAL_TOUCH.frequency_hz
+UI_TONE_MS = NORMAL_TOUCH.duration_ms
 UI_TONE_INTERVAL = 0.10
 
 
@@ -31,7 +41,9 @@ class PressFeedback:
         with self._lock:
             self._enabled = bool(enabled)
 
-    def press(self) -> bool:
+    def press(self, profile: SoundProfile = NORMAL_TOUCH) -> bool:
+        if profile not in (NORMAL_TOUCH, TOOLS_TOUCH):
+            raise ValueError("profil sonore inconnu")
         with self._lock:
             now = self._clock()
             if self._closed or not self._enabled or self._busy or now - self._last < UI_TONE_INTERVAL:
@@ -39,18 +51,18 @@ class PressFeedback:
             self._busy = True
             self._last = now
             try:
-                self._executor.submit(self._dispatch)
+                self._executor.submit(self._dispatch, profile)
             except RuntimeError:
                 self._busy = False
                 return False
         return True
 
-    def _dispatch(self) -> None:
+    def _dispatch(self, profile: SoundProfile) -> None:
         try:
             with self._lock:
                 enabled = self._enabled and not self._closed
             if enabled:
-                self._play(UI_TONE_HZ, UI_TONE_MS)
+                self._play(profile.frequency_hz, profile.duration_ms)
         except Exception:
             logging.getLogger("osyn.ui.sound").debug("Son tactile indisponible", exc_info=True)
         finally:
@@ -75,6 +87,7 @@ class TouchFeedbackBindings:
         self.root = root
         self.feedback = feedback
         self._pending = None
+        self._pending_profile = NORMAL_TOUCH
         self._original = {}
         self._command = root.register(self._activation)
         for widget_class in ("TButton", "TCheckbutton", "TRadiobutton"):
@@ -95,13 +108,27 @@ class TouchFeedbackBindings:
             if kind == "release" and not widget.instate(("pressed",)):
                 return
             if self._pending is None:
+                self._pending_profile = self._profile(widget)
                 self._pending = self.root.after_idle(self._press)
         except (KeyError, tk.TclError):
             return
 
     def _press(self) -> None:
         self._pending = None
-        self.feedback.press()
+        if self._pending_profile == NORMAL_TOUCH:
+            self.feedback.press()
+        else:
+            self.feedback.press(self._pending_profile)
+
+    @staticmethod
+    def _profile(widget) -> SoundProfile:
+        # Capture this before the action can destroy the button or its screen.
+        while widget is not None:
+            profile = getattr(widget, "_osyn_sound_profile", None)
+            if profile in (NORMAL_TOUCH, TOOLS_TOUCH):
+                return profile
+            widget = getattr(widget, "master", None)
+        return NORMAL_TOUCH
 
     def close(self) -> None:
         if self._pending is not None:

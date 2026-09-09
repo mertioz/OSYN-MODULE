@@ -50,8 +50,11 @@ class PicoToolAdapter:
             raise ToolError("DEVICE_DISCONNECTED", "Le Pico a été déconnecté ou son port a changé.")
         try:
             result = self.micro.controller_client.request(current, command, payload or {})
-        except Exception:
-            self.micro.record_module_health(device.identifier, CAPABILITIES[kind], {"status": "unavailable", "verified": False})
+        except Exception as error:
+            self.micro.record_link_failure(device.identifier, error)
+            details = getattr(error, "details", {}).get("remote", {}).get("details", {})
+            self.micro.record_module_health(device.identifier, CAPABILITIES[kind],
+                                             {**details, "status": "unavailable", "verified": False, "error": getattr(error, "code", "TOOL_ERROR")})
             raise
         return result
 

@@ -36,6 +36,7 @@ class LegacyProxmarkClient:
         debug = []
         deadline = self.monotonic() + 2.5
         packets = 0
+        received = 0
         try:
             context.check_cancelled()
             transport.open()
@@ -53,6 +54,7 @@ class LegacyProxmarkClient:
                 if not chunk:
                     continue
                 buffer.extend(chunk)
+                received += len(chunk)
                 if len(buffer) < PACKET_SIZE:
                     continue
                 if len(buffer) != PACKET_SIZE:
@@ -68,9 +70,15 @@ class LegacyProxmarkClient:
                     return (a, b, c), payload, "\n".join(debug)
                 else:
                     raise ToolError("PROXMARK_PROTOCOL", "Firmware incompatible avec le protocole historique 2016")
-            raise ToolError("PROXMARK_TIMEOUT", "Réponse Proxmark historique expirée")
+            raise ToolError("PROXMARK_TIMEOUT", "Le Proxmark ne répond pas dans le délai prévu",
+                            details={"operation": {0x0107: "version", 0x0385: "hf_select", 0x0620: "read_block"}[command],
+                                     "received_bytes": received, "packets": packets, "timeout_s": 2.5})
         except TransportError as exc:
-            raise ToolError("PROXMARK_IO", "Proxmark déconnecté ou port indisponible") from exc
+            permission = "permission" in str(exc).casefold() or "errno 13" in str(exc).casefold()
+            raise ToolError("PROXMARK_PERMISSION" if permission else "PROXMARK_IO",
+                            "Le compte OSYN n’a pas accès au Proxmark" if permission else "Proxmark déconnecté ou port occupé",
+                            details={"operation": "serial", "port": device.endpoints["serial"][0],
+                                     "cause": str(exc)[:300], "received_bytes": received}) from exc
         finally:
             try:
                 transport.close()

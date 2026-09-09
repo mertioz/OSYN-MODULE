@@ -3,12 +3,13 @@ from app.captures.models import ToolKind
 
 
 class ToolError(RuntimeError):
-    def __init__(self, code: str, message: str):
+    def __init__(self, code: str, message: str, *, details=None):
         super().__init__(message)
         self.code = code
+        self.details = dict(details or {})
 
     def to_dict(self):
-        return {"code": self.code, "message": str(self), "backend": "tools"}
+        return {"code": self.code, "message": str(self), "backend": "tools", "details": self.details}
 
 
 @dataclass(frozen=True, slots=True)

@@ -8,6 +8,7 @@ from app.tools.models import TOOLS, definition
 from app.ui.components import Card, DetailsDialog, EmptyState, ScrollableFrame, clear_children
 from app.ui.tools_viewmodels import capture_sections, capture_summary
 from app.ui.virtual_keyboard import TouchInputDialog
+from app.ui.sound import TOOLS_TOUCH
 
 
 class ToolsScreen(ttk.Frame):
@@ -15,6 +16,7 @@ class ToolsScreen(ttk.Frame):
 
     def __init__(self, parent, actions=None, *, request_refresh=None, open_pico=None):
         super().__init__(parent, style="Root.TFrame", padding=(24, 10, 24, 12))
+        self._osyn_sound_profile = TOOLS_TOUCH
         self.actions = actions
         self.request_refresh = request_refresh
         self.open_pico = open_pico

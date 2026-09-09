@@ -10,7 +10,7 @@ from pathlib import Path
 
 from app.captures.analysis import analyze, sector_blocks
 from app.captures.models import Capture, ToolKind
-from app.devices.filesystems import DeviceCommandRunner
+from app.devices.filesystems import DeviceCommandRunner, DeviceOperationError
 from app.devices.models import DeviceCapability
 from app.microcontrol.ownership import PicoTransportMode
 from app.tools.keys import COMMON_KEYS, parse_keys
@@ -95,6 +95,7 @@ class ProxmarkAdapter:
         self.legacy = legacy or LegacyProxmarkClient(device_resolver=lambda device: self.devices.get(device.identifier, require_connected=True))
         self._legacy_available = legacy is not None or importlib.util.find_spec("serial") is not None
         self._legacy_identity = None
+        self._diagnostics = {}
 
     @staticmethod
     def _identity(device):
@@ -116,12 +117,14 @@ class ProxmarkAdapter:
                 "Client Proxmark3 non installé" if device else "Branchez le Proxmark3 en USB au Raspberry Pi",
                 "can_transmit": False, "device_id": device.identifier if device else None, "lf_available": not historical,
                 "diagnostics": {"client": "Protocole historique 2016 vérifié" if historical else self.executable or "Protocole historique disponible",
-                                "connection": "USB du Pi · séparé du Pico"}}
+                                "connection": "USB du Pi · séparé du Pico", **self._diagnostics}}
 
     def _require(self):
         device = self._candidate()
-        if not (self.executable or self._legacy_available) or device is None:
+        if device is None:
             raise ToolError("PROXMARK_UNAVAILABLE", self.status()["message"])
+        if not (self.executable or self._legacy_available):
+            raise ToolError("PROXMARK_CLIENT_MISSING", "Client Proxmark compatible introuvable")
         return device
 
     def _command(self, device, command, context):
@@ -131,16 +134,62 @@ class ProxmarkAdapter:
         if current is None or current.endpoints != device.endpoints:
             raise ToolError("DEVICE_DISCONNECTED", "Proxmark déconnecté ou port modifié")
         context.check_cancelled()
-        with tempfile.TemporaryDirectory(prefix="osyn-pm3-") as directory:
-            result = self.runner.run((self.executable, "-p", current.endpoints["serial"][0], "--incognito", "-f"),
-                                     context, input_text=command + "\nquit\n", cwd=directory, check=False)
+        try:
+            with tempfile.TemporaryDirectory(prefix="osyn-pm3-") as directory:
+                result = self.runner.run((self.executable, "-p", current.endpoints["serial"][0], "--incognito", "-f"),
+                                         context, input_text=command + "\nquit\n", cwd=directory, check=False)
+        except DeviceOperationError as error:
+            code, message = {"TOOL_UNAVAILABLE": ("PROXMARK_CLIENT_MISSING", "Client Proxmark introuvable"),
+                             "COMMAND_TIMEOUT": ("PROXMARK_TIMEOUT", "Le Proxmark ne répond pas dans le délai prévu")}.get(
+                                 error.code, ("PROXMARK_IO", "Impossible d’ouvrir le client Proxmark"))
+            raise ToolError(code, message, details={"client": self.executable, "cause_code": error.code}) from error
         context.check_cancelled()
         text = clean_output(result.stdout + "\n" + result.stderr)
-        if any(word in text.casefold() for word in ("offline", "unknown command", "invalid command", "firmware mismatch", "client/firmware mismatch", "cannot open", "not found on serial")):
-            raise ToolError("PROXMARK_INCOMPATIBLE", "Proxmark indisponible ou client/firmware incompatible")
+        details = {"client": self.executable, "returncode": result.returncode, "incognito": True}
+        if "permission denied" in text.casefold():
+            raise ToolError("PROXMARK_PERMISSION", "Le compte OSYN n’a pas accès au Proxmark", details=details)
+        if any(word in text.casefold() for word in ("offline", "unknown command", "invalid command", "firmware mismatch", "client/firmware mismatch", "cannot open", "not found on serial", "cannot communicate")):
+            raise ToolError("PROXMARK_INCOMPATIBLE", "Client et firmware Proxmark incompatibles ou connexion interrompue", details=details)
         if result.returncode:
-            raise ToolError("PROXMARK_FAILED", "La commande Proxmark a échoué")
+            raise ToolError("PROXMARK_FAILED", "La commande Proxmark a échoué", details=details)
         return text
+
+    def _probe(self, device, context):
+        failures = {}
+        if self._legacy_available:
+            try:
+                firmware = self.legacy.version(device, context)
+                self._legacy_identity = self._identity(device)
+                result = {"backend": "proxmark3-legacy", "firmware": firmware,
+                          "runtime_client": "OSYN / protocole historique", "hf_supported": True, "lf_supported": False}
+                self._diagnostics = result
+                return result
+            except ToolError as error:
+                self._legacy_identity = None
+                failures["historical"] = error.to_dict()
+                if error.code in {"PROXMARK_PERMISSION", "PROXMARK_IO", "DEVICE_DISCONNECTED"} or not self.executable:
+                    self._diagnostics = {"last_error": error.to_dict()}
+                    raise
+        if not self.executable:
+            raise ToolError("PROXMARK_CLIENT_MISSING", "Client Proxmark compatible introuvable", details=failures)
+        try:
+            version = self._command(device, "hw version", context)
+            match = re.search(r"(?im)^.*(?:ARM|OS)\s*:\s*(.*(?:Iceman|RRG).*)", version)
+            if not match:
+                raise ToolError("PROXMARK_INCOMPATIBLE", "Firmware RRG/Iceman compatible non confirmé")
+            result = {"backend": "proxmark3-rrg", "firmware": match.group(1)[:180],
+                      "runtime_client": self.executable, "hf_supported": True, "lf_supported": True}
+            self._diagnostics = result
+            return result
+        except ToolError as error:
+            failures["external"] = error.to_dict()
+            self._diagnostics = {"last_error": failures}
+            raise ToolError(error.code, str(error), details=failures) from error
+
+    def probe(self, context):
+        device = self._require()
+        with self.ownership.reserve(device.identifier, context.job_id, PicoTransportMode.CONTROLLER):
+            return self._probe(device, context)
 
     def capture(self, kind, context, *, band="hf"):
         if band not in {"hf", "lf"}:
@@ -148,19 +197,7 @@ class ProxmarkAdapter:
         device = self._require()
         with self.ownership.reserve(device.identifier, context.job_id, PicoTransportMode.CONTROLLER):
             context.progress(1, 3, "Vérification du Proxmark3…")
-            historical = self._identity(device) == self._legacy_identity
-            if not historical and self._legacy_available:
-                try:
-                    self.legacy.version(device, context)
-                    historical = True
-                    self._legacy_identity = self._identity(device)
-                except ToolError:
-                    if not self.executable:
-                        raise
-            if not historical:
-                version = self._command(device, "hw version", context)
-                if not re.search(r"(?im)^.*(?:ARM|OS)\s*:\s*.*(?:Iceman|RRG)", version):
-                    raise ToolError("PROXMARK_INCOMPATIBLE", "Firmware RRG/Iceman compatible non confirmé")
+            historical = self._probe(device, context)["backend"] == "proxmark3-legacy"
             context.progress(2, 3, "Lecture de la carte…")
             if historical:
                 if band != "hf":

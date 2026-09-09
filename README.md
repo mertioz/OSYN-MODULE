@@ -22,7 +22,7 @@ app/
     matching.py           profils de reconnaissance configurables
   devices/
     models.py             identité, état, capacités et actions partagés
-    registry.py           cycle de vie unique pour Appareils/Files/Microcontrol/Wireless
+    registry.py           cycle de vie unique pour USB/Files/Pico/Outils
     hotplug.py            écoute udev Linux, debounce et arrêt borné
     filesystems.py        routage stockage monté/mpremote et commandes argv bornées
     service.py            opérations de fichiers distants via jobs
@@ -229,6 +229,11 @@ L'adaptateur distant lance `mpremote` avec un argv structuré, `shell=False`, en
 Linux CDC ACM peut retourner `EPROTO` lorsque `mpremote` a fini l'opération puis tente seulement de désactiver RTS/DTR pendant `transport_serial.close()`. OSYN ne normalise que cette signature de traceback précise et uniquement avec une preuve d'opération propre à la commande. Les listes/probes/exécutions utilisent un marqueur corrélé; une exécution avec traceback reste un échec; un upload anomal est relu sur le Pico et vérifié par taille + CRC32. L'anomalie normalisée reste visible comme warning `MPREMOTE_CLEANUP_EPROTO`. Timeout, permission, disparition, commande distante et transfert non vérifié restent des échecs.
 
 ## Contrôleur Pico et Outils
+
+La consolidation du mode appliance (reconnexion automatique, profils sonores,
+LED allumée au démarrage et préflight) est décrite dans
+[docs/appliance-consolidation.md](docs/appliance-consolidation.md), avec ses
+résultats de validation et les points matériels encore à confirmer.
 
 La page Pico expose les modules V1 configurés sous forme de lignes tactiles avec Détails : LED, buzzer GP22, IR RX GP13, IR TX GP14, iButton GP15 et CC1101 SPI0 GP16–21. La configuration, le support du firmware et la santé mesurée sont distincts. Les modules passifs ne sont jamais déclarés physiquement détectés par leur seule configuration.
 

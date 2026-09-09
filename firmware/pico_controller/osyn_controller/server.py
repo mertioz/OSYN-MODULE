@@ -70,7 +70,7 @@ class ControllerServer:
                 command = request["command"]
             else:
                 command = "protocol.error"
-            message = error_response(request_id, command, error.code, error.message)
+            message = error_response(request_id, command, error.code, error.message, error.details)
             post_action = None
         except Exception:
             self._invalid_sequence += 1

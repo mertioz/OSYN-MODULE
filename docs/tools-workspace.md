@@ -1,5 +1,9 @@
 # Outils et captures OSYN V1
 
+Les changements de reconnexion, de son et de LED du firmware 1.3.0 sont décrits
+dans [la consolidation appliance](appliance-consolidation.md). Ce document
+conserve la description du protocole et des outils introduits en 1.2.0.
+
 ## Architecture et navigation
 
 `Outils` remplace intégralement la destination `Appareils` dans le dock.
