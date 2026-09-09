@@ -149,6 +149,9 @@ class ConfigurationGenerationTests(unittest.TestCase):
         rule = root.find("./windowRules/windowRule")
         self.assertEqual(rule.attrib["serverDecoration"], "no")
         self.assertEqual(rule.attrib["fixedPosition"], "yes")
+        self.assertEqual(rule.attrib["identifier"], "OSYNAppliance")
+        self.assertEqual(rule.attrib["type"], "normal")
+        self.assertNotIn("title", rule.attrib)
 
     def test_production_cursor_is_minimal(self):
         environment = self.by_name["environment"].content
@@ -157,6 +160,7 @@ class ConfigurationGenerationTests(unittest.TestCase):
 
     def test_ui_service_uses_venv_workdir_and_bounded_recovery(self):
         service = self.by_name["osyn-ui.service"].content
+        self.assertIn("--appliance", service)
 
         self.assertIn("WorkingDirectory=/home/osyn/osyn", service)
         self.assertNotIn('WorkingDirectory="', service)

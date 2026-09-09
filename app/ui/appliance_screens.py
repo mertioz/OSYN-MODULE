@@ -136,7 +136,7 @@ class HomeScreen(ttk.Frame):
 
         self.canvas.create_text(
             width - 54, height - 30,
-            text="FILES  ·  PYTHON  ·  NETWORK  ·  APPAREILS",
+            text="FICHIERS  ·  PYTHON  ·  RÉSEAU  ·  APPAREILS",
             anchor="se", fill=palette.muted, font=("TkDefaultFont", 8, "bold"),
         )
 
@@ -218,6 +218,7 @@ class FilesScreen(ttk.Frame):
         self._entries: dict[str, FileEntryView] = {}
         self._remote_entries: dict[str, DeviceFileEntryView] = {}
         self._remote_device_id: str | None = None
+        self._pending_device_id: str | None = None
         self._remote_path = "/"
         self._snapshot: UISnapshot | None = None
         self._source_key: tuple[object, ...] | None = None
@@ -233,13 +234,13 @@ class FilesScreen(ttk.Frame):
         controls = ttk.Frame(self, style="Root.TFrame")
         controls.grid(row=0, column=0, sticky="ew", pady=(0, 8))
         controls.columnconfigure(4, weight=1)
-        self._back = ttk.Button(controls, text="← Back", style="Touch.TButton", command=self._go_back)
+        self._back = ttk.Button(controls, text="← Retour", style="Touch.TButton", command=self._go_back)
         self._back.grid(row=0, column=0, padx=(0, 7))
-        self._up = ttk.Button(controls, text="↑ Up", style="Touch.TButton", command=self._go_up)
+        self._up = ttk.Button(controls, text="↑ Dossier parent", style="Touch.TButton", command=self._go_up)
         self._up.grid(row=0, column=1, padx=(0, 7))
-        self._home = ttk.Button(controls, text="Home", style="Touch.TButton", command=self._go_home)
+        self._home = ttk.Button(controls, text="Mes fichiers", style="Touch.TButton", command=self._go_home)
         self._home.grid(row=0, column=2, padx=(0, 7))
-        self._root_button = ttk.Button(controls, text="/ Root", style="Touch.TButton", command=self._go_root)
+        self._root_button = ttk.Button(controls, text="/ Système", style="Touch.TButton", command=self._go_root)
         self._root_button.grid(row=0, column=3, padx=(0, 12))
         self._path = ttk.Label(controls, style="ScreenMeta.TLabel", anchor="w")
         self._path.grid(row=0, column=4, sticky="ew")
@@ -275,6 +276,7 @@ class FilesScreen(ttk.Frame):
             style="OSYN.Vertical.TScrollbar",
         )
         self._tree.configure(yscrollcommand=scrollbar.set)
+        self._tree.configure(displaycolumns=("name", "kind", "size", "modified"))
         self._tree.grid(row=0, column=0, sticky="nsew")
         scrollbar.grid(row=0, column=1, sticky="ns", padx=(6, 0))
         self._tree.bind("<<TreeviewSelect>>", self._selection_changed)
@@ -471,7 +473,7 @@ class FilesScreen(ttk.Frame):
         self._details_button.state(("!disabled",) if entry else ("disabled",))
         if entry is not None:
             self._message.configure(
-                text=f"{entry.name} · {_kind_label(entry.kind)} · {entry.owner}:{entry.group} · {entry.permissions}"
+                text=f"{entry.name} · {_kind_label(entry.kind)} · sélectionnez Ouvrir ou Détails"
             )
 
     def _open_selected(self) -> None:
@@ -665,7 +667,7 @@ class FilesScreen(ttk.Frame):
                 self._poll_handle = None
 
     def _show(self, view: DirectoryView) -> None:
-        self._path.configure(text=view.relative_path)
+        self._path.configure(text="Mes fichiers" if view.relative_path == "Home" else view.relative_path)
         self._set_navigation_enabled(True)
         self._back.state(("!disabled",) if view.can_go_back else ("disabled",))
         self._up.state(("!disabled",) if view.can_go_up else ("disabled",))
@@ -676,7 +678,7 @@ class FilesScreen(ttk.Frame):
         elif view.truncated:
             self._message.configure(text=f"Affichage limité aux {len(view.entries)} premiers éléments")
         else:
-            self._message.configure(text=f"{len(view.entries)} élément(s) · fichiers masqués inclus")
+            self._message.configure(text=f"{len(view.entries)} élément(s) · sélectionnez un fichier ou un dossier" if view.entries else "Ce dossier est vide · choisissez un autre dossier ou une source.")
         self._tree.delete(*self._tree.get_children())
         self._entries.clear()
         for index, entry in enumerate(view.entries):
@@ -806,13 +808,13 @@ class SettingsScreen(ttk.Frame):
         return
 
     def _build_appearance(self) -> None:
-        card = Card(self, padding=(20, 16))
+        card = Card(self, padding=(20, 10))
         card.grid(row=0, column=0, sticky="nsew", padx=(0, 7))
         card.columnconfigure((0, 1, 2), weight=1, uniform="appearance")
-        ttk.Label(card, text="APPEARANCE", style="CardMeta.TLabel").grid(
+        ttk.Label(card, text="APPARENCE", style="CardMeta.TLabel").grid(
             row=0, column=0, columnspan=3, sticky="w"
         )
-        ttk.Label(card, text="Theme", style="CardTitle.TLabel").grid(
+        ttk.Label(card, text="Thème", style="CardTitle.TLabel").grid(
             row=1, column=0, columnspan=3, sticky="w", pady=(10, 7)
         )
         for index, (identifier, palette) in enumerate(THEME_PALETTES.items()):
@@ -822,10 +824,10 @@ class SettingsScreen(ttk.Frame):
             )
             button.grid(row=2, column=index, sticky="ew", padx=(0 if index == 0 else 4, 0))
             self._theme_buttons[identifier] = button
-        ttk.Label(card, text="Background", style="CardTitle.TLabel").grid(
+        ttk.Label(card, text="Fond d’écran", style="CardTitle.TLabel").grid(
             row=3, column=0, columnspan=3, sticky="w", pady=(17, 7)
         )
-        labels = {"none": "Clean", "horizon": "Horizon", "grid": "Grid"}
+        labels = {"none": "Uni", "horizon": "Horizon", "grid": "Grille"}
         for index, identifier in enumerate(BUILTIN_WALLPAPERS):
             button = ttk.Button(
                 card, text=labels[identifier], style="Touch.TButton",
@@ -834,31 +836,31 @@ class SettingsScreen(ttk.Frame):
             button.grid(row=4, column=index, sticky="ew", padx=(0 if index == 0 else 4, 0))
             self._wallpaper_buttons[identifier] = button
         ttk.Button(
-            card, text="Local image…", style="Touch.TButton", command=self._choose_wallpaper
+            card, text="Image locale…", style="Touch.TButton", command=self._choose_wallpaper
         ).grid(row=5, column=0, columnspan=3, sticky="ew", pady=(9, 0))
         ttk.Label(
-            card, text="PNG, GIF, PGM or PPM · loaded by Tk without image libraries",
+            card, text="Choisissez une image PNG ou GIF de vos fichiers.",
             style="Muted.TLabel", wraplength=390,
         ).grid(row=6, column=0, columnspan=3, sticky="w", pady=(8, 0))
 
     def _build_system(self) -> None:
-        card = Card(self, padding=(20, 16))
+        card = Card(self, padding=(20, 10))
         card.grid(row=0, column=1, sticky="nsew", padx=(7, 0))
         card.columnconfigure((0, 1), weight=1, uniform="system-settings")
-        ttk.Label(card, text="SYSTEM", style="CardMeta.TLabel").grid(
+        ttk.Label(card, text="SYSTÈME", style="CardMeta.TLabel").grid(
             row=0, column=0, columnspan=2, sticky="w"
         )
-        ttk.Label(card, text="Clock", style="CardTitle.TLabel").grid(
+        ttk.Label(card, text="Horloge", style="CardTitle.TLabel").grid(
             row=1, column=0, columnspan=2, sticky="w", pady=(10, 7)
         )
-        for index, (key, label) in enumerate((("24h", "24 hour"), ("12h", "12 hour"))):
+        for index, (key, label) in enumerate((("24h", "24 heures"), ("12h", "12 heures"))):
             button = ttk.Button(
                 card, text=label, style="Touch.TButton",
                 command=lambda value=key: self._set_clock_format(value),
             )
             button.grid(row=2, column=index, sticky="ew", padx=(0 if index == 0 else 4, 0))
             self._clock_buttons[key] = button
-        for index, (key, label) in enumerate((("seconds", "Show seconds"), ("minutes", "Minutes only"))):
+        for index, (key, label) in enumerate((("seconds", "Avec secondes"), ("minutes", "Sans secondes"))):
             button = ttk.Button(
                 card, text=label, style="Touch.TButton",
                 command=lambda value=key: self._set_seconds(value),
@@ -866,19 +868,21 @@ class SettingsScreen(ttk.Frame):
             button.grid(row=3, column=index, sticky="ew", padx=(0 if index == 0 else 4, 0), pady=(7, 0))
             self._clock_buttons[key] = button
         ttk.Separator(card, style="OSYN.TSeparator").grid(
-            row=4, column=0, columnspan=2, sticky="ew", pady=18
-        )
-        ttk.Label(card, text="Connectivity", style="CardTitle.TLabel").grid(
-            row=5, column=0, columnspan=2, sticky="w"
+            row=4, column=0, columnspan=2, sticky="ew", pady=8
         )
         ttk.Label(
-            card, text="Wi-Fi configuration stays in the validated Network Center.",
-            style="Body.TLabel", wraplength=380,
-        ).grid(row=6, column=0, columnspan=2, sticky="w", pady=(7, 10))
+            card, text="Son disponible après connexion du Pico.",
+            style="Muted.TLabel", wraplength=380,
+        ).grid(row=6, column=0, columnspan=2, sticky="w", pady=(5, 8))
         ttk.Button(
-            card, text="Open Wi-Fi Settings", style="Accent.TButton",
+            card, text="Ouvrir le Wi-Fi", style="Accent.TButton",
             command=lambda: self.on_open_network("wifi"),
         ).grid(row=7, column=0, columnspan=2, sticky="ew")
+        self._sound_button = ttk.Button(
+            card, style="Touch.TButton",
+            command=lambda: self._commit(replace(self.settings, ui_sounds=not self.settings.ui_sounds)),
+        )
+        self._sound_button.grid(row=5, column=0, columnspan=2, sticky="ew")
 
     def _set_clock_format(self, value: str) -> None:
         self._commit(replace(self.settings, clock_24h=value == "24h"))
@@ -888,7 +892,7 @@ class SettingsScreen(ttk.Frame):
 
     def _choose_wallpaper(self) -> None:
         selected = filedialog.askopenfilename(
-            title="Choose OSYN background",
+            title="Choisir le fond d’écran",
             initialdir=str(Path.home()),
             filetypes=(("Tk images", "*.png *.gif *.pgm *.ppm"), ("All files", "*.*")),
         )
@@ -898,12 +902,16 @@ class SettingsScreen(ttk.Frame):
     def _commit(self, settings: UISettings) -> None:
         try:
             self.settings = self.on_change(settings)
-            self._message.configure(text="Appearance saved for the OSYN user")
+            self._message.configure(text="Préférences enregistrées")
         except OSError as exc:
-            self._message.configure(text=f"Settings unavailable · {exc}")
+            self._message.configure(text=f"Réglages indisponibles · {exc}")
         self._sync_buttons()
 
     def _sync_buttons(self) -> None:
+        self._sound_button.configure(
+            text="Son tactile : activé ✓" if self.settings.ui_sounds else "Son tactile : désactivé",
+            style="Active.Touch.TButton" if self.settings.ui_sounds else "Touch.TButton",
+        )
         for identifier, button in self._theme_buttons.items():
             button.configure(style="Active.Touch.TButton" if identifier == self.settings.theme else "Touch.TButton")
         for identifier, button in self._wallpaper_buttons.items():
@@ -931,9 +939,9 @@ def _format_size(value: int | None) -> str:
 
 def _kind_label(kind: str) -> str:
     return {
-        "directory": "Folder",
-        "file": "File",
-        "link": "Link",
+        "directory": "Dossier",
+        "file": "Fichier",
+        "link": "Lien",
         "symlink": "Lien",
-        "unavailable": "Unavailable",
+        "unavailable": "Indisponible",
     }.get(kind, "Item")

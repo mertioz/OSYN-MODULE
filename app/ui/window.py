@@ -36,6 +36,7 @@ from app.ui.design import (
 from app.ui.navigation import NAVIGATION_ITEMS, NavigationState, ScreenId
 from app.ui.network_screen import NetworkScreen
 from app.ui.preferences import UISettings, UISettingsStore
+from app.ui.sound import PressFeedback, TouchFeedbackBindings
 from app.ui.python_screen import PythonScreen
 from app.ui.theme import apply_native_widget_theme, configure_osyn_theme
 from app.ui.usb_screen import USBScreen
@@ -46,15 +47,27 @@ from app.usb.controller import USBActionController
 
 
 SCREEN_TITLES = {
-    ScreenId.HOME: "Home",
-    ScreenId.FILES: "Local Files",
+    ScreenId.HOME: "Accueil",
+    ScreenId.FILES: "Fichiers",
     ScreenId.PYTHON: "Python",
-    ScreenId.NETWORK: "Network Center",
-    ScreenId.WIRELESS: "Wireless",
-    ScreenId.MICROCONTROL: "Microcontrol",
+    ScreenId.NETWORK: "Réseau",
+    ScreenId.WIRELESS: "Signaux radio",
+    ScreenId.MICROCONTROL: "Contrôleur Pico",
     ScreenId.DEVICES: "Appareils",
-    ScreenId.SETTINGS: "Settings",
+    ScreenId.SETTINGS: "Réglages",
     ScreenId.MORE: "Plus",
+}
+
+SCREEN_DESCRIPTIONS = {
+    ScreenId.HOME: "Choisissez une activité dans la barre du bas.",
+    ScreenId.FILES: "Parcourez vos dossiers et les fichiers de vos appareils.",
+    ScreenId.PYTHON: "Écrivez un script, puis lancez-le pour voir son résultat.",
+    ScreenId.NETWORK: "Connectez le Wi-Fi, le Bluetooth ou un câble réseau.",
+    ScreenId.WIRELESS: "Retrouvez les modules radio et leurs fonctions disponibles.",
+    ScreenId.MICROCONTROL: "Connectez le Pico pour utiliser les commandes et le son tactile.",
+    ScreenId.DEVICES: "Choisissez un appareil USB pour voir ses actions.",
+    ScreenId.SETTINGS: "Personnalisez l’écran, l’horloge et le son tactile.",
+    ScreenId.MORE: "Autres outils et réglages de votre OSYN.",
 }
 
 
@@ -65,6 +78,8 @@ class OSYNWindow:
         *,
         refresh_ms: int = 2_000,
         fullscreen: bool = False,
+        appliance: bool = False,
+        feedback: PressFeedback | None = None,
         hide_cursor: bool = False,
         network_actions: NetworkActionController | None = None,
         usb_actions: USBActionController | None = None,
@@ -89,15 +104,17 @@ class OSYNWindow:
         self.settings = ui_settings or self.settings_store.load()
         self.file_explorer = file_explorer or _default_file_explorer()
         self.python_runner = python_runner or PythonRunner()
-        self.root = tk.Tk()
+        self.root = tk.Tk(className="OSYNAppliance" if appliance else "OSYN")
+        self.feedback = feedback
+        self._feedback_bindings = TouchFeedbackBindings(self.root, feedback) if feedback else None
         self.root.title("OSYN · Appliance")
         self.root.geometry(f"{WINDOW_WIDTH}x{WINDOW_HEIGHT}+0+0")
         self.root.minsize(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
-        if hide_cursor:
+        if hide_cursor or appliance:
             self.root.configure(cursor="none")
-        if fullscreen:
+        if fullscreen or appliance:
             self.root.attributes("-fullscreen", True)
-            if not hide_cursor:
+            if not hide_cursor and not appliance:
                 self.root.bind(
                     "<Escape>",
                     lambda _event: self.root.attributes("-fullscreen", False),
@@ -261,6 +278,7 @@ class OSYNWindow:
         selected = ScreenId(screen)
         self.navigation.select(selected)
         self._title_label.configure(text=SCREEN_TITLES[selected])
+        self._system_state_label.configure(text=SCREEN_DESCRIPTIONS[selected])
         for identifier, panel in self._screens.items():
             if identifier is selected:
                 panel.grid()
@@ -325,14 +343,19 @@ class OSYNWindow:
 
     def _persist_appearance(self, settings: UISettings) -> UISettings:
         applied = self.settings_store.save(settings)
+        previous = self.settings
         self.settings = applied
-        configure_osyn_theme(self.root, applied.theme)
-        apply_native_widget_theme(self.root, applied.theme)
+        if self.feedback is not None:
+            self.feedback.set_enabled(applied.ui_sounds)
+        if applied.theme != previous.theme:
+            configure_osyn_theme(self.root, applied.theme)
+            apply_native_widget_theme(self.root, applied.theme)
         home = self._screens[ScreenId.HOME]
-        if isinstance(home, HomeScreen):
+        if isinstance(home, HomeScreen) and (applied.theme, applied.wallpaper) != (previous.theme, previous.wallpaper):
             home.set_appearance(applied)
-        palette = theme_palette(applied.theme)
-        self._recolor_canvases(self.root, palette.background)
+        if applied.theme != previous.theme:
+            palette = theme_palette(applied.theme)
+            self._recolor_canvases(self.root, palette.background)
         self._tick_clock(schedule=False)
         return applied
 
@@ -364,10 +387,10 @@ class OSYNWindow:
             if result.succeeded and result.snapshot is not None:
                 self._render(result.snapshot)
                 self._system_state_label.configure(
-                    text=f"READY · {result.duration_ms} MS"
+                    text=SCREEN_DESCRIPTIONS[self.navigation.current]
                 )
             else:
-                self._system_state_label.configure(text="DATA UNAVAILABLE")
+                self._system_state_label.configure(text="État indisponible · nouvelle tentative automatique")
             active_action = (
                 result.snapshot is not None
                 and any(
@@ -455,6 +478,15 @@ class OSYNWindow:
         python = self._screens.get(ScreenId.PYTHON)
         if isinstance(python, PythonScreen) and not python.confirm_close():
             return
+        for handle in (self._poll_handle, self._clock_handle):
+            if handle is not None:
+                self.root.after_cancel(handle)
+        self._poll_handle = self._clock_handle = None
+        if self._feedback_bindings is not None:
+            self._feedback_bindings.close()
+            self._feedback_bindings = None
+        if self.feedback is not None:
+            self.feedback.close()
         files = self._screens.get(ScreenId.FILES)
         if isinstance(files, FilesScreen):
             files.close()
@@ -464,6 +496,11 @@ class OSYNWindow:
         self._toast_overlay.close()
         if self._event_subscription is not None:
             self._event_subscription.close()
+        # Release Tcl image handles on Tk's thread, before Python worker cleanup.
+        self.root._osyn_rounded_images = []
+        home = self._screens.get(ScreenId.HOME)
+        if isinstance(home, HomeScreen):
+            home._wallpaper_image = None
         self.root.destroy()
 
 

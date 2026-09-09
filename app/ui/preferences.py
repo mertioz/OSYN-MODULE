@@ -20,6 +20,7 @@ class UISettings:
     wallpaper: str = DEFAULT_WALLPAPER
     clock_24h: bool = True
     show_seconds: bool = False
+    ui_sounds: bool = True
 
 
 def default_settings_path() -> Path:
@@ -72,6 +73,7 @@ def normalize_settings(payload: Mapping[str, Any] | object) -> UISettings:
         wallpaper=wallpaper,
         clock_24h=clock_24h if isinstance(clock_24h, bool) else True,
         show_seconds=show_seconds if isinstance(show_seconds, bool) else False,
+        ui_sounds=values.get("ui_sounds") if isinstance(values.get("ui_sounds"), bool) else True,
     )
 
 

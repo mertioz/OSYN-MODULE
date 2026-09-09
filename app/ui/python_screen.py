@@ -183,11 +183,11 @@ class PythonScreen(ttk.Frame):
             toolbar, text="Enregistrer", style="Touch.TButton", command=self._save_document
         ).grid(row=0, column=0, padx=(0, 5))
         self._run_button = ttk.Button(
-            toolbar, text="▶ Run", style="Accent.TButton", command=self._run_script
+            toolbar, text="▶ Exécuter", style="Accent.TButton", command=self._run_script
         )
         self._run_button.grid(row=0, column=1, padx=(0, 5))
         self._stop_button = ttk.Button(
-            toolbar, text="■ Stop", style="Touch.TButton", command=self._stop_script
+            toolbar, text="■ Arrêter", style="Touch.TButton", command=self._stop_script
         )
         self._stop_button.grid(row=0, column=2, padx=(0, 12))
         self._files_button = ttk.Button(
@@ -317,7 +317,10 @@ class PythonScreen(ttk.Frame):
         self._editor.bind("<Configure>", self._schedule_line_numbers)
         self._editor.bind("<KeyRelease>", self._schedule_line_numbers)
         self._editor.bind("<Tab>", self._insert_spaces)
-        self._editor.bind("<ISO_Left_Tab>", self._unindent)
+        try:
+            self._editor.bind("<ISO_Left_Tab>", self._unindent)
+        except tk.TclError:
+            pass  # Some Windows Tk builds only expose Shift-Tab.
         self._editor.bind("<Shift-Tab>", self._unindent)
         self._editor.bind("<Return>", self._newline_with_indent)
         self._editor.bind("<Control-s>", lambda _event: self._shortcut(self._save_document))
@@ -373,7 +376,7 @@ class PythonScreen(ttk.Frame):
         ttk.Checkbutton(
             console_panel, text="Défilement auto", variable=self._autoscroll
         ).grid(row=3, column=0, sticky="w", pady=(3, 0))
-        notebook.add(console_panel, text="Output")
+        notebook.add(console_panel, text="Résultat")
 
         history_panel = ttk.Frame(notebook, style="Card.TFrame", padding=(3, 3))
         history_panel.rowconfigure(0, weight=1)

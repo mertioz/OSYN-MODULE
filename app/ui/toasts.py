@@ -116,6 +116,9 @@ class ToastOverlay:
         self._current_id: str | None = None
         self.window = tk.Toplevel(root, takefocus=False)
         self.window.withdraw()
+        # An appliance notification belongs to the root, not a second application.
+        # An independent Toplevel makes labwc drop the parent's initial fullscreen.
+        self.window.transient(root)
         self.window.overrideredirect(True)
         try:
             self.window.attributes("-topmost", True)

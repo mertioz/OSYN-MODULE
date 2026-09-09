@@ -190,6 +190,7 @@ class SharedDeviceRegistry:
             DeviceCapability.MICROCONTROL,
             DeviceCapability.OSYN_CONTROLLER,
             DeviceCapability.STATUS_LED,
+            DeviceCapability.BUZZER,
             DeviceCapability.FILE_TRANSFER,
             DeviceCapability.PYTHON_TRANSFER,
             DeviceCapability.RUN_PYTHON,

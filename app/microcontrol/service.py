@@ -18,7 +18,7 @@ from app.microcontrol.models import (
 )
 from app.microcontrol.ownership import PicoTransportCoordinator, PicoTransportMode
 from app.microcontrol.protocol_client import ControllerHandshake, PicoControllerClient
-from app.protocols.pico_commands import PicoCommand
+from app.protocols.pico_commands import PicoCommand, validate_buzzer_tone
 from app.runtime.jobs import JobContext
 from app.runtime.models import JobRecord, LogicalResource
 from app.runtime.service import RuntimeService
@@ -273,6 +273,39 @@ class MicrocontrolService:
             {"count": 2, "interval_ms": 120},
         )
 
+    def play_feedback(self, frequency_hz: int, duration_ms: int) -> bool:
+        """Ephemeral feedback, called off Tk; never discover, handshake or queue a job.
+
+        Existing explicit Pico/USB jobs take precedence. The same ownership lease
+        excludes maintenance and consoles; no per-tap SQLite history is needed.
+        """
+        payload = validate_buzzer_tone(frequency_hz, duration_ms)
+        if any(not job.state.terminal and set(job.resources) & {"pico", "usb"}
+               for job in self.runtime.jobs_manager.list()):
+            return False
+        device = next((item for item in self.devices.list()
+                       if item.connected and {DeviceCapability.OSYN_CONTROLLER, DeviceCapability.BUZZER}
+                       <= item.capabilities
+                       and "buzzer" in item.metadata.get("controller", {}).get("capabilities", ())), None)
+        if device is None:
+            return False
+        with self.transport_ownership.reserve(
+            device.identifier, "ui-feedback", PicoTransportMode.CONTROLLER,
+        ):
+            current = self.devices.get(device.identifier, require_connected=True)
+            if current is None or DeviceCapability.BUZZER not in current.capabilities:
+                return False
+            self.controller_client.request(current, PicoCommand.BUZZER_TONE, payload)
+        return True
+
+    def buzzer_test(self, identifier: str, frequency_hz: int, duration_ms: int) -> JobRecord:
+        payload = validate_buzzer_tone(frequency_hz, duration_ms)
+        device = self.devices.get(identifier, require_connected=True)
+        if device is None or DeviceCapability.BUZZER not in device.capabilities:
+            raise DeviceOperationError("BUZZER_UNAVAILABLE", "buzzer non validé")
+        return self._controller_command(identifier, "microcontrol.controller.buzzer_test",
+                                        PicoCommand.BUZZER_TONE, payload)
+
     def restart_controller(self, identifier: str) -> JobRecord:
         return self._controller_command(
             identifier,
@@ -451,6 +484,8 @@ class MicrocontrolService:
         }
         if "status_led" in handshake.capabilities:
             capabilities.add(DeviceCapability.STATUS_LED)
+        if "buzzer" in handshake.capabilities:
+            capabilities.add(DeviceCapability.BUZZER)
         updated = self.devices.enhance(
             identifier,
             capabilities=capabilities,
@@ -501,6 +536,8 @@ def _controller_modules(
             "Intégrée et validée" if "status_led" in capabilities else "Non déclarée",
         ),
         ControllerModuleView("cc1101_433", "CC1101 433 MHz", "UNAVAILABLE", "Non installé"),
+        ControllerModuleView("buzzer", "Son tactile", "AVAILABLE" if "buzzer" in capabilities else "UNAVAILABLE",
+                             "Buzzer intégré" if "buzzer" in capabilities else "Non déclaré"),
         ControllerModuleView("cc1101_868", "CC1101 868/915 MHz", "UNAVAILABLE", "Non installé"),
         ControllerModuleView("infrared", "Infrarouge", "UNAVAILABLE", "Non installé"),
         ControllerModuleView("ibutton", "iButton", "UNAVAILABLE", "Non installé"),

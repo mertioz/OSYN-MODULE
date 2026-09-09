@@ -1,4 +1,5 @@
 from .constants import (
+    BUZZER_TONE, BUZZER_MIN_HZ, BUZZER_MAX_HZ, BUZZER_MIN_MS, BUZZER_MAX_MS,
     LED_BLINK,
     LED_GET,
     LED_SET,
@@ -18,6 +19,15 @@ class PicoController:
     def dispatch(self, request):
         command = request["command"]
         payload = request["payload"]
+        if command == BUZZER_TONE:
+            _require_keys(payload, ("frequency_hz", "duration_ms"), ())
+            frequency = payload["frequency_hz"]
+            duration = payload["duration_ms"]
+            if type(frequency) is not int or not BUZZER_MIN_HZ <= frequency <= BUZZER_MAX_HZ:
+                raise ProtocolFailure("INVALID_ARGUMENT", "fréquence buzzer hors limites")
+            if type(duration) is not int or not BUZZER_MIN_MS <= duration <= BUZZER_MAX_MS:
+                raise ProtocolFailure("INVALID_ARGUMENT", "durée buzzer hors limites")
+            return self.hardware.buzzer_tone(frequency, duration), None
         if command == SYSTEM_PING:
             _require_keys(payload, (), ("sequence",))
             result = {"status": "ok"}

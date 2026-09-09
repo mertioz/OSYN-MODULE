@@ -16,6 +16,7 @@ class ControllerCommand(str, Enum):
     LED_GET = "led.get"
     LED_SET = "led.set"
     LED_BLINK = "led.blink"
+    BUZZER_TONE = "buzzer.tone"
 
 
 @dataclass(frozen=True, slots=True)

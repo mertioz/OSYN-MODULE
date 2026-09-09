@@ -7,6 +7,7 @@ from app.microcontrol.controller import MicrocontrolActionController
 from app.microcontrol.models import microcontrol_ui_state
 from app.ui.components import Card, DetailsDialog, ScrollableFrame, StatusBadge, clear_children
 from app.ui.viewmodels import UISnapshot
+from app.ui.sound import UI_TONE_HZ, UI_TONE_MS
 
 
 class MicrocontrolScreen(ttk.Frame):
@@ -36,8 +37,11 @@ class MicrocontrolScreen(ttk.Frame):
             style="ScreenMeta.TLabel",
         )
         self._message.grid(row=0, column=0, sticky="ew", pady=(0, 8))
-        self._card = Card(self, padding=(26, 22))
-        self._card.grid(row=1, column=0, sticky="nsew")
+        self._scroll = ScrollableFrame(self)
+        self._scroll.grid(row=1, column=0, sticky="nsew")
+        self._card = Card(self._scroll.content, padding=(20, 14))
+        self._card.grid(row=0, column=0, sticky="nsew")
+        self._scroll.content.columnconfigure(0, weight=1)
         self._card.columnconfigure(0, weight=1)
         ttk.Label(self._card, text="CONTRÔLEUR", style="CardMeta.TLabel").grid(
             row=0, column=0, sticky="w"
@@ -46,7 +50,7 @@ class MicrocontrolScreen(ttk.Frame):
             self._card,
             text="Raspberry Pi Pico 2 W",
             style="CardTitle.TLabel",
-            font=("TkDefaultFont", 22, "bold"),
+            font=("TkDefaultFont", 20, "bold"),
         )
         self._name.grid(row=1, column=0, sticky="w", pady=(9, 3))
         self._badge = StatusBadge(self._card, "UNAVAILABLE", "HORS LIGNE")
@@ -57,7 +61,7 @@ class MicrocontrolScreen(ttk.Frame):
             justify="left",
             wraplength=780,
         )
-        self._summary.grid(row=2, column=0, columnspan=2, sticky="w", pady=(10, 12))
+        self._summary.grid(row=2, column=0, columnspan=2, sticky="w", pady=(6, 8))
         ttk.Label(self._card, text="MODULES", style="CardMeta.TLabel").grid(
             row=3, column=0, columnspan=2, sticky="w", pady=(5, 5)
         )
@@ -101,19 +105,22 @@ class MicrocontrolScreen(ttk.Frame):
         validated = bool(current.get("validated", False))
         controller_ready = bool(current.get("controller_ready", False))
         self._name.configure(text=name)
-        badge_state = "AVAILABLE" if connected else "UNAVAILABLE"
-        badge_text = "CONNECTÉ" if connected else "HORS LIGNE"
+        badge_state = "AVAILABLE" if controller_ready else "UNKNOWN" if connected else "UNAVAILABLE"
+        badge_text = "PRÊT" if controller_ready else "À CONNECTER" if connected else "DÉBRANCHÉ"
+        if connected and not controller_ready and current.get("state") in {"ERROR", "INCOMPATIBLE"}:
+            badge_state, badge_text = "ERROR", "À VÉRIFIER"
         self._badge.set_status(badge_state, badge_text)
-        firmware = str(current.get("firmware") or "Indisponible")
         connection = str(current.get("connection") or "Aucune")
         health = str(current.get("health") or "Non connecté")
         self._summary.configure(
-            text=f"Connexion : {connection}\nFirmware : {firmware}\nÉtat : {health}"
+            text=f"{connection} · {health}"
         )
         capabilities = tuple(str(value) for value in _sequence(current.get("capabilities")))
         can_reconnect = "reconnect" in capabilities
         clear_children(self._modules)
         for index, raw_module in enumerate(_mapping_sequence(current.get("modules"))):
+            if raw_module.get("id") not in {"system", "status_led", "buzzer"}:
+                continue  # All modules remain available in Details.
             name = str(raw_module.get("name") or "Module")
             module_state = str(raw_module.get("state") or "UNAVAILABLE").upper()
             detail = str(raw_module.get("detail") or "")
@@ -143,15 +150,23 @@ class MicrocontrolScreen(ttk.Frame):
         clear_children(self._actions)
         identifier = str(current.get("device_id") or "")
         ui_state = microcontrol_ui_state(current, advanced=self._advanced_open)
+        if connected and not controller_ready and identifier:
+            ttk.Button(self._actions, text="Connecter le Pico", style="Accent.TButton",
+                       command=lambda: self._connect_controller(identifier)).pack(side="left", padx=(0, 6))
         hardware_test = ttk.Button(
             self._actions,
-            text="Test matériel",
-            style="Accent.TButton",
+            text="Tester la LED",
+            style="Touch.TButton",
             command=lambda: self._hardware_test(identifier),
         )
         hardware_test.pack(side="left", padx=(0, 6))
         if "hardware_test" not in ui_state.primary_actions:
             hardware_test.state(("disabled",))
+        if controller_ready and "buzzer" in capabilities:
+            sound_test = ttk.Button(self._actions, text="Tester le son", style="Touch.TButton",
+                                    command=lambda: self._buzzer_test(identifier))
+            sound_test._osyn_explicit_sound = True
+            sound_test.pack(side="left", padx=(0, 6))
         restart = ttk.Button(
             self._actions,
             text="Redémarrer",
@@ -180,15 +195,16 @@ class MicrocontrolScreen(ttk.Frame):
             controller_ready,
             can_reconnect,
         )
+        self._scroll.refresh_input_bindings()
         self._message.configure(
             text=(
                 "Contrôleur OSYN prêt · commandes matérielles structurées disponibles."
                 if controller_ready
-                else "Contrôleur connecté · commandes matérielles indisponibles avant firmware OSYN."
+                else "Maintenance disponible · connectez le firmware OSYN pour utiliser les commandes."
                 if validated
-                else "Contrôleur détecté · aucune commande envoyée automatiquement."
+                else "Pico détecté · touchez Connecter le Pico pour vérifier son firmware."
                 if connected
-                else "Aucun contrôleur connecté. L'interface reste utilisable."
+                else "Branchez le Pico avec un câble USB de données pour utiliser ses fonctions."
             )
         )
 
@@ -265,7 +281,7 @@ class MicrocontrolScreen(ttk.Frame):
             return
         try:
             result = self.actions.connect_controller(identifier)
-            self._message.configure(text=f"Handshake OSYN en cours · #{result.id[:8].upper()}")
+            self._message.configure(text="Vérification du firmware OSYN…")
             if self.request_refresh is not None:
                 self.request_refresh()
         except Exception as exc:
@@ -281,6 +297,17 @@ class MicrocontrolScreen(ttk.Frame):
                 self.request_refresh()
         except Exception as exc:
             self._message.configure(text=f"Test matériel impossible · {exc}")
+
+    def _buzzer_test(self, identifier: str) -> None:
+        if self.actions is None:
+            return
+        try:
+            self.actions.buzzer_test(identifier, UI_TONE_HZ, UI_TONE_MS)
+            self._message.configure(text="Test du son tactile envoyé · écoutez le bip bref.")
+            if self.request_refresh is not None:
+                self.request_refresh()
+        except Exception as exc:
+            self._message.configure(text=f"Son indisponible · {exc}")
 
     def _recover_controller(self, identifier: str) -> None:
         if self.actions is None or not identifier:
@@ -348,11 +375,11 @@ class MicrocontrolScreen(ttk.Frame):
             (
                 ("Contrôleur", protocol_rows),
                 (
-                    "Protocole OSYN futur",
+                    "Protocole OSYN",
                     (
                         ("Version", 1),
-                        ("État", "Architecture prête · firmware non validé"),
-                        ("Commandes", "ping · get_info · get_health · get_capabilities · reboot · config get/set"),
+                        ("État", self._current.get("state") or "Non validé"),
+                        ("Commandes", "Système · LED · son tactile selon les capacités validées"),
                     ),
                 ),
             ),
@@ -410,7 +437,7 @@ class WirelessScreen(ttk.Frame):
             availability = (
                 "Actions : " + " · ".join(backend.actions)
                 if backend.available and backend.actions
-                else "Matériel/backend non disponible · aucune action active"
+                else "Module indisponible · branchez un module compatible pour activer ses fonctions."
             )
             ttk.Label(card, text=availability, style="Muted.TLabel", wraplength=390).grid(
                 row=3, column=0, columnspan=2, sticky="w"
@@ -424,9 +451,9 @@ class MoreScreen(ttk.Frame):
         self.columnconfigure((0, 1, 2), weight=1, uniform="more")
         self.rowconfigure(0, weight=1)
         items = (
-            ("Wireless", "Signaux et matériels radio", "wireless"),
-            ("Microcontrol", "Pico et futurs contrôleurs", "microcontrol"),
-            ("Settings", "Apparence et préférences", "settings"),
+            ("Signaux radio", "Modules radio, infrarouge et autres signaux.", "wireless"),
+            ("Contrôleur Pico", "Connexion du Pico, tests et son tactile.", "microcontrol"),
+            ("Réglages", "Apparence, horloge et son tactile.", "settings"),
         )
         for index, (title, text, target) in enumerate(items):
             card = Card(self, padding=(22, 20))

@@ -12,7 +12,10 @@ Commandes v1 :
 - `led.get`
 - `led.set`
 - `led.blink`
+- `buzzer.tone` (2000–5000 Hz, 10–100 ms)
 
-Les seules capacités déclarées sont `system` et `status_led`. Aucun backend CC1101, Proxmark, RFID/NFC, IR ou iButton n'est inclus.
+Les capacités déclarées sont `system`, `status_led` et `buzzer`. Aucun backend CC1101, Proxmark, RFID/NFC, IR ou iButton n'est inclus.
 
 `main.py` est volontairement court. `Ctrl-C` rend la main au REPL; une exception est imprimée puis le firmware s'arrête au lieu d'entrer dans une boucle de reboot. Avant déploiement, inspecter le Pico et refuser de remplacer un `main.py` qui ne porte pas le marqueur `OSYN PICO CONTROLLER`.
+
+Le retour tactile et la validation appliance sont décrits dans [docs/appliance-interaction-validation.md](../../docs/appliance-interaction-validation.md).

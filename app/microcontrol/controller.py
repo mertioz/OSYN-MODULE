@@ -16,6 +16,9 @@ class MicrocontrolActionController:
     def hardware_test(self, device_id: str):
         return self.service.hardware_test(device_id)
 
+    def buzzer_test(self, device_id: str, frequency_hz: int, duration_ms: int):
+        return self.service.buzzer_test(device_id, frequency_hz, duration_ms)
+
     def restart_controller(self, device_id: str):
         return self.service.restart_controller(device_id)
 

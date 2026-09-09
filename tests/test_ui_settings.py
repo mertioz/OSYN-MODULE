@@ -22,6 +22,7 @@ class UISettingsTests(unittest.TestCase):
                 wallpaper="grid",
                 clock_24h=False,
                 show_seconds=True,
+                ui_sounds=False,
             )
 
             saved = store.save(expected)
@@ -64,7 +65,7 @@ class UISettingsTests(unittest.TestCase):
             payload = json.loads(path.read_text(encoding="utf-8"))
 
         self.assertEqual(
-            set(payload), {"theme", "wallpaper", "clock_24h", "show_seconds"}
+            set(payload), {"theme", "wallpaper", "clock_24h", "show_seconds", "ui_sounds"}
         )
 
 

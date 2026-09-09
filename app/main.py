@@ -53,6 +53,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return launch_ui(
                 config,
                 fullscreen=args.fullscreen,
+                appliance=args.appliance,
                 simulation=args.simulation,
                 hide_cursor=args.hide_cursor,
                 refresh_ms=args.refresh_ms,

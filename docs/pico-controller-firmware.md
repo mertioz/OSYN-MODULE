@@ -5,7 +5,8 @@
 Le Pico 2 W devient un contrôleur d'appliance sous l'autorité du Raspberry Pi. L'utilisateur normal ne lui envoie pas de source Python arbitraire. Le firmware v1 déclare uniquement les composants physiquement intégrés et validables sans module externe :
 
 - `system` ;
-- `status_led`.
+- `status_led` ;
+- `buzzer` sur GP22, ajouté en v1.1.0.
 
 CC1101 433, CC1101 868/915, Proxmark3, RFID/NFC, IR et iButton ne sont ni implémentés ni déclarés.
 
@@ -22,7 +23,8 @@ Commandes v1 :
 - `system.reboot` ;
 - `led.get` ;
 - `led.set` ;
-- `led.blink`.
+- `led.blink` ;
+- `buzzer.tone` (2000–5000 Hz, 10–100 ms).
 
 Il n'existe aucune commande `eval`, `exec`, shell ou Python arbitraire. Le diagnostic LED borne nombre, intervalle et durée totale à cinq secondes.
 
@@ -78,3 +80,5 @@ Le déploiement doit passer par le Raspberry Pi après accès SSH et inspection 
 7. redémarrer le Pico puis exécuter le handshake contrôleur.
 
 La présente session n'a pas déployé le firmware, car SSH non interactif vers le Pi a échoué. Aucun fichier Pico n'a donc été inspecté ou remplacé.
+
+Le retour tactile et la validation appliance sont décrits dans [appliance-interaction-validation.md](appliance-interaction-validation.md).

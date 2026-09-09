@@ -1,0 +1,111 @@
+"""Best-effort user feedback, independent of rendering and action execution."""
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Callable
+import tkinter as tk
+
+UI_TONE_HZ = 4000
+UI_TONE_MS = 25
+UI_TONE_INTERVAL = 0.10
+
+
+class PressFeedback:
+    """One in-flight tone, no pending backlog and no retries."""
+
+    def __init__(self, play: Callable[[int, int], object], *, enabled: bool = True,
+                 clock: Callable[[], float] = time.monotonic) -> None:
+        self._play = play
+        self._clock = clock
+        self._enabled = enabled
+        self._closed = False
+        self._busy = False
+        self._last = float("-inf")
+        self._lock = threading.Lock()
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="osyn-sound")
+
+    def set_enabled(self, enabled: bool) -> None:
+        with self._lock:
+            self._enabled = bool(enabled)
+
+    def press(self) -> bool:
+        with self._lock:
+            now = self._clock()
+            if self._closed or not self._enabled or self._busy or now - self._last < UI_TONE_INTERVAL:
+                return False
+            self._busy = True
+            self._last = now
+            try:
+                self._executor.submit(self._dispatch)
+            except RuntimeError:
+                self._busy = False
+                return False
+        return True
+
+    def _dispatch(self) -> None:
+        try:
+            with self._lock:
+                enabled = self._enabled and not self._closed
+            if enabled:
+                self._play(UI_TONE_HZ, UI_TONE_MS)
+        except Exception:
+            logging.getLogger("osyn.ui.sound").debug("Son tactile indisponible", exc_info=True)
+        finally:
+            with self._lock:
+                self._busy = False
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+        self._executor.shutdown(wait=False, cancel_futures=True)
+
+
+class TouchFeedbackBindings:
+    """Observe native ttk activations, including dynamically created buttons.
+
+    Bind before the native class handler: a callback may destroy its own button.
+    Dispatch at idle so the real action/maintenance gets priority. Programmatic
+    invoke(), rendering, refresh, focus and selections never enter this path.
+    """
+
+    def __init__(self, root: tk.Tk, feedback: PressFeedback) -> None:
+        self.root = root
+        self.feedback = feedback
+        self._pending = None
+        self._original = {}
+        self._command = root.register(self._activation)
+        for widget_class in ("TButton", "TCheckbutton", "TRadiobutton"):
+            for sequence, kind in (("<ButtonRelease-1>", "release"), ("<Key-space>", "key")):
+                original = root.bind_class(widget_class, sequence)
+                self._original[widget_class, sequence] = original
+                root.bind_class(widget_class, sequence, f"{self._command} %W {kind}\n{original}")
+
+    def _activation(self, path: str, kind: str) -> None:
+        try:
+            widget = self.root.nametowidget(path)
+            if getattr(widget, "_osyn_explicit_sound", False):
+                return  # The dedicated sound test already produces its own tone.
+            if widget.instate(("disabled",)):
+                return
+            if widget.winfo_class() == "TButton" and not widget.cget("command"):
+                return
+            if kind == "release" and not widget.instate(("pressed",)):
+                return
+            if self._pending is None:
+                self._pending = self.root.after_idle(self._press)
+        except (KeyError, tk.TclError):
+            return
+
+    def _press(self) -> None:
+        self._pending = None
+        self.feedback.press()
+
+    def close(self) -> None:
+        if self._pending is not None:
+            self.root.after_cancel(self._pending)
+        for (widget_class, sequence), original in self._original.items():
+            self.root.bind_class(widget_class, sequence, original)
+        self.root.deletecommand(self._command)

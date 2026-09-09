@@ -1,6 +1,6 @@
 PROTOCOL_NAME = "osyn-pico"
 PROTOCOL_VERSION = 1
-FIRMWARE_VERSION = "1.0.0"
+FIRMWARE_VERSION = "1.1.0"
 MAX_MESSAGE_BYTES = 16_384
 MAX_IDENTIFIER_CHARS = 128
 MAX_COMMAND_CHARS = 128
@@ -13,6 +13,12 @@ SYSTEM_REBOOT = "system.reboot"
 LED_GET = "led.get"
 LED_SET = "led.set"
 LED_BLINK = "led.blink"
+BUZZER_TONE = "buzzer.tone"
+BUZZER_PIN = 22
+BUZZER_MIN_HZ = 2000
+BUZZER_MAX_HZ = 5000
+BUZZER_MIN_MS = 10
+BUZZER_MAX_MS = 100
 
 COMMANDS = (
     SYSTEM_PING,
@@ -23,9 +29,10 @@ COMMANDS = (
     LED_GET,
     LED_SET,
     LED_BLINK,
+    BUZZER_TONE,
 )
 
-CAPABILITIES = ("system", "status_led")
+CAPABILITIES = ("system", "status_led", "buzzer")
 
 MESSAGE_FIELDS = frozenset(
     ("protocol", "version", "id", "type", "command", "payload", "ok", "error")

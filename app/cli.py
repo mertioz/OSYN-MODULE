@@ -58,6 +58,8 @@ def build_parser() -> argparse.ArgumentParser:
         "ui",
         help="ouvrir l'interface tactile OSYN",
     )
+    ui.add_argument("--appliance", action="store_true",
+                    help="session appliance dédiée : plein écran et curseur masqué")
     ui.add_argument(
         "--fullscreen",
         action="store_true",

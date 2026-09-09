@@ -263,7 +263,7 @@ def render_labwc_config() -> str:
             "  </placement>",
             '  <touch deviceName="" mapToOutput="" mouseEmulation="yes" />',
             "  <windowRules>",
-            '    <windowRule title="OSYN · Control Surface" serverDecoration="no"',
+            '    <windowRule identifier="OSYNAppliance" type="normal" serverDecoration="no"',
             '      skipTaskbar="yes" skipWindowSwitcher="yes" fixedPosition="yes" />',
             "  </windowRules>",
             "</labwc_config>",
@@ -286,7 +286,7 @@ def render_ui_service(settings: ApplianceSettings) -> str:
             f"WorkingDirectory={settings.project_dir}",
             (
                 f"ExecStart={_systemd_quote(python)} -m app.main ui --fullscreen "
-                f"--hide-cursor --refresh-ms {settings.refresh_ms}"
+                f"--hide-cursor --refresh-ms {settings.refresh_ms} --appliance"
             ),
             "Environment=PYTHONUNBUFFERED=1",
             "Restart=on-failure",

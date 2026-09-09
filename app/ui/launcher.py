@@ -19,6 +19,7 @@ from app.python_runner.runner import PythonRunner
 from app.ui.controller import RefreshController
 from app.ui.data import OSYNUIDataProvider
 from app.ui.preferences import UISettingsStore
+from app.ui.sound import PressFeedback
 from app.usb.controller import USBActionController
 from app.usb.handlers import ProfileUSBHandler, USBHandlerRegistry
 from app.usb.service import USBService
@@ -37,6 +38,7 @@ def launch_ui(
     config: OSYNConfig,
     *,
     fullscreen: bool = False,
+    appliance: bool = False,
     simulation: bool = False,
     hide_cursor: bool = False,
     refresh_ms: int = 2_000,
@@ -106,6 +108,7 @@ def launch_ui(
     python_runner = PythonRunner(config.python_runner, event_bus=runtime.events_bus)
     settings_store = UISettingsStore()
     ui_settings = settings_store.load()
+    feedback = PressFeedback(microcontrol_service.play_feedback, enabled=ui_settings.ui_sounds)
     logger = logging.getLogger("osyn.ui")
     try:
         try:
@@ -113,6 +116,8 @@ def launch_ui(
                 controller,
                 refresh_ms=refresh_ms,
                 fullscreen=fullscreen,
+                appliance=appliance,
+                feedback=feedback,
                 hide_cursor=hide_cursor,
                 network_actions=network_actions,
                 usb_actions=usb_actions,
@@ -142,6 +147,7 @@ def launch_ui(
             ) from exc
         return 0
     finally:
+        feedback.close()
         controller.close(wait=True)
         python_runner.close()
         usb_service.close()

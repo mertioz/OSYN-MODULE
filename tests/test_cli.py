@@ -299,6 +299,7 @@ event_retention = 100
             launch_ui.call_args.kwargs,
             {
                 "fullscreen": True,
+                "appliance": False,
                 "simulation": True,
                 "hide_cursor": True,
                 "refresh_ms": 750,

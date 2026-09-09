@@ -11,9 +11,9 @@ class NavigationTests(unittest.TestCase):
         self.assertEqual(
             [(item.screen, item.label) for item in NAVIGATION_ITEMS],
             [
-                (ScreenId.FILES, "Files"),
+                (ScreenId.FILES, "Fichiers"),
                 (ScreenId.PYTHON, "Python"),
-                (ScreenId.NETWORK, "Network"),
+                (ScreenId.NETWORK, "Réseau"),
                 (ScreenId.DEVICES, "Appareils"),
                 (ScreenId.MORE, "Plus"),
             ],

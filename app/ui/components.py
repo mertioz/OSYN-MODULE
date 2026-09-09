@@ -92,6 +92,7 @@ class EmptyState(Card):
             text=message,
             style="Muted.TLabel",
             justify="center",
+            wraplength=640,
         ).grid(row=1, column=0, pady=(6, 0))
 
 

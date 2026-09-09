@@ -18,7 +18,7 @@ from app.usb.serial_session import COMMON_BAUD_RATES
 ACTION_LABELS = {
     "open": "Ouvrir",
     "details": "Détails",
-    "microcontrol": "Microcontrol",
+    "microcontrol": "Contrôleur Pico",
     "send_python": "Envoyer un .py",
     "send_files": "Envoyer un fichier",
     "run_python": "Exécuter un .py",
@@ -32,6 +32,7 @@ CAPABILITY_LABELS = {
     "serial_console": "Série",
     "microcontrol_candidate": "Contrôleur détecté",
     "microcontrol": "MicroPython prêt",
+    "buzzer": "Son tactile",
     "file_transfer": "Transfert",
     "python_transfer": "Python",
     "run_python": "Exécution explicite",

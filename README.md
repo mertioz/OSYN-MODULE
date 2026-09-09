@@ -378,3 +378,7 @@ Codex sur PC Windows
 ```
 
 Sur le Raspberry réel, vérifier ensuite la température, le statut de throttling, le disque, la RAM et `hardware --json`. Quand un câble DATA Pico sera disponible, relever les métadonnées réellement exposées avant de renseigner le profil, confirmer que le port devient seulement candidat `UNKNOWN`, puis vérifier qu'aucun octet n'est envoyé par la découverte. L'absence de Pico, Proxmark3, radio, interface IR ou iButton doit rester sans effet sur le démarrage du socle.
+
+## Interaction appliance
+
+Le firmware Pico v1.1.0 ajoute un buzzer borné à GP22. Après connexion explicite du Pico, les boutons tactiles produisent un bip bref, désactivable dans Réglages. Le mode `ui --appliance` utilise une identité de fenêtre stable, avec plein écran et curseur masqué. Les écrans gardent leurs fonctions avec des libellés français et une aide courte. Voir [architecture, diagnostic fullscreen et validation](docs/appliance-interaction-validation.md).

@@ -1,4 +1,7 @@
-from .constants import CAPABILITIES, FIRMWARE_VERSION, PROTOCOL_VERSION
+from .constants import (
+    CAPABILITIES, FIRMWARE_VERSION, PROTOCOL_VERSION, BUZZER_PIN,
+    BUZZER_MIN_HZ, BUZZER_MAX_HZ, BUZZER_MIN_MS, BUZZER_MAX_MS,
+)
 
 
 class PicoHardware:
@@ -17,6 +20,8 @@ class PicoHardware:
         self.sys = sys_module
         self.time = time_module
         self.binascii = binascii_module
+        self.buzzer = self.machine.Pin(BUZZER_PIN, self.machine.Pin.OUT, value=0)
+        self._buzzer_pwm = None
         self.started_ms = self.time.ticks_ms()
         self.led = self.machine.Pin("LED", self.machine.Pin.OUT)
 
@@ -76,7 +81,34 @@ class PicoHardware:
         return {"count": count, "interval_ms": interval_ms, "state": previous}
 
     def reboot(self):
+        self.buzzer_stop()
         self.machine.reset()
+
+    def buzzer_stop(self):
+        pwm = self._buzzer_pwm
+        self._buzzer_pwm = None
+        try:
+            if pwm is not None:
+                try:
+                    pwm.duty_u16(0)
+                finally:
+                    pwm.deinit()
+        finally:
+            self.buzzer.init(self.machine.Pin.OUT, value=0)
+
+    def buzzer_tone(self, frequency_hz, duration_ms):
+        # Synchronous, bounded on the Pico only. Even host loss cannot extend a tone.
+        try:
+            if type(frequency_hz) is not int or not BUZZER_MIN_HZ <= frequency_hz <= BUZZER_MAX_HZ:
+                raise ValueError("fréquence buzzer hors limites")
+            if type(duration_ms) is not int or not BUZZER_MIN_MS <= duration_ms <= BUZZER_MAX_MS:
+                raise ValueError("durée buzzer hors limites")
+            self._buzzer_pwm = self.machine.PWM(self.buzzer, freq=frequency_hz, duty_u16=0)
+            self._buzzer_pwm.duty_u16(32768)
+            self.time.sleep_ms(duration_ms)
+            return {"frequency_hz": frequency_hz, "duration_ms": duration_ms, "active": False}
+        finally:
+            self.buzzer_stop()
 
     def _device_id(self):
         encoded = self.binascii.hexlify(self.machine.unique_id())

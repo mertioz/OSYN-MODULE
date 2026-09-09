@@ -25,6 +25,7 @@ class DeviceCapability(str, Enum):
     MICROCONTROL = "microcontrol"
     OSYN_CONTROLLER = "osyn_controller"
     STATUS_LED = "status_led"
+    BUZZER = "buzzer"
     FILE_TRANSFER = "file_transfer"
     PYTHON_TRANSFER = "python_transfer"
     RUN_PYTHON = "run_python"

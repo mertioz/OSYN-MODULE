@@ -60,7 +60,7 @@ class NetworkScreen(ttk.Frame):
         tabs.grid(row=0, column=0, sticky="ew", pady=(0, 8))
         self._tab_buttons: dict[str, ttk.Button] = {}
         for index, (key, label) in enumerate(
-            (("wifi", "Wi-Fi"), ("bluetooth", "Bluetooth"), ("lan", "LAN / USB"))
+            (("wifi", "Wi-Fi"), ("bluetooth", "Bluetooth"), ("lan", "Câble réseau"))
         ):
             tabs.columnconfigure(index, weight=1, uniform="network-tabs")
             button = ttk.Button(
@@ -134,7 +134,7 @@ class NetworkScreen(ttk.Frame):
         elif view.errors:
             self._message.configure(text=" · ".join(view.errors[:2]))
         else:
-            self._message.configure(text="Actions explicites · l'interface OSYN reste non-root")
+            self._message.configure(text="Choisissez un réseau ou un appareil pour voir les actions disponibles.")
 
     def _render_wifi(self, view: NetworkCenterView) -> None:
         header = Card(self._scroll.content, padding=(14, 10))
@@ -152,7 +152,7 @@ class NetworkScreen(ttk.Frame):
         presentation = wifi_control_presentation(view)
         ttk.Label(header, text="Connexion Wi-Fi", style="CardTitle.TLabel").grid(row=0, column=0, sticky="w")
         StatusBadge(header, presentation.status, presentation.label).grid(row=0, column=1, padx=6)
-        scan = ttk.Button(header, text="Scanner", style="Accent.TButton", command=self._wifi_scan)
+        scan = ttk.Button(header, text="Rechercher", style="Accent.TButton", command=self._wifi_scan)
         scan.grid(row=0, column=2, padx=(4, 0))
         if view.wifi_radio_enabled is False:
             scan.state(["disabled"])
@@ -185,11 +185,11 @@ class NetworkScreen(ttk.Frame):
             if "connected" in interface.state.casefold():
                 ttk.Button(header, text="Déconnecter", style="Touch.TButton", command=lambda: self._wifi_disconnect(interface.name)).grid(row=1, column=3, padx=(4, 0), pady=(5, 0))
         if not view.wifi_available:
-            EmptyState(self._scroll.content, "Wi-Fi indisponible", "Aucune interface Wi-Fi gérée par NetworkManager.").pack(fill="x", pady=(0, 8))
+            EmptyState(self._scroll.content, "Wi-Fi indisponible", "Aucune interface Wi-Fi disponible sur cet appareil.").pack(fill="x", pady=(0, 8))
         for access_point in view.access_points:
             self._wifi_card(access_point, interface, view.wifi_radio_enabled).pack(fill="x", pady=(0, 7))
         if not view.access_points and view.wifi_available:
-            EmptyState(self._scroll.content, "Aucun réseau scanné", "Touchez Scanner pour rechercher les réseaux voisins.").pack(fill="x", pady=(0, 8))
+            EmptyState(self._scroll.content, "Aucun réseau trouvé", "Touchez Rechercher pour trouver les réseaux à proximité.").pack(fill="x", pady=(0, 8))
         if view.saved_wifi:
             ttk.Label(self._scroll.content, text="Réseaux enregistrés", style="SectionTitle.TLabel").pack(anchor="w", pady=(8, 6))
             for profile in view.saved_wifi:
@@ -275,7 +275,7 @@ class NetworkScreen(ttk.Frame):
         StatusBadge(header, presentation.status, presentation.label).grid(row=0, column=1, padx=5)
         scan_button = ttk.Button(
             header,
-            text="Scanner",
+            text="Rechercher",
             style="Accent.TButton",
             command=self._bluetooth_scan,
         )
@@ -307,7 +307,7 @@ class NetworkScreen(ttk.Frame):
         for device in view.bluetooth_devices:
             self._bluetooth_card(device).pack(fill="x", pady=(0, 7))
         if controller.state == "POWERED_ON" and not view.bluetooth_devices:
-            EmptyState(self._scroll.content, "Aucun périphérique", "Lancez une découverte Classic + BLE bornée.").pack(fill="x")
+            EmptyState(self._scroll.content, "Aucun appareil trouvé", "Lancez une recherche et activez le mode association sur votre appareil.").pack(fill="x")
 
     def _bluetooth_card(self, device: BluetoothDeviceView) -> Card:
         card = Card(self._scroll.content, padding=(13, 9))

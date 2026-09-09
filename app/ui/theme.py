@@ -121,7 +121,7 @@ def configure_osyn_theme(root: Tk, theme_id: str = "osyn") -> ttk.Style:
 
     _button_style(
         style, "TButton", palette.surface_alt, palette.text,
-        palette.accent_dark, palette.accent, (12, 9), (family, 9, "bold"),
+        palette.accent_dark, palette.accent, (12, 6), (family, 9, "bold"),
     )
     _button_style(
         style, "Home.TButton", palette.background, palette.text,
@@ -145,11 +145,11 @@ def configure_osyn_theme(root: Tk, theme_id: str = "osyn") -> ttk.Style:
     )
     _button_style(
         style, "Accent.TButton", palette.accent, palette.background,
-        palette.text_soft, palette.background, (16, 10), (family, 9, "bold"),
+        palette.text_soft, palette.background, (16, 6), (family, 9, "bold"),
     )
     _button_style(
         style, "Touch.TButton", palette.surface_alt, palette.text,
-        palette.accent_dark, palette.accent, (12, 9), (family, 9, "bold"),
+        palette.accent_dark, palette.accent, (12, 6), (family, 9, "bold"),
     )
     _button_style(
         style, "Keyboard.TButton", palette.surface_alt, palette.text,
@@ -161,7 +161,7 @@ def configure_osyn_theme(root: Tk, theme_id: str = "osyn") -> ttk.Style:
     )
     _button_style(
         style, "Active.Touch.TButton", palette.accent_dark, palette.accent,
-        palette.accent_dark, palette.accent, (12, 9), (family, 9, "bold"),
+        palette.accent_dark, palette.accent, (12, 6), (family, 9, "bold"),
     )
     _button_style(
         style, "FileRow.TButton", palette.surface, palette.text_soft,
