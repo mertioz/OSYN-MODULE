@@ -1,0 +1,166 @@
+"""Read-only 544-byte Proxmark protocol used by the observed 2016 appliance.
+
+Wire layout/command IDs: Proxmark/proxmark3 commit d1057e7, include/usb_cmd.h
+and include/mifare.h. No flash, write, simulation or generic raw command API.
+"""
+import re
+import struct
+import time
+from dataclasses import replace
+
+from app.errors import TransportError, TransportTimeoutError
+from app.transports.serial import SerialTransport
+from app.tools.models import ToolError
+from app.captures.analysis import analyze, sector_blocks
+
+HEADER = struct.Struct("<QQQQ")
+PACKET_SIZE = 544
+
+
+class LegacyProxmarkClient:
+    def __init__(self, transport_factory=None, *, monotonic=time.monotonic):
+        self.transport_factory = transport_factory or (lambda device: SerialTransport(device.endpoints["serial"][0], timeout=0.1))
+        self.monotonic = monotonic
+
+    def _exchange(self, device, context, command, args=(0, 0, 0), data=b""):
+        if command not in {0x0107, 0x0385, 0x0620}:
+            raise ToolError("UNSUPPORTED", "Commande historique non autorisée")
+        request = HEADER.pack(command, *args) + data.ljust(512, b"\0")
+        transport = self.transport_factory(device)
+        buffer = bytearray()
+        debug = []
+        deadline = self.monotonic() + 2.5
+        packets = 0
+        try:
+            context.check_cancelled()
+            transport.open()
+            reset = getattr(transport, "discard_input", None)
+            if reset:
+                reset()
+            if transport.write(request) != PACKET_SIZE:
+                raise ToolError("PROXMARK_IO", "Requête Proxmark incomplète")
+            while packets < 16 and self.monotonic() < deadline:
+                context.check_cancelled()
+                try:
+                    chunk = transport.read(PACKET_SIZE - len(buffer))
+                except TransportTimeoutError:
+                    continue
+                if not chunk:
+                    continue
+                buffer.extend(chunk)
+                if len(buffer) < PACKET_SIZE:
+                    continue
+                if len(buffer) != PACKET_SIZE:
+                    raise ToolError("PROXMARK_PROTOCOL", "Trame historique invalide")
+                code, a, b, c = HEADER.unpack(buffer[:32])
+                payload = bytes(buffer[32:])
+                buffer.clear()
+                packets += 1
+                if code == 0x0100 and a <= 512:
+                    if command == 0x0107:
+                        debug.append(payload[:a].decode("ascii", "replace"))
+                elif code == 0x00FF:
+                    return (a, b, c), payload, "\n".join(debug)
+                else:
+                    raise ToolError("PROXMARK_PROTOCOL", "Firmware incompatible avec le protocole historique 2016")
+            raise ToolError("PROXMARK_TIMEOUT", "Réponse Proxmark historique expirée")
+        except TransportError as exc:
+            raise ToolError("PROXMARK_IO", "Proxmark déconnecté ou port indisponible") from exc
+        finally:
+            try:
+                transport.close()
+            except TransportError:
+                pass
+
+    def version(self, device, context):
+        _args, _payload, text = self._exchange(device, context, 0x0107)
+        if "Prox/RFID mark3" not in text or not re.search(r"(?im)^os:.*2016-", text):
+            raise ToolError("PROXMARK_INCOMPATIBLE", "Firmware historique 2016 non confirmé")
+        return "legacy-2016"
+
+    def detect(self, device, context):
+        args, payload, _debug = self._exchange(device, context, 0x0385, (1, 0, 0))
+        if args[0] == 0:
+            raise ToolError("NO_CARD", "Aucune carte HF lue · rapprochez-la de l’antenne")
+        if args[0] not in {1, 2} or payload[10] not in {4, 7, 10}:
+            raise ToolError("PROXMARK_PROTOCOL", "Réponse de sélection HF non prise en charge")
+        uid = payload[:payload[10]].hex().upper()
+        sak = payload[13]
+        count = {0x09: 20, 0x08: 64, 0x18: 256}.get(sak)
+        return {"uid": uid, "technology": "MIFARE Classic (probable)" if count else "ISO 14443-A",
+                "sak": f"{sak:02X}", "atqa": payload[11:13][::-1].hex().upper(), "block_count": count}
+
+    def read_block(self, device, context, block, slot, key):
+        if type(block) is not int or not 0 <= block < 256 or slot not in {"a", "b"}:
+            raise ToolError("INVALID_BLOCK", "Bloc ou type de clé invalide")
+        if not isinstance(key, str) or not re.fullmatch(r"[0-9A-Fa-f]{12}", key):
+            raise ToolError("INVALID_KEYS", "Clé MIFARE invalide")
+        args, payload, _debug = self._exchange(device, context, 0x0620, (block, 0 if slot == "a" else 1, 0), bytes.fromhex(key))
+        if args[0] not in {0, 1}:
+            raise ToolError("PROXMARK_PROTOCOL", "Réponse de lecture historique invalide")
+        return payload[:16].hex().upper() if args[0] == 1 else None
+
+
+def read_classic_legacy(client, device, capture, context, keys, *, on_partial=None, monotonic=time.monotonic):
+    count = capture.decoded["block_count"]
+    sectors = {20: 5, 64: 16, 128: 32, 256: 40}[count]
+    deadline = monotonic() + 120
+    blocks = list(capture.raw["blocks"])
+    statuses = [{"sector": sector, "a": None, "b": None} for sector in range(sectors)]
+    bounded = False
+    def partial():
+        return analyze(replace(capture, raw={"uid": capture.raw["uid"], "blocks": blocks, "keys_redacted": True},
+                               decoded={**capture.decoded, "keys": statuses, "bounded_stop": bounded}))
+    def check_uid():
+        if client.detect(device, context)["uid"] != capture.decoded.get("uid"):
+            raise ToolError("CARD_CHANGED", "La carte a changé · détectez-la à nouveau")
+    check_uid()
+    for sector in range(sectors):
+        context.check_cancelled()
+        if monotonic() >= deadline:
+            bounded = True
+            break
+        indices = sector_blocks(sector)
+        if all(blocks[index] is not None for index in indices):
+            continue
+        check_uid()
+        known = {}
+        pending = {}
+        try:
+            for slot in ("a", "b"):
+                for index, key in enumerate(keys):
+                    context.check_cancelled()
+                    if monotonic() >= deadline:
+                        bounded = True
+                        break
+                    context.progress(sector, sectors, f"Secteur {sector + 1}/{sectors} · clé {slot.upper()} · essai {index + 1}/{len(keys)}")
+                    # Successful block read proves authentication as well; failure
+                    # can also mean access conditions, so report it as unconfirmed.
+                    value = client.read_block(device, context, indices.start, slot, key)
+                    if value is not None:
+                        known[slot] = key
+                        pending[indices.start] = value
+                        statuses[sector][slot] = True
+                        break
+                if slot not in known and not bounded:
+                    statuses[sector][slot] = False
+            for block in indices:
+                if block in pending or blocks[block] is not None:
+                    continue
+                for slot, key in known.items():
+                    context.check_cancelled()
+                    if monotonic() >= deadline:
+                        bounded = True
+                        break
+                    value = client.read_block(device, context, block, slot, key)
+                    if value is not None:
+                        pending[block] = value
+                        break
+            check_uid()
+            for block, value in pending.items():
+                blocks[block] = "0" * 12 + value[12:20] + "0" * 12 if block == indices.stop - 1 else value
+            if on_partial:
+                on_partial(partial())
+        finally:
+            known.clear()
+    return partial()

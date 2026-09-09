@@ -25,9 +25,11 @@ class ControllerModuleView:
     name: str
     state: str
     detail: str
+    metadata: Mapping[str, Any] = field(default_factory=dict)
 
-    def to_dict(self) -> dict[str, str]:
+    def to_dict(self) -> dict[str, Any]:
         return {
+            **dict(self.metadata),
             "id": self.identifier,
             "name": self.name,
             "state": self.state,

@@ -159,6 +159,24 @@ def default_module_settings() -> dict[str, bool]:
 
 
 @dataclass(frozen=True, slots=True)
+class ToolsSettings:
+    library_path: str | None = None
+    proxmark_executable: str | None = None
+    allow_subghz_transmit: bool = False
+
+    def __post_init__(self):
+        if type(self.allow_subghz_transmit) is not bool:
+            raise ValueError("allow_subghz_transmit doit être booléen")
+        for value in (self.library_path, self.proxmark_executable):
+            if value is not None and (not isinstance(value, str) or not value.strip() or "\x00" in value):
+                raise ValueError("chemin d’outil invalide")
+
+    def to_dict(self):
+        return {"library_path": self.library_path, "proxmark_executable": self.proxmark_executable,
+                "allow_subghz_transmit": self.allow_subghz_transmit}
+
+
+@dataclass(frozen=True, slots=True)
 class OSYNConfig:
     device_name: str = "OSYN"
     language: str = "fr"
@@ -167,6 +185,7 @@ class OSYNConfig:
     python_runner: PythonRunnerSettings = field(default_factory=PythonRunnerSettings)
     modules: Mapping[str, bool] = field(default_factory=default_module_settings)
     hardware: HardwareSettings = field(default_factory=HardwareSettings)
+    tools: ToolsSettings = field(default_factory=ToolsSettings)
     source_path: Path | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -181,6 +200,7 @@ class OSYNConfig:
             "python_runner": self.python_runner.to_dict(),
             "hardware": self.hardware.to_dict(),
             "modules": dict(self.modules),
+            "tools": self.tools.to_dict(),
         }
 
 
@@ -297,6 +317,7 @@ def _parse_config(values: Mapping[str, Any], source_path: Path | None) -> OSYNCo
             "python_runner",
             "hardware",
             "modules",
+            "tools",
         },
         "la racine",
     )
@@ -518,6 +539,14 @@ def _parse_config(values: Mapping[str, Any], source_path: Path | None) -> OSYNCo
         for identifier, default in module_defaults.items()
     }
 
+    tool_values = _read_table(values, "tools")
+    _reject_unknown_keys(tool_values, {"library_path", "proxmark_executable", "allow_subghz_transmit"}, "[tools]")
+    tool_settings = ToolsSettings(
+        library_path=_read_optional_string(tool_values, "library_path", "tools"),
+        proxmark_executable=_read_optional_string(tool_values, "proxmark_executable", "tools"),
+        allow_subghz_transmit=_read_bool(tool_values, "allow_subghz_transmit", False, "tools"),
+    )
+
     return OSYNConfig(
         device_name=_read_string(values, "device_name", "OSYN", "configuration"),
         language=_read_string(values, "language", "fr", "configuration"),
@@ -526,6 +555,7 @@ def _parse_config(values: Mapping[str, Any], source_path: Path | None) -> OSYNCo
         python_runner=python_runner_settings,
         modules=module_settings,
         hardware=hardware_settings,
+        tools=tool_settings,
         source_path=source_path,
     )
 

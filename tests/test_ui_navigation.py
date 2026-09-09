@@ -14,7 +14,7 @@ class NavigationTests(unittest.TestCase):
                 (ScreenId.FILES, "Fichiers"),
                 (ScreenId.PYTHON, "Python"),
                 (ScreenId.NETWORK, "Réseau"),
-                (ScreenId.DEVICES, "Appareils"),
+                (ScreenId.TOOLS, "Outils"),
                 (ScreenId.MORE, "Plus"),
             ],
         )
@@ -26,9 +26,9 @@ class NavigationTests(unittest.TestCase):
                 ScreenId.FILES,
                 ScreenId.PYTHON,
                 ScreenId.NETWORK,
-                ScreenId.WIRELESS,
+                ScreenId.TOOLS,
                 ScreenId.MICROCONTROL,
-                ScreenId.DEVICES,
+                ScreenId.USB,
                 ScreenId.SETTINGS,
             ],
         )

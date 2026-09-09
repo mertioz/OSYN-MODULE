@@ -1,0 +1,300 @@
+from __future__ import annotations
+
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox
+
+from app.captures.models import Capture, ToolKind
+from app.tools.models import TOOLS, definition
+from app.ui.components import Card, DetailsDialog, EmptyState, ScrollableFrame, clear_children
+from app.ui.tools_viewmodels import capture_sections, capture_summary
+from app.ui.virtual_keyboard import TouchInputDialog
+
+
+class ToolsScreen(ttk.Frame):
+    """Touch-first capture workspace. All operations are submitted to services."""
+
+    def __init__(self, parent, actions=None, *, request_refresh=None, open_pico=None):
+        super().__init__(parent, style="Root.TFrame", padding=(24, 10, 24, 12))
+        self.actions = actions
+        self.request_refresh = request_refresh
+        self.open_pico = open_pico
+        self._view = "home"
+        self._data = {}
+        self._key = None
+        self._opened = None
+        self._comparison_revision = 0
+        self._selection = set()
+        self._buttons = []
+        self._band = "hf"
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(1, weight=1)
+        bar = ttk.Frame(self, style="Root.TFrame")
+        bar.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        bar.columnconfigure(1, weight=1)
+        self._back = ttk.Button(bar, text="‹ Outils", style="Touch.TButton", command=lambda: self.select("home"))
+        self._back.grid(row=0, column=0, padx=(0, 10))
+        self._message = ttk.Label(bar, text="Choisissez ce que vous voulez lire.", style="ScreenMeta.TLabel", wraplength=660)
+        self._message.grid(row=0, column=1, sticky="w")
+        self._stop = ttk.Button(bar, text="Stop", style="Touch.TButton", command=self._cancel)
+        self._stop.grid(row=0, column=2)
+        self._scroll = ScrollableFrame(self)
+        self._scroll.grid(row=1, column=0, sticky="nsew")
+        self._body = self._scroll.content
+        self._body.columnconfigure(0, weight=1)
+        self._render_body()
+
+    def select(self, view):
+        if view not in {"home", "library", *(kind.value for kind in ToolKind)}:
+            raise ValueError("outil inconnu")
+        self._view = view
+        self._key = None
+        self._selection.clear()
+        self._render_body()
+        if view == "library" and self.actions:
+            self._call(lambda: self.actions.library())
+
+    def render(self, snapshot):
+        data = snapshot.tools or {}
+        opened = data.get("opened")
+        open_event = (opened, data.get("open_revision", 0))
+        if opened and open_event != self._opened:
+            self._opened = open_event
+            for kind, capture in data.get("captures", {}).items():
+                if capture["id"] == opened:
+                    self._view = kind
+        self._data = data
+        key = (self._view, data.get("revision"), data.get("statuses"))
+        if key != self._key:
+            self._key = key
+            self._render_body()
+        self._render_job()
+        comparison = data.get("comparison")
+        if comparison is not None and data.get("comparison_revision", 0) != self._comparison_revision:
+            self._comparison_revision = data.get("comparison_revision", 0)
+            DetailsDialog.show(self, "Comparer les captures", "Comparaison des données enregistrées",
+                               (("Résultats", tuple((key.replace("_", " "), value) for key, value in comparison.items())),))
+
+    def _button(self, parent, text, command, *, accent=False, supported=True):
+        button = ttk.Button(parent, text=text, style="Accent.TButton" if accent else "Touch.TButton", command=command)
+        self._buttons.append((button, supported))
+        if not supported or self.actions is None:
+            button.state(("disabled",))
+        return button
+
+    def _render_body(self):
+        clear_children(self._body)
+        self._buttons = []
+        self._back.grid_remove() if self._view == "home" else self._back.grid()
+        self._message.configure(text="Choisissez ce que vous voulez lire." if self._view == "home" else "Lire · analyser · enregistrer")
+        if self._view == "home":
+            grid = ttk.Frame(self._body, style="Root.TFrame")
+            grid.grid(row=0, column=0, sticky="ew")
+            grid.columnconfigure((0, 1), weight=1, uniform="tools")
+            for index, tool in enumerate(TOOLS):
+                button = ttk.Button(grid, text=f"{tool.title}\n{tool.purpose}", style="Touch.TButton",
+                                    padding=(22, 25), command=lambda kind=tool.kind.value: self.select(kind))
+                button.grid(row=index // 2, column=index % 2, sticky="ew", padx=(0, 7) if index % 2 == 0 else (7, 0), pady=(0, 12))
+            ttk.Button(self._body, text="Captures enregistrées   ›", style="Accent.TButton", padding=(20, 15),
+                       command=lambda: self.select("library")).grid(row=1, column=0, sticky="ew", pady=(3, 0))
+        elif self._view == "library":
+            self._render_library()
+        else:
+            self._render_tool(ToolKind(self._view))
+        self._scroll.canvas.yview_moveto(0)
+        self._scroll.refresh_input_bindings()
+        self._render_job()
+
+    def _capture(self):
+        raw = self._data.get("captures", {}).get(self._view)
+        return Capture.from_dict(raw) if raw else None
+
+    def _render_tool(self, kind):
+        tool = definition(kind)
+        status = self._data.get("statuses", {}).get(kind.value, {"available": False, "message": "Matériel indisponible"})
+        capture = self._capture()
+        card = Card(self._body, padding=(24, 16))
+        card.grid(row=0, column=0, sticky="ew")
+        card.columnconfigure(0, weight=1)
+        ttk.Label(card, text=tool.title, style="CardTitle.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Button(card, text="Captures", style="Touch.TButton", command=lambda: self.select("library")).grid(row=0, column=1, sticky="e")
+        ttk.Label(card, text=tool.purpose, style="Muted.TLabel", wraplength=770).grid(row=1, column=0, columnspan=2, sticky="w", pady=(6, 12))
+        ttk.Label(card, text=capture_summary(capture) if capture else status.get("message", "Indisponible"),
+                  style="Body.TLabel", font=("TkDefaultFont", 16), wraplength=810, justify="left").grid(row=2, column=0, columnspan=2, sticky="w", pady=(5, 18))
+        actions = ttk.Frame(card, style="Surface.TFrame")
+        actions.grid(row=3, column=0, columnspan=2, sticky="ew")
+        buttons = [(tool.action if not capture else "Nouvelle lecture" if kind in {ToolKind.RFID, ToolKind.IBUTTON} else "Écouter à nouveau",
+                    lambda: self._call(lambda: self.actions.capture(kind, band=self._band)), not capture, status.get("available", False))]
+        if capture:
+            buttons.extend((("Enregistrer", self._save, True, True), ("Détails", self._details, False, True)))
+            if status.get("can_transmit") and self._replayable(capture):
+                buttons.append(("Envoyer", self._send, False, True))
+        else:
+            buttons.append(("Détails", self._hardware_details, False, True))
+            if kind is not ToolKind.RFID and self.open_pico and not status.get("available"):
+                buttons.append(("Contrôleur Pico", self.open_pico, False, True))
+        for index, (label, callback, accent, supported) in enumerate(buttons):
+            self._button(actions, label, callback, accent=accent, supported=supported).grid(row=0, column=index, sticky="ew", padx=(0, 7))
+            actions.columnconfigure(index, weight=1, uniform="capture-actions")
+        extras = ttk.Frame(self._body, style="Root.TFrame")
+        extras.grid(row=1, column=0, sticky="ew", pady=(12, 0))
+        if kind is ToolKind.RFID:
+            if capture and capture.protocol == "MIFARE Classic" and status.get("available") and capture.hardware.get("backend") in {"proxmark3-rrg", "proxmark3-legacy"}:
+                self._button(extras, "Lire les secteurs", lambda: self._read_classic(False), accent=True).pack(side="left", padx=(0, 8))
+                self._button(extras, "Ma liste de clés…", lambda: self._read_classic(True)).pack(side="left", padx=(0, 8))
+            elif not capture and status.get("lf_available", True):
+                self._button(extras, "HF / NFC" if self._band == "lf" else "LF 125 kHz (EM410x)", self._change_band).pack(side="left", padx=(0, 8))
+                ttk.Label(extras, text="Lecture HF / NFC" if self._band == "hf" else "Lecture LF EM410x", style="Muted.TLabel").pack(side="left", padx=8)
+        if kind is ToolKind.SUBGHZ:
+            self._button(extras, "Vérifier le module", lambda: self._call(self.actions.check_radio), supported=status.get("available", False)).pack(side="left", padx=(0, 8))
+        if capture:
+            self._button(extras, "Exporter…", self._export).pack(side="right")
+            self._button(extras, "Notes…", self._notes).pack(side="right", padx=8)
+
+    @staticmethod
+    def _replayable(capture):
+        raw = capture.raw
+        return (capture.kind in {ToolKind.INFRARED, ToolKind.SUBGHZ} and raw.get("truncated") is False
+                and isinstance(raw.get("pulses_us"), list) and len(raw["pulses_us"]) % 2 == 1
+                and sum(raw["pulses_us"]) <= (200000 if capture.kind is ToolKind.INFRARED else 100000))
+
+    def _change_band(self):
+        self._band = "lf" if self._band == "hf" else "hf"
+        self._render_body()
+
+    def _render_library(self):
+        toolbar = ttk.Frame(self._body, style="Root.TFrame")
+        toolbar.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+        self._button(toolbar, "Importer…", self._import, accent=True).pack(side="left", padx=(0, 8))
+        self._compare_button = self._button(toolbar, "Comparer (2)", self._compare, supported=len(self._selection) == 2)
+        self._compare_button.pack(side="left")
+        offset = self._data.get("library_offset", 0)
+        rows = self._data.get("library", ())
+        self._button(toolbar, "Suivantes ›", lambda: self._page(offset + 30), supported=len(rows) == 30).pack(side="right")
+        self._button(toolbar, "‹ Précédentes", lambda: self._page(max(0, offset - 30)), supported=offset > 0).pack(side="right", padx=8)
+        if not rows:
+            EmptyState(self._body, "Vos captures apparaîtront ici", "Enregistrez une lecture ou importez une capture OSYN, un dump .bin ou .eml.").grid(row=1, column=0, sticky="ew")
+        for index, row in enumerate(rows):
+            card = Card(self._body, padding=(16, 9))
+            card.grid(row=index + 1, column=0, sticky="ew", pady=(0, 7))
+            card.columnconfigure(0, weight=1)
+            selected = tk.BooleanVar(value=row["id"] in self._selection)
+            checkbox = ttk.Checkbutton(card, text=f"{row['title']}   ·   {row['protocol']}", variable=selected,
+                                       command=lambda identifier=row["id"], var=selected: self._toggle_selection(identifier, var))
+            checkbox._osyn_selection_var = selected
+            checkbox.grid(row=0, column=0, sticky="w", pady=7)
+            ttk.Label(card, text=row["created_at"][:19].replace("T", " "), style="Muted.TLabel").grid(row=1, column=0, sticky="w")
+            self._button(card, "Ouvrir", lambda identifier=row["id"]: self._call(lambda: self.actions.open(identifier))).grid(row=0, column=1, rowspan=2, padx=(12, 0))
+
+    def _toggle_selection(self, identifier, variable):
+        if variable.get():
+            if len(self._selection) >= 2:
+                variable.set(False)
+                return
+            self._selection.add(identifier)
+        else:
+            self._selection.discard(identifier)
+        self._buttons = [(button, len(self._selection) == 2 if button is self._compare_button else supported) for button, supported in self._buttons]
+        self._render_job()
+
+    def _page(self, offset):
+        self._selection.clear()
+        self._call(lambda: self.actions.library(offset))
+
+    def _compare(self):
+        if len(self._selection) == 2:
+            self._call(lambda: self.actions.compare(*sorted(self._selection)))
+
+    def _save(self):
+        capture = self._capture()
+        if capture:
+            title = TouchInputDialog.ask(self, "Nom de la capture", initial=capture.title, max_length=100)
+            if title is not None:
+                self._call(lambda: self.actions.save(self._view, title, capture.notes))
+
+    def _details(self):
+        capture = self._capture()
+        if capture:
+            DetailsDialog.show(self, capture.title, "Données et analyse · aucun envoi à l’ouverture", capture_sections(capture))
+
+    def _notes(self):
+        capture = self._capture()
+        if capture:
+            notes = TouchInputDialog.ask(self, "Notes de la capture", initial=capture.notes, max_length=2000, allow_empty=True,
+                                         prompt="Ces notes seront enregistrées dans la bibliothèque.")
+            if notes is not None:
+                self._call(lambda: self.actions.save(self._view, capture.title, notes))
+
+    def _hardware_details(self):
+        status = self._data.get("statuses", {}).get(self._view, {})
+        rows = tuple(status.get("diagnostics", {}).items())
+        DetailsDialog.show(self, definition(self._view).title, status.get("message", "Matériel indisponible"),
+                           (("Matériel", rows or (("État", "Aucune mesure"),)),
+                            ("Fonctions", (("Lecture", status.get("available", False)), ("Envoi", status.get("can_transmit", False)),
+                                           ("Écriture de cartes / tokens", "Aucun pilote de cible réinscriptible validé")))))
+
+    def _send(self):
+        capture = self._capture()
+        if capture and messagebox.askyesno("Envoyer cette capture ?",
+            f"{capture.title}\n{capture.protocol}\n{len(capture.raw.get('pulses_us', ()))} impulsions · {sum(capture.raw.get('pulses_us', ())) / 1000:.1f} ms\n"
+            + ("IR 38 kHz" if capture.kind is ToolKind.INFRARED else "433,92 MHz OOK · −10 dBm")
+            + "\nUn seul envoi vers votre équipement. Continuer ?", parent=self):
+            self._call(lambda: self.actions.transmit(self._view, confirmed=True))
+
+    def _read_classic(self, custom):
+        path = filedialog.askopenfilename(parent=self, title="Liste de clés MIFARE", filetypes=(("Liste de clés", "*.dic *.txt"),)) if custom else None
+        if custom and not path:
+            return
+        if messagebox.askyesno("Lire cette carte autorisée ?", "Utilisez uniquement une carte qui vous appartient ou dont le test est autorisé.\n"
+                               "Clés communes" + (" remplacées par votre liste" if custom else " uniquement") +
+                               " · maximum 32 clés et 140 secondes.\n"
+                               "Stop reste disponible. Aucune écriture. Continuer ?", parent=self):
+            self._call(lambda: self.actions.read_classic(key_file=path, authorized=True))
+
+    def _import(self):
+        path = filedialog.askopenfilename(parent=self, title="Importer une capture", filetypes=(("Captures", "*.osyn *.json *.bin *.eml"),))
+        if path:
+            self._call(lambda: self.actions.import_file(path))
+
+    def _export(self):
+        path = filedialog.asksaveasfilename(parent=self, title="Exporter la capture", defaultextension=".osyn", confirmoverwrite=False,
+                                          filetypes=(("Capture OSYN", "*.osyn"), ("Dump complet MIFARE", "*.bin"), ("Dump texte MIFARE", "*.eml")))
+        if path:
+            # The service uses exclusive creation. File existence is checked by
+            # the worker, so Tk does not probe a slow/removable filesystem.
+            self._call(lambda: self.actions.export(self._view, path))
+
+    def _cancel(self):
+        if self.actions:
+            self._call(self.actions.cancel)
+            self._message.configure(text="Arrêt demandé · fin de la courte fenêtre matérielle en cours…")
+
+    def _call(self, action):
+        if self.actions is None:
+            return
+        try:
+            action()
+            self._message.configure(text="Opération en cours…")
+            for button, _supported in self._buttons:
+                button.state(("disabled",))
+            self._stop.state(("!disabled",))
+            if self.request_refresh:
+                self.request_refresh()
+        except Exception as exc:
+            self._message.configure(text=str(exc))
+
+    def _render_job(self):
+        job = self._data.get("job") or {}
+        busy = job.get("state") in {"QUEUED", "RUNNING"}
+        self._stop.state(("!disabled",) if busy else ("disabled",))
+        self._stop.grid() if busy else self._stop.grid_remove()
+        for button, supported in self._buttons:
+            button.state(("!disabled",) if supported and not busy and self.actions is not None else ("disabled",))
+        if busy:
+            progress = job.get("progress") or {}
+            self._message.configure(text=progress.get("message") or "Opération en cours…")
+        elif job.get("state") == "FAILED":
+            self._message.configure(text=job.get("message") or "Opération impossible")
+        elif job.get("state") == "CANCELLED":
+            self._message.configure(text="Opération arrêtée")
+        elif job.get("state") == "SUCCEEDED":
+            self._message.configure(text="Opération terminée")

@@ -59,6 +59,15 @@ class SerialTransport(Transport):
             getattr(self._connection, "is_open", True)
         )
 
+    def discard_input(self) -> None:
+        """Explicit protocol resynchronization, never part of discovery."""
+        if self._connection is None:
+            raise TransportConnectionError("transport série fermé")
+        try:
+            self._connection.reset_input_buffer()
+        except Exception as exc:
+            raise self._normalized_error(exc, "vidage réception") from exc
+
     def open(self) -> None:
         if self.is_open:
             return

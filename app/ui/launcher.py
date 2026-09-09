@@ -23,7 +23,10 @@ from app.ui.sound import PressFeedback
 from app.usb.controller import USBActionController
 from app.usb.handlers import ProfileUSBHandler, USBHandlerRegistry
 from app.usb.service import USBService
-from app.wireless.service import WirelessService
+from app.captures.store import CaptureStore
+from app.tools.pico import PicoToolAdapter
+from app.tools.proxmark import ProxmarkAdapter
+from app.tools.service import ToolsService
 
 
 class UIUnavailableError(RuntimeError):
@@ -87,7 +90,10 @@ def launch_ui(
         transport_ownership=pico_transport,
     )
     microcontrol_actions = MicrocontrolActionController(microcontrol_service)
-    wireless_service = WirelessService(usb_service.devices)
+    tools_service = ToolsService(runtime,
+        PicoToolAdapter(microcontrol_service, allow_radio_transmit=config.tools.allow_subghz_transmit),
+        ProxmarkAdapter(usb_service.devices, pico_transport, executable=config.tools.proxmark_executable),
+        store=CaptureStore(config.tools.library_path))
     usb_service.start()
     provider = OSYNUIDataProvider(
         application,
@@ -98,7 +104,7 @@ def launch_ui(
         devices_provider=usb_service.devices.snapshot,
         device_files_provider=device_filesystems.snapshot,
         microcontrol_provider=microcontrol_service.snapshot,
-        wireless_provider=wireless_service.snapshot,
+        tools_provider=tools_service.snapshot,
         activity_provider=runtime.ui_activity,
     )
     controller = RefreshController(
@@ -123,6 +129,7 @@ def launch_ui(
                 usb_actions=usb_actions,
                 device_actions=device_actions,
                 microcontrol_actions=microcontrol_actions,
+                tools_actions=tools_service,
                 event_bus=runtime.events_bus,
                 settings_store=settings_store,
                 ui_settings=ui_settings,

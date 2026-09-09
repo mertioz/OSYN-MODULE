@@ -316,11 +316,9 @@ class USBService:
         for device in self.devices.list():
             if port not in device.endpoints.get("serial", ()):
                 continue
-            if device.capabilities & {
-                DeviceCapability.MICROCONTROL_CANDIDATE,
-                DeviceCapability.MICROCONTROL,
-            }:
-                return device.identifier
+            # The existing identity lease also protects a Proxmark opened in
+            # the advanced USB console from a concurrent Tools client.
+            return device.identifier
         return None
 
     def _release_serial_transport(self) -> None:

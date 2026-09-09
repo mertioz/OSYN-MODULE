@@ -18,6 +18,7 @@ from app.microcontrol.models import (
 )
 from app.microcontrol.ownership import PicoTransportCoordinator, PicoTransportMode
 from app.microcontrol.protocol_client import ControllerHandshake, PicoControllerClient
+from app.microcontrol.modules import module_views
 from app.protocols.pico_commands import PicoCommand, validate_buzzer_tone
 from app.runtime.jobs import JobContext
 from app.runtime.models import JobRecord, LogicalResource
@@ -48,6 +49,7 @@ class MicrocontrolService:
         self._reconnections: dict[str, int] = {}
         self._protocol_errors: dict[str, int] = {}
         self._controller_errors: dict[str, dict[str, Any]] = {}
+        self._module_health: dict[str, dict[str, Any]] = {}
         self._lock = threading.RLock()
 
     def snapshot(self) -> dict[str, Any]:
@@ -319,7 +321,7 @@ class MicrocontrolService:
         if device is None:
             raise LookupError(identifier)
         validated = DeviceCapability.MICROCONTROL in device.capabilities
-        controller_ready = DeviceCapability.OSYN_CONTROLLER in device.capabilities
+        controller_ready = device.connected and DeviceCapability.OSYN_CONTROLLER in device.capabilities
         candidate = DeviceCapability.MICROCONTROL_CANDIDATE in device.capabilities
         info = device.metadata.get("microcontrol", {})
         info = info if isinstance(info, dict) else {}
@@ -413,7 +415,7 @@ class MicrocontrolService:
                 "last_controller_error": controller_error or None,
             },
             mode=mode,
-            modules=_controller_modules(mode, controller_capabilities),
+            modules=_controller_modules(mode, controller_capabilities, self.module_health(identifier)),
             hardware_test_supported=(
                 controller_ready and "status_led" in controller_capabilities
             ),
@@ -494,51 +496,24 @@ class MicrocontrolService:
         )
         with self._lock:
             self._controller_errors.pop(identifier, None)
+            self._module_health.pop(identifier, None)
         return updated
 
+    def module_health(self, identifier: str) -> dict[str, Any]:
+        with self._lock:
+            return {key: dict(value) for key, value in self._module_health.get(identifier, {}).items()}
 
-def _controller_modules(
-    mode: str,
-    capabilities: tuple[str, ...] = (),
-) -> tuple[ControllerModuleView, ...]:
-    if mode == "OFFLINE":
-        controller_state = "OFFLINE"
-        controller_detail = "Contrôleur non connecté"
-    elif mode == "OSYN_CONTROLLER_READY":
-        controller_state = "AVAILABLE"
-        controller_detail = "Firmware contrôleur OSYN validé"
-    elif mode == "MICROPYTHON":
-        controller_state = "MAINTENANCE"
-        controller_detail = "MicroPython disponible · firmware OSYN non installé"
-    elif mode == "INCOMPATIBLE":
-        controller_state = "ERROR"
-        controller_detail = "Firmware contrôleur incompatible"
-    elif mode == "ERROR":
-        controller_state = "ERROR"
-        controller_detail = "Handshake contrôleur en échec"
-    elif mode == "CANDIDATE":
-        controller_state = "CANDIDATE"
-        controller_detail = "Validation MicroPython requise"
-    else:
-        controller_state = "DETECTED"
-        controller_detail = "Appareil USB générique"
-    return (
-        ControllerModuleView(
-            "system",
-            "Système / contrôleur",
-            controller_state,
-            controller_detail,
-        ),
-        ControllerModuleView(
-            "status_led",
-            "LED de statut",
-            "AVAILABLE" if "status_led" in capabilities else "UNAVAILABLE",
-            "Intégrée et validée" if "status_led" in capabilities else "Non déclarée",
-        ),
-        ControllerModuleView("cc1101_433", "CC1101 433 MHz", "UNAVAILABLE", "Non installé"),
-        ControllerModuleView("buzzer", "Son tactile", "AVAILABLE" if "buzzer" in capabilities else "UNAVAILABLE",
-                             "Buzzer intégré" if "buzzer" in capabilities else "Non déclaré"),
-        ControllerModuleView("cc1101_868", "CC1101 868/915 MHz", "UNAVAILABLE", "Non installé"),
-        ControllerModuleView("infrared", "Infrarouge", "UNAVAILABLE", "Non installé"),
-        ControllerModuleView("ibutton", "iButton", "UNAVAILABLE", "Non installé"),
-    )
+    def record_module_health(self, identifier: str, module: str, value: dict[str, Any]) -> None:
+        with self._lock:
+            # Bound to currently known devices and the configured module set.
+            if self.devices.get(identifier, require_connected=True) is not None:
+                self._module_health.setdefault(identifier, {})[module] = dict(value)
+            for key in tuple(self._module_health):
+                if self.devices.get(key, require_connected=True) is None:
+                    self._module_health.pop(key, None)
+
+
+def _controller_modules(mode: str, capabilities: tuple[str, ...] = (), health=None) -> tuple[ControllerModuleView, ...]:
+    return tuple(ControllerModuleView(row["id"], row["name"], row["state"], row["detail"],
+                                     {key: value for key, value in row.items() if key not in {"id", "name", "state", "detail"}})
+                 for row in module_views(mode, capabilities, health))

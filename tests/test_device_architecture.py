@@ -20,7 +20,6 @@ from app.runtime.models import JobState
 from app.runtime.service import RuntimeService
 from app.runtime.storage import MemoryStore
 from app.usb.models import USBDevice
-from app.wireless.service import WirelessService
 
 
 def usb_device(**changes):
@@ -279,29 +278,7 @@ class MicrocontrolStateTests(unittest.TestCase):
         self.assertEqual(current["connection"], "USB")
         self.assertEqual(current["firmware"], "OSYN Pico non installé")
         self.assertEqual(modules["cc1101_433"]["state"], "UNAVAILABLE")
-        self.assertEqual(modules["infrared"]["detail"], "Non installé")
-
-
-class WirelessCapabilityTests(unittest.TestCase):
-    def test_unavailable_backends_expose_no_active_actions(self):
-        snapshot = WirelessService(SharedDeviceRegistry()).snapshot()
-
-        self.assertEqual(snapshot["status"], "UNAVAILABLE")
-        self.assertTrue(all(not backend["actions"] for backend in snapshot["backends"]))
-        self.assertFalse(snapshot["safety"]["rolling_code_bypass"])
-
-    def test_backend_actions_appear_only_with_matching_shared_capability(self):
-        registry = SharedDeviceRegistry()
-        registry.replace_usb((usb_device(),))
-        identifier = registry.list()[0].identifier
-        registry.enhance(identifier, capabilities={DeviceCapability.RFID_HF})
-
-        snapshot = WirelessService(registry).snapshot()
-        backend = next(item for item in snapshot["backends"] if item["id"] == "proxmark-hf")
-
-        self.assertTrue(backend["available"])
-        self.assertIn("capture", backend["actions"])
-        self.assertNotIn("replay", backend["actions"])
+        self.assertEqual(modules["ir_rx"]["detail"], "Firmware à mettre à jour")
 
 
 if __name__ == "__main__":

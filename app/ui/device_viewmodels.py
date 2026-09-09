@@ -72,28 +72,6 @@ class MicrocontrolView:
     protocol: Mapping[str, Any]
 
 
-@dataclass(frozen=True, slots=True)
-class WirelessBackendView:
-    identifier: str
-    name: str
-    family: str
-    description: str
-    state: str
-    available: bool
-    device_ids: tuple[str, ...]
-    actions: tuple[str, ...]
-    missing_capabilities: tuple[str, ...]
-
-
-@dataclass(frozen=True, slots=True)
-class WirelessCenterView:
-    status: str
-    backends: tuple[WirelessBackendView, ...]
-    capture_count: int
-    session_count: int
-    safety: Mapping[str, Any]
-
-
 def build_device_center_view(payload: Mapping[str, Any] | None) -> DeviceCenterView:
     root = _mapping(payload)
     devices = []
@@ -163,30 +141,6 @@ def build_microcontrol_view(payload: Mapping[str, Any] | None) -> MicrocontrolVi
         dict(_mapping(root.get("current"))),
         tuple(dict(item) for item in _mappings(root.get("controllers"))),
         dict(_mapping(root.get("protocol"))),
-    )
-
-
-def build_wireless_center_view(payload: Mapping[str, Any] | None) -> WirelessCenterView:
-    root = _mapping(payload)
-    return WirelessCenterView(
-        str(root.get("status") or "UNAVAILABLE").upper(),
-        tuple(
-            WirelessBackendView(
-                str(item.get("id") or "backend"),
-                str(item.get("name") or "Backend"),
-                str(item.get("family") or "Signal"),
-                str(item.get("description") or ""),
-                str(item.get("state") or "UNAVAILABLE").upper(),
-                bool(item.get("available", False)),
-                tuple(str(value) for value in _sequence(item.get("device_ids"))),
-                tuple(str(value) for value in _sequence(item.get("actions"))),
-                tuple(str(value) for value in _sequence(item.get("missing_capabilities"))),
-            )
-            for item in _mappings(root.get("backends"))
-        ),
-        len(_sequence(root.get("captures"))),
-        len(_sequence(root.get("sessions"))),
-        dict(_mapping(root.get("safety"))),
     )
 
 

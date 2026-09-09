@@ -25,7 +25,7 @@ class OSYNUIDataProvider:
         devices_provider: Callable[[], Mapping[str, Any]] | None = None,
         device_files_provider: Callable[[], Mapping[str, Any]] | None = None,
         microcontrol_provider: Callable[[], Mapping[str, Any]] | None = None,
-        wireless_provider: Callable[[], Mapping[str, Any]] | None = None,
+        tools_provider: Callable[[], Mapping[str, Any]] | None = None,
         activity_provider: Callable[[int], tuple[Mapping[str, Any], Mapping[str, Any]]] | None = None,
         monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -40,7 +40,7 @@ class OSYNUIDataProvider:
         self._devices_provider = devices_provider
         self._device_files_provider = device_files_provider
         self._microcontrol_provider = microcontrol_provider
-        self._wireless_provider = wireless_provider
+        self._tools_provider = tools_provider
         self._activity_provider = activity_provider
         self._monotonic = monotonic
         self._cache: dict[str, tuple[float, Mapping[str, Any]]] = {}
@@ -111,8 +111,8 @@ class OSYNUIDataProvider:
             microcontrol_payload=(
                 self._microcontrol_provider() if self._microcontrol_provider is not None else None
             ),
-            wireless_payload=(
-                self._wireless_provider() if self._wireless_provider is not None else None
+            tools_payload=(
+                self._tools_provider() if self._tools_provider is not None else None
             ),
         )
 

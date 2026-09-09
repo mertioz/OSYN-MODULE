@@ -2,7 +2,7 @@
 
 Socle applicatif modulaire de la mallette OSYN. La cible principale est un Raspberry Pi 3 Model A+ sous Raspberry Pi OS Lite 32 bits / Debian 13 (`armv7l`) avec Python 3.13+. Le développement et les tests sans matériel fonctionnent aussi sous Windows.
 
-Le socle conserve une découverte série/USB passive et n'ouvre jamais automatiquement un périphérique. Il fournit une console série générique explicite, un registre partagé d'appareils/capacités, un adaptateur de fichiers MicroPython via `mpremote` uniquement après validation demandée par l'utilisateur, le codec JSONL du futur protocole Pico et un runtime léger. Les déclarations Pico 2 W, Proxmark3, Sub-GHz, infrarouge et iButton n'exécutent aucune commande à la découverte.
+Le socle conserve une découverte série/USB passive et n'ouvre jamais automatiquement un périphérique. Il fournit une console série générique explicite, un registre partagé d'appareils/capacités, un adaptateur de fichiers MicroPython via `mpremote` après validation explicite, le protocole JSONL Pico et un runtime léger. Outils unifie désormais les captures RFID, iButton, infrarouges et Sub-GHz ; voir [le guide du workspace](docs/tools-workspace.md). Les déclarations Pico 2 W, Proxmark3, Sub-GHz, infrarouge et iButton n'exécutent aucune commande à la découverte.
 
 ## Architecture
 
@@ -53,9 +53,8 @@ app/
     controller.py         actions Microcontrol consommables par l'UI
     protocol_client.py    handshake et requêtes corrélées osyn-pico
     ownership.py          propriété exclusive controller/maintenance/console
-  wireless/
-    models.py             backends, sessions/captures et gating des actions signal
-    service.py            projection des capacités partagées vers Wireless
+  captures/               format commun, analyse, bibliothèque et import/export
+  tools/                  services de capture, adaptateurs Pico et Proxmark
   network/
     command.py            subprocess bornés, environnement propre et secrets stdin
     networkmanager.py     Wi-Fi/LAN via l'API NetworkManager exposée par nmcli
@@ -82,9 +81,10 @@ app/
     network_screen.py     Centre réseau tactile Wi-Fi, Bluetooth et LAN
     network_viewmodels.py adaptation testable des états réseau
     rounded.py            éléments ttk arrondis légers et réutilisables
-    usb_screen.py         Appareils et console série avancée
+    usb_screen.py         diagnostic USB et console série avancée
     usb_viewmodels.py     adaptation testable des détails USB
-    device_screens.py     Microcontrol, Wireless et navigation Plus
+    device_screens.py     modules Pico et navigation Plus
+    tools_screen.py       outils de capture et bibliothèque
     device_viewmodels.py  projections du registre partagé
     toasts.py             notifications appareil bornées et sans focus
     window.py             fenêtre, navigation et boucle Tk
@@ -119,7 +119,7 @@ Les cinq placeholders sont désactivés par défaut. Pico et Proxmark suivent un
 port découvert -> profil correspondant -> candidat UNKNOWN -> futur handshake -> AVAILABLE
 ```
 
-Ce sprint s'arrête à l'étape candidat. Un port correspondant ne devient donc jamais `AVAILABLE`. Sans candidat, un module activé reste `UNAVAILABLE`. Sub-GHz, infrarouge et iButton conservent leur comportement précédent.
+Les placeholders de diagnostic restent à l’étape candidat. Les services Pico et Outils exigent une validation explicite avant toute opération. Sans candidat, un module activé reste `UNAVAILABLE`. Sub-GHz, infrarouge et iButton conservent leur comportement précédent.
 
 ## Découverte matérielle
 
@@ -154,7 +154,7 @@ python -m app.main ui
 
 ## Interface tactile
 
-L'interface 1024x600 utilise Tkinter/ttk et un thème OSYN sur mesure, sans moteur web, Qt, animation ni dépendance graphique Python supplémentaire. Le Home sombre est l'écran par défaut. Pour préserver de grandes cibles tactiles, le dock principal contient **Files**, **Python**, **Network**, **Appareils** et **Plus**; Plus ouvre les vraies sections **Wireless**, **Microcontrol** et **Settings**. Le logo OSYN ramène toujours au Home.
+L'interface 1024x600 utilise Tkinter/ttk et un thème OSYN sur mesure, sans moteur web, Qt, animation ni dépendance graphique Python supplémentaire. Le Home sombre est l'écran par défaut. Pour préserver de grandes cibles tactiles, le dock principal contient **Fichiers**, **Python**, **Réseau**, **Outils** et **Plus** ; Plus ouvre **Contrôleur Pico**, **USB** et **Réglages**. Le logo OSYN ramène toujours au Home.
 
 La surface par défaut suit un principe débutant d'abord : une action principale claire, des états lisibles et peu de contrôles. Les identifiants USB, paramètres série, limites de processus, détails de protocole et diagnostics restent accessibles dans **Détails**, **Avancé** ou **Diagnostics**. Ils ne sont pas supprimés.
 
@@ -207,11 +207,11 @@ Cette commande est un instantané rapide et n'initie jamais de scan. La liste de
 
 Les réseaux 802.1X nécessitant certificats/identité et WEP sont refusés clairement dans cette première version plutôt que d'être configurés partiellement.
 
-## Appareils et registre partagé
+## USB et registre partagé
 
-**Appareils** remplace le Centre USB comme vue humaine de tout matériel connecté. La couche Linux continue de lire passivement `/sys/bus/usb/devices`, `/sys/class/tty`, `/sys/class/block` et `/proc/self/mountinfo`. Après l'inventaire initial, un unique `udevadm monitor --udev --property` écoute USB, TTY et block; les rafales sont débouncées avant une nouvelle lecture sysfs. Il n'y a ni `lsusb` périodique, ni ouverture automatique de port, ni scan récursif.
+**Plus → USB** conserve les fonctions de diagnostic, console et transfert de l’ancien écran Appareils. **Outils** devient la destination principale de lecture et d’analyse. La couche Linux continue de lire passivement `/sys/bus/usb/devices`, `/sys/class/tty`, `/sys/class/block` et `/proc/self/mountinfo`. Après l'inventaire initial, un unique `udevadm monitor --udev --property` écoute USB, TTY et block; les rafales sont débouncées avant une nouvelle lecture sysfs. Il n'y a ni `lsusb` périodique, ni ouverture automatique de port, ni scan récursif.
 
-Le registre partagé donne à chaque appareil une identité stable fondée d'abord sur le numéro de série, sinon sur VID/PID et la topologie physique. Un changement de `/dev/ttyACM0` vers `/dev/ttyACM1` ne crée donc pas un nouveau contrôleur. Appareils, Files, Microcontrol et Wireless lisent le même objet et sa même révision. Les anciennes métadonnées expertes — VID/PID, fabricant, produit, série, classes, interfaces, drivers, sysfs, nœuds, stockage et montages — restent sous **Détails**.
+Le registre partagé donne à chaque appareil une identité stable fondée d'abord sur le numéro de série, sinon sur VID/PID et la topologie physique. Un changement de `/dev/ttyACM0` vers `/dev/ttyACM1` ne crée donc pas un nouveau contrôleur. USB, Files, Contrôleur Pico et Outils lisent le même objet et sa même révision. Les anciennes métadonnées expertes — VID/PID, fabricant, produit, série, classes, interfaces, drivers, sysfs, nœuds, stockage et montages — restent sous **Détails**.
 
 Les actions viennent exclusivement des capacités détectées. Un volume monté reçoit **Ouvrir**; un appareil série reçoit **Console série**; un Pico validé peut recevoir fichiers, Python et exécution explicite; un matériel non pris en charge conserve **Détails** seulement. La console série existante reste disponible comme outil avancé et conserve ses limites de 256 enregistrements/64 Kio.
 
@@ -228,19 +228,15 @@ L'adaptateur distant lance `mpremote` avec un argv structuré, `shell=False`, en
 
 Linux CDC ACM peut retourner `EPROTO` lorsque `mpremote` a fini l'opération puis tente seulement de désactiver RTS/DTR pendant `transport_serial.close()`. OSYN ne normalise que cette signature de traceback précise et uniquement avec une preuve d'opération propre à la commande. Les listes/probes/exécutions utilisent un marqueur corrélé; une exécution avec traceback reste un échec; un upload anomal est relu sur le Pico et vérifié par taille + CRC32. L'anomalie normalisée reste visible comme warning `MPREMOTE_CLEANUP_EPROTO`. Timeout, permission, disparition, commande distante et transfert non vérifié restent des échecs.
 
-## Microcontrol
+## Contrôleur Pico et Outils
 
-Microcontrol présente le Pico comme un contrôleur d'appliance, pas comme un éditeur MicroPython généraliste. La vue principale montre connexion, firmware contrôleur, santé et modules. Système/contrôleur est distingué des futurs CC1101 433, CC1101 868/915, IR et iButton, tous affichés **non installés** tant qu'aucun pilote et matériel ne sont validés. Test matériel et Redémarrer restent désactivés avant firmware OSYN compatible.
+La page Pico expose les modules V1 configurés sous forme de lignes tactiles avec Détails : LED, buzzer GP22, IR RX GP13, IR TX GP14, iButton GP15 et CC1101 SPI0 GP16–21. La configuration, le support du firmware et la santé mesurée sont distincts. Les modules passifs ne sont jamais déclarés physiquement détectés par leur seule configuration.
 
-Un Pico seulement visible comme USB générique est **détecté**; un profil correspondant produit un **candidat**. La validation MicroPython, le système de fichiers distant, les transferts, Appareils/console série, le port courant, VID/PID et les diagnostics se trouvent sous **Maintenance / Développeur**. Le port reste un endpoint remplaçable, jamais l'identité. La surface versionnée du firmware OSYN réutilise le codec `osyn-pico` existant; aucune commande ni disponibilité de module n'est inventée avant handshake du vrai contrôleur.
+Le firmware 1.2.0 conserve les commandes système, LED et buzzer 1.1.0 et ajoute les lectures/émissions bornées du matériel V1. Les opérations sont exécutées par des jobs avec propriété exclusive du transport. Un firmware plus ancien ou du matériel manquant produit un état indisponible sans bloquer la navigation.
 
-Le firmware contrôleur v1 est versionné sous `firmware/pico_controller/`. Il implémente les commandes `system.*` de base et `led.get/set/blink`, sans eval/exec arbitraire. L'hôte distingue OFFLINE, candidat USB, maintenance MicroPython, contrôleur OSYN prêt et erreur/incompatibilité. Le détail de l'architecture, du transport exclusif et du déploiement prudent est dans [docs/pico-controller-firmware.md](docs/pico-controller-firmware.md).
+Outils contient RFID/NFC, iButton, Infrarouge, Sub-GHz et Captures enregistrées. Les captures utilisent un schéma commun, une bibliothèque SQLite locale, l’import/export, la comparaison et des analyses propres à chaque technologie. Les données techniques restent dans Détails. Le Proxmark est distinct du Pico. Aucun outil n’écrit automatiquement une carte ou un token ; tout envoi pris en charge est explicitement confirmé.
 
-## Wireless
-
-Wireless est un centre de signaux distinct de Network. Son registre de backends couvre Proxmark3 LF/HF (dont 13,56 MHz), CC1101 433 MHz, CC1101 868/915 MHz et IR. Chaque backend décrit ses capacités, sessions/captures futures et actions autorisées. Sans pilote et capacité validés, l'état reste indisponible et aucun bouton actif n'est montré.
-
-Les actions de transmission, replay, émulation ou écriture ne sont jamais génériques. Elles devront être supportées simultanément par le backend, le matériel et le protocole, rester des actions utilisateur explicites et refuser les contenus protégés, rolling codes, contournements d'authentification ou d'accès.
+Les commandes, limites, dépendances facultatives, formats et étapes de validation physique sont décrits dans [docs/tools-workspace.md](docs/tools-workspace.md). La page Signaux radio et ses routes sont supprimées ; les diagnostics utiles sont accessibles dans les outils et les modules Pico.
 
 ## Python Runner local
 
@@ -292,7 +288,7 @@ Les ressources logiques `pico`, `proxmark`, `subghz`, `infrared` et `ibutton` so
 
 Le bus d'événements et ses abonnements sont thread-safe et bornés. SQLite conserve par défaut l'historique dans `data/osyn.db`, avec un schéma versionné et des rétentions configurables. Les jobs ne sont écrits qu'à leur état terminal; les événements de progression restent en mémoire afin d'éviter des écritures répétées sur la microSD. `MemoryStore` fournit le même contrat sans fichier pour les tests.
 
-Pour l'interface, l'activité récente des jobs/événements vient directement des buffers mémoire : le rafraîchissement rapide n'interroge plus SQLite. Les métadonnées stables sont mises en cache, la santé système et le réseau ont des TTL lents distincts, et une invalidation immédiate n'a lieu qu'après action utilisateur. Un diff de snapshot limite le rendu à la section modifiée; Home met à jour ses textes dynamiques sans reconstruire son fond, et Network/Appareils ne recréent pas leurs cartes sur une simple progression.
+Pour l'interface, l'activité récente des jobs/événements vient directement des buffers mémoire : le rafraîchissement rapide n'interroge plus SQLite. Les métadonnées stables sont mises en cache, la santé système et le réseau ont des TTL lents distincts, et une invalidation immédiate n'a lieu qu'après action utilisateur. Un diff de snapshot limite le rendu à la section modifiée; Home met à jour ses textes dynamiques sans reconstruire son fond, et Network/USB ne recréent pas leurs cartes sur une simple progression.
 
 ## Budget Raspberry Pi 3 A+
 

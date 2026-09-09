@@ -8,6 +8,7 @@ from app.microcontrol.models import microcontrol_ui_state
 from app.ui.components import Card, DetailsDialog, ScrollableFrame, StatusBadge, clear_children
 from app.ui.viewmodels import UISnapshot
 from app.ui.sound import UI_TONE_HZ, UI_TONE_MS
+from app.ui.tools_viewmodels import module_sections
 
 
 class MicrocontrolScreen(ttk.Frame):
@@ -40,20 +41,17 @@ class MicrocontrolScreen(ttk.Frame):
         self._message.grid(row=0, column=0, sticky="ew", pady=(0, 8))
         self._scroll = ScrollableFrame(self)
         self._scroll.grid(row=1, column=0, sticky="nsew")
-        self._card = Card(self._scroll.content, padding=(20, 14))
+        self._card = Card(self._scroll.content, padding=(16, 10))
         self._card.grid(row=0, column=0, sticky="nsew")
         self._scroll.content.columnconfigure(0, weight=1)
         self._card.columnconfigure(0, weight=1)
-        ttk.Label(self._card, text="CONTRÔLEUR", style="CardMeta.TLabel").grid(
-            row=0, column=0, sticky="w"
-        )
         self._name = ttk.Label(
             self._card,
             text="Raspberry Pi Pico 2 W",
             style="CardTitle.TLabel",
-            font=("TkDefaultFont", 20, "bold"),
+            font=("TkDefaultFont", 18, "bold"),
         )
-        self._name.grid(row=1, column=0, sticky="w", pady=(9, 3))
+        self._name.grid(row=1, column=0, sticky="w", pady=(0, 2))
         self._badge = StatusBadge(self._card, "UNAVAILABLE", "HORS LIGNE")
         self._badge.grid(row=1, column=1, sticky="e")
         self._summary = ttk.Label(
@@ -62,14 +60,14 @@ class MicrocontrolScreen(ttk.Frame):
             justify="left",
             wraplength=780,
         )
-        self._summary.grid(row=2, column=0, columnspan=2, sticky="w", pady=(6, 8))
+        self._summary.grid(row=2, column=0, columnspan=2, sticky="w", pady=(2, 3))
         ttk.Label(self._card, text="MODULES", style="CardMeta.TLabel").grid(
             row=3, column=0, columnspan=2, sticky="w", pady=(5, 5)
         )
         self._modules = ttk.Frame(self._card, style="Surface.TFrame")
         self._modules.grid(row=4, column=0, columnspan=2, sticky="ew")
         self._actions = ttk.Frame(self._card, style="Surface.TFrame")
-        self._actions.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(14, 0))
+        self._actions.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(8, 0))
         self._advanced = ttk.Frame(
             self._card,
             style="Surface.TFrame",
@@ -109,7 +107,7 @@ class MicrocontrolScreen(ttk.Frame):
         self._selected_device_id = identifier
         if str(self._current.get("device_id") or "") == identifier:
             return
-        self._message.configure(text="Contrôleur sélectionné depuis Appareils")
+        self._message.configure(text="Contrôleur sélectionné depuis USB")
 
     def _show_current(self, current: Mapping[str, object]) -> None:
         name = str(current.get("name") or "Raspberry Pi Pico 2 W")
@@ -131,34 +129,16 @@ class MicrocontrolScreen(ttk.Frame):
         can_reconnect = "reconnect" in capabilities
         clear_children(self._modules)
         for index, raw_module in enumerate(_mapping_sequence(current.get("modules"))):
-            if raw_module.get("id") not in {"system", "status_led", "buzzer"}:
-                continue  # All modules remain available in Details.
-            name = str(raw_module.get("name") or "Module")
-            module_state = str(raw_module.get("state") or "UNAVAILABLE").upper()
-            detail = str(raw_module.get("detail") or "")
-            ttk.Label(
-                self._modules,
-                text=f"• {name}",
-                style="Body.TLabel",
-            ).grid(row=index, column=0, sticky="w", pady=1)
-            visual_state = (
-                "AVAILABLE"
-                if module_state in {"AVAILABLE", "READY"}
-                else "UNKNOWN"
-                if module_state in {"MAINTENANCE", "CANDIDATE", "DETECTED"}
-                else "UNAVAILABLE"
-            )
-            StatusBadge(
-                self._modules,
-                visual_state,
-                _module_state_label(module_state),
-            ).grid(row=index, column=1, sticky="e", padx=(12, 6), pady=1)
-            ttk.Label(
-                self._modules,
-                text=detail,
-                style="Muted.TLabel",
-            ).grid(row=index, column=2, sticky="w", pady=1)
-        self._modules.columnconfigure(2, weight=1)
+            if raw_module.get("id") == "system":
+                continue
+            row = index - 1
+            self._modules.columnconfigure(row % 2, weight=1, uniform="pico-modules")
+            ttk.Button(self._modules,
+                       text=f"{raw_module.get('name', 'Module')}  ·  {raw_module.get('detail') if raw_module.get('firmware_supported') else 'Configuré'}",
+                       style="Touch.TButton",
+                       padding=(9, 3),
+                       command=lambda module=dict(raw_module): self._show_module(module)).grid(
+                           row=row // 2, column=row % 2, sticky="ew", padx=(0, 7), pady=(0, 5))
         clear_children(self._actions)
         identifier = str(current.get("device_id") or "")
         ui_state = microcontrol_ui_state(current, advanced=self._advanced_open)
@@ -253,7 +233,7 @@ class MicrocontrolScreen(ttk.Frame):
                 )
             )
         if identifier:
-            buttons.append(("Appareils / console", lambda: self.open_device(identifier)))
+            buttons.append(("USB / console", lambda: self.open_device(identifier)))
         buttons.append(("Diagnostics développeur", self._show_diagnostics))
         for index, (label, command) in enumerate(buttons):
             column = index % 4
@@ -350,6 +330,10 @@ class MicrocontrolScreen(ttk.Frame):
         except Exception as exc:
             self._message.configure(text=f"Redémarrage impossible · {exc}")
 
+    def _show_module(self, module) -> None:
+        DetailsDialog.show(self, module.get("name", "Module Pico"),
+                           "Câblage configuré et capacités du firmware", module_sections(module))
+
     def _show_details(self) -> None:
         module_rows = tuple(
             (
@@ -399,72 +383,13 @@ class MicrocontrolScreen(ttk.Frame):
         )
 
 
-class WirelessScreen(ttk.Frame):
-    def __init__(self, parent) -> None:
-        super().__init__(parent, style="Root.TFrame", padding=(20, 8, 20, 12))
-        self.columnconfigure(0, weight=1)
-        self.rowconfigure(1, weight=1)
-        ttk.Label(
-            self,
-            text="Centre de signaux · uniquement pour vos équipements ou ceux que vous êtes autorisé à tester",
-            style="ScreenMeta.TLabel",
-        ).grid(row=0, column=0, sticky="ew", pady=(0, 7))
-        self._scroll = ScrollableFrame(self)
-        self._scroll.grid(row=1, column=0, sticky="nsew")
-        self._key: tuple[object, ...] | None = None
-
-    def render(self, snapshot: UISnapshot) -> None:
-        key = tuple(
-            (item.identifier, item.state, item.actions, item.device_ids)
-            for item in snapshot.wireless.backends
-        )
-        if key == self._key:
-            return
-        self._key = key
-        clear_children(self._scroll.content)
-        for index, backend in enumerate(snapshot.wireless.backends):
-            card = Card(self._scroll.content, padding=(16, 12))
-            card.grid(
-                row=index // 2,
-                column=index % 2,
-                sticky="nsew",
-                padx=(0, 5) if index % 2 == 0 else (5, 0),
-                pady=(0, 8),
-            )
-            self._scroll.content.columnconfigure(index % 2, weight=1, uniform="wireless")
-            card.columnconfigure(0, weight=1)
-            ttk.Label(card, text=backend.family.upper(), style="CardMeta.TLabel").grid(
-                row=0, column=0, sticky="w"
-            )
-            ttk.Label(card, text=backend.name, style="CardTitle.TLabel").grid(
-                row=1, column=0, sticky="w", pady=(5, 0)
-            )
-            StatusBadge(card, backend.state).grid(row=0, column=1, rowspan=2, sticky="e")
-            ttk.Label(
-                card,
-                text=backend.description,
-                style="Body.TLabel",
-                wraplength=390,
-                justify="left",
-            ).grid(row=2, column=0, columnspan=2, sticky="w", pady=(8, 7))
-            availability = (
-                "Actions : " + " · ".join(backend.actions)
-                if backend.available and backend.actions
-                else "Module indisponible · branchez un module compatible pour activer ses fonctions."
-            )
-            ttk.Label(card, text=availability, style="Muted.TLabel", wraplength=390).grid(
-                row=3, column=0, columnspan=2, sticky="w"
-            )
-        self._scroll.refresh_input_bindings()
-
-
 class MoreScreen(ttk.Frame):
     def __init__(self, parent, navigate: Callable[[str], None]) -> None:
         super().__init__(parent, style="Root.TFrame", padding=(28, 22))
         self.columnconfigure((0, 1, 2), weight=1, uniform="more")
         self.rowconfigure(0, weight=1)
         items = (
-            ("Signaux radio", "Modules radio, infrarouge et autres signaux.", "wireless"),
+            ("USB", "Connexions, fichiers et console série.", "usb"),
             ("Contrôleur Pico", "Connexion du Pico, tests et son tactile.", "microcontrol"),
             ("Réglages", "Apparence, horloge et son tactile.", "settings"),
         )

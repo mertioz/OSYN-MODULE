@@ -66,3 +66,10 @@ proxmark = false
 subghz = false
 infrared = false
 ibutton = false
+[tools]
+# Defaults: ~/.local/share/osyn/captures.sqlite and a discovered proxmark3 client.
+# library_path = "/home/osyn/.local/share/osyn/captures.sqlite"
+# proxmark_executable = "/home/osyn/.local/share/osyn-proxmark3/client/proxmark3"
+# Enable only for an authorized local RF setup. Fixed 433.92 MHz OOK,
+# -10 dBm nominal, <=100 ms per send and >=10 s between sends.
+allow_subghz_transmit = false

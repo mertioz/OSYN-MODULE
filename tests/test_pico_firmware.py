@@ -90,15 +90,15 @@ class PicoFirmwareProtocolTests(unittest.TestCase):
         self.assertEqual(response.payload, {"status": "ok", "sequence": 7})
         self.assertIsNone(post_action)
 
-    def test_info_health_and_capabilities_declare_only_builtins(self):
+    def test_info_health_and_capabilities_declare_only_implemented_v1_hardware(self):
         _request, info, _post = self.request("system.get_info")
         _request, health, _post = self.request("system.get_health")
         _request, capabilities, _post = self.request("system.get_capabilities")
 
         self.assertEqual(info.payload["controller"], "osyn-pico")
-        self.assertEqual(info.payload["firmware_version"], "1.1.0")
+        self.assertEqual(info.payload["firmware_version"], "1.2.0")
         self.assertEqual(health.payload["cpu_frequency_hz"], 150_000_000)
-        self.assertEqual(capabilities.payload["capabilities"], ["system", "status_led", "buzzer"])
+        self.assertEqual(capabilities.payload["capabilities"], list(PICO_V1_CAPABILITIES))
         self.assertNotIn("cc1101", capabilities.payload["capabilities"])
 
     def test_led_get_set_and_blink_are_bounded(self):

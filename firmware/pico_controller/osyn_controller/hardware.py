@@ -24,6 +24,7 @@ class PicoHardware:
         self._buzzer_pwm = None
         self.started_ms = self.time.ticks_ms()
         self.led = self.machine.Pin("LED", self.machine.Pin.OUT)
+        self._tools = None
 
     @classmethod
     def create(cls):
@@ -48,6 +49,7 @@ class PicoHardware:
             "platform": str(getattr(implementation, "name", "micropython")),
             "micropython_version": ".".join(str(value) for value in version[:3]),
             "device_id": self._device_id(),
+            "hardware_profile": "osyn-v1",
         }
 
     def get_health(self):
@@ -82,7 +84,17 @@ class PicoHardware:
 
     def reboot(self):
         self.buzzer_stop()
+        if self._tools is not None:
+            self._tools.stop()
         self.machine.reset()
+
+    def tool_command(self, command, payload):
+        # Imports and GPIO setup are lazy; a faulty optional module cannot break
+        # the existing system/LED/buzzer handshake or appliance startup.
+        if self._tools is None:
+            from .tool_dispatch import ToolHardware
+            self._tools = ToolHardware(self.machine, self.time)
+        return self._tools.dispatch(command, payload)
 
     def buzzer_stop(self):
         pwm = self._buzzer_pwm

@@ -1,0 +1,104 @@
+"""Explicit, verified update of an existing OSYN Pico controller.
+
+Run on the Pi after pulling main, with osyn-ui.service stopped. The command
+refuses a foreign main.py and overwrites only known OSYN controller files.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from app.configuration import OSYNConfig
+from app.devices.filesystems import MpremoteFilesystem
+from app.microcontrol.ownership import PicoTransportCoordinator, PicoTransportMode
+from app.microcontrol.protocol_client import PicoControllerClient
+from app.runtime.service import RuntimeService
+from app.runtime.storage import MemoryStore
+from app.usb.service import USBService
+
+SOURCE = Path(__file__).resolve().parents[1] / "firmware/pico_controller"
+
+
+def deploy(device, adapter, backup_root, *, source=SOURCE, apply=False):
+    root = adapter.list(device, "/")
+    if root.truncated:
+        raise RuntimeError("Inventaire Pico tronqué : interrompre la maintenance")
+    paths = {entry.path for entry in root.entries}
+    if "/main.py" not in paths or "/osyn_controller" not in paths:
+        raise RuntimeError("Installation OSYN existante requise")
+    backup_root.mkdir(parents=True, exist_ok=False)
+    main_backup = backup_root / "main.py"
+    adapter.download(device, "/main.py", main_backup)
+    if "OSYN PICO CONTROLLER" not in main_backup.read_text(encoding="utf-8"):
+        raise RuntimeError("main.py ne porte pas le marqueur OSYN : aucun fichier remplacé")
+    listing = adapter.list(device, "/osyn_controller")
+    if listing.truncated:
+        raise RuntimeError("Inventaire firmware tronqué")
+    remote_files = {entry.path for entry in listing.entries}
+    managed = [*sorted((source / "osyn_controller").glob("*.py")), source / "main.py"]
+    module_backup = backup_root / "osyn_controller"
+    module_backup.mkdir()
+    for file in managed:
+        relative = file.relative_to(source)
+        remote = "/" + relative.as_posix()
+        if remote in remote_files:
+            adapter.download(device, remote, backup_root / relative)
+    plan = {"backup": str(backup_root), "managed_files": [file.relative_to(source).as_posix() for file in managed],
+            "untouched": sorted(paths - {"/main.py", "/osyn_controller"}) + sorted(remote_files - {"/" + file.relative_to(source).as_posix() for file in managed})}
+    (backup_root / "manifest.json").write_text(json.dumps(plan, indent=2), encoding="utf-8")
+    if not apply:
+        return {**plan, "applied": False}
+    verification = backup_root / "verified"
+    verification.mkdir()
+    for file in managed:
+        relative = file.relative_to(source)
+        remote = "/" + relative.as_posix()
+        adapter.upload(device, file, remote)
+        reread = verification / relative
+        reread.parent.mkdir(parents=True, exist_ok=True)
+        adapter.download(device, remote, reread)
+        if file.read_bytes() != reread.read_bytes():
+            raise RuntimeError(f"Vérification firmware échouée : {relative}; sauvegarde : {backup_root}")
+    return {**plan, "applied": True, "verified_files": len(managed)}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--apply", action="store_true")
+    args = parser.parse_args()
+    runtime = RuntimeService(OSYNConfig().runtime, store=MemoryStore())
+    ownership = PicoTransportCoordinator()
+    usb = USBService(runtime, transport_ownership=ownership)
+    try:
+        usb.refresh_now()
+        candidates = [item for item in usb.devices.list() if item.endpoints.get("serial") and
+                      ("pico" in item.name.casefold() or "micropython" in (item.manufacturer or "").casefold())]
+        if len(candidates) != 1:
+            raise RuntimeError("Un seul Pico connecté est requis pour cette maintenance")
+        device = candidates[0]
+        adapter = MpremoteFilesystem()
+        backup = SOURCE.parents[1] / "data" / ("pico-backup-" + datetime.now().strftime("%Y%m%d-%H%M%S"))
+        with ownership.reserve(device.identifier, "firmware-deploy", PicoTransportMode.MAINTENANCE):
+            result = deploy(device, adapter, backup, apply=args.apply)
+            adapter.reset_runtime(device)
+        time.sleep(1)
+        handshake = PicoControllerClient().handshake(device)
+        print(json.dumps({**result, "firmware": handshake.info.get("firmware_version"),
+                          "capabilities": handshake.capabilities}, ensure_ascii=False))
+        return 0
+    except Exception as error:
+        print(f"Déploiement interrompu : {error}", file=sys.stderr)
+        return 1
+    finally:
+        usb.close()
+        runtime.close()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

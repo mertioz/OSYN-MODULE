@@ -151,15 +151,19 @@ class DeviceCommandRunner:
         context: JobContext | None = None,
         *,
         check: bool = True,
+        input_text: str | None = None,
+        cwd: str | None = None,
     ) -> CommandResult:
         if not argv or any(not isinstance(value, str) or not value for value in argv):
             raise ValueError("argv appareil invalide")
+        if input_text is not None and (not isinstance(input_text, str) or len(input_text.encode("utf-8")) > 512):
+            raise ValueError("entrée appareil trop volumineuse")
         environment = os.environ.copy()
         environment.update({"LC_ALL": "C", "LANG": "C"})
         try:
             process = self._popen_factory(
                 list(argv),
-                stdin=subprocess.DEVNULL,
+                stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
@@ -167,6 +171,7 @@ class DeviceCommandRunner:
                 errors="replace",
                 shell=False,
                 env=environment,
+                **({"cwd": cwd} if cwd is not None else {}),
             )
         except FileNotFoundError as exc:
             raise DeviceOperationError(
@@ -193,6 +198,12 @@ class DeviceCommandRunner:
         stdout_thread.start()
         stderr_thread.start()
         try:
+            if input_text is not None:
+                try:
+                    process.stdin.write(input_text)
+                    process.stdin.close()
+                except (BrokenPipeError, OSError):
+                    pass  # Parse the bounded error response below.
             while True:
                 if context is not None:
                     context.check_cancelled()

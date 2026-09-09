@@ -1,0 +1,252 @@
+from __future__ import annotations
+
+import re
+import shutil
+import tempfile
+import time
+import importlib.util
+from dataclasses import replace
+from pathlib import Path
+
+from app.captures.analysis import analyze, sector_blocks
+from app.captures.models import Capture, ToolKind
+from app.devices.filesystems import DeviceCommandRunner
+from app.devices.models import DeviceCapability
+from app.microcontrol.ownership import PicoTransportMode
+from app.tools.keys import COMMON_KEYS, parse_keys
+from app.tools.models import ToolError
+from app.tools.proxmark_legacy import LegacyProxmarkClient
+
+ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+
+
+def clean_output(text: str) -> str:
+    return ANSI.sub("", text)[-65536:]
+
+
+def parse_card(output: str) -> dict:
+    text = clean_output(output)
+    uid = re.search(r"\bUID\s*:\s*((?:[0-9A-Fa-f]{2}[ \t]*){4,10})", text)
+    if uid:
+        uid_value = re.sub(r"\s", "", uid.group(1)).upper()
+        if len(uid_value) not in {8, 14, 20}:
+            raise ToolError("PARSE_ERROR", "Identifiant de carte invalide")
+        sak = re.search(r"\bSAK\s*:\s*([0-9A-Fa-f]{2})\b", text)
+        atqa = re.search(r"\bATQA\s*:\s*([0-9A-Fa-f]{2})\s*([0-9A-Fa-f]{2})", text)
+        sak_value = int(sak.group(1), 16) if sak else None
+        # SAK is indicative, not proof that a card is genuine or cloneable.
+        blocks = {0x09: 20, 0x08: 64, 0x18: 256}.get(sak_value)
+        return {"uid": uid_value, "technology": "MIFARE Classic (probable)" if blocks else "ISO 14443-A",
+                "sak": f"{sak_value:02X}" if sak_value is not None else None,
+                "atqa": "".join(atqa.groups()).upper() if atqa else None, "block_count": blocks}
+    em = re.search(r"EM\s*410(?:0|x)\s+(?:ID\s*[:=]?\s*)?([0-9A-Fa-f]{10})\b", text, re.I)
+    if em:
+        return {"uid": em.group(1).upper(), "technology": "EM410x", "block_count": None}
+    raise ToolError("NO_CARD", "Aucune carte reconnue · rapprochez-la de l’antenne")
+
+
+def parse_key_table(output: str, sector_count: int) -> dict[int, tuple[str | None, str | None]]:
+    found = {}
+    for line in clean_output(output).splitlines():
+        row = re.search(r"\b(\d{1,3})\s*\|\s*(\d{1,3})\s*\|\s*([0-9A-Fa-f]{12}|-{12})\s*\|\s*([01])\s*\|\s*([0-9A-Fa-f]{12}|-{12})\s*\|\s*([01])", line)
+        if row:
+            sector, trailer, a, a_ok, b, b_ok = row.groups()
+            number = int(sector)
+            if not 0 <= number < sector_count or int(trailer) != sector_blocks(number).stop - 1:
+                raise ToolError("PARSE_ERROR", "Table des secteurs Proxmark incohérente")
+            found[number] = (a.upper() if a_ok == "1" and a != "------------" else None,
+                             b.upper() if b_ok == "1" and b != "------------" else None)
+    if not found:
+        raise ToolError("PARSE_ERROR", "Résultats d’authentification Proxmark non reconnus")
+    return found
+
+
+def parse_block(output: str, number: int) -> str | None:
+    for line in clean_output(output).splitlines():
+        row = re.search(r"\b(\d{1,3})\s*\|\s*((?:[0-9A-Fa-f]{2}\s+){15}[0-9A-Fa-f]{2})(?:\s*\||\s*$)", line)
+        if row and int(row.group(1)) == number:
+            return re.sub(r"\s", "", row.group(2)).upper()
+    text = clean_output(output).casefold()
+    if any(word in text for word in ("auth error", "authentication failed", "failed to read", "card select failed")):
+        return None
+    raise ToolError("PARSE_ERROR", "Réponse de lecture Proxmark non reconnue")
+
+
+def client_path(configured: str | None = None) -> str | None:
+    if configured:
+        path = Path(configured).expanduser()
+        return str(path) if path.is_file() else shutil.which(configured)
+    system = shutil.which("proxmark3")
+    if system:
+        return system
+    local = Path.home() / ".local/share/osyn-proxmark3/client/proxmark3"
+    return str(local) if local.is_file() else None
+
+
+class ProxmarkAdapter:
+    """RRG client adapter. No generic command, shell, attack or write surface."""
+
+    def __init__(self, devices, ownership, *, executable=None, runner=None, legacy=None, monotonic=time.monotonic):
+        self.devices = devices
+        self.ownership = ownership
+        self.executable = client_path(executable)
+        self.runner = runner or DeviceCommandRunner(timeout=20, max_output=65536)
+        self.monotonic = monotonic
+        self.legacy = legacy or LegacyProxmarkClient()
+        self._legacy_available = legacy is not None or importlib.util.find_spec("serial") is not None
+        self._legacy_identity = None
+
+    @staticmethod
+    def _identity(device):
+        return (device.identifier, tuple(device.endpoints.get("serial", ()))) if device else None
+
+    def _candidate(self):
+        return next((item for item in self.devices.list() if item.connected and item.endpoints.get("serial")
+                     and (DeviceCapability.PROXMARK_CANDIDATE in item.capabilities or
+                          "proxmark" in (item.name + " " + (item.manufacturer or "") + " " + (item.product or "")).casefold())), None)
+
+    def status(self, _kind=ToolKind.RFID):
+        device = self._candidate()
+        if not device:
+            self._legacy_identity = None
+        historical = device is not None and self._identity(device) == self._legacy_identity
+        available = bool(device and (self.executable or self._legacy_available))
+        return {"available": available, "state": "CANDIDATE" if available else "UNAVAILABLE",
+                "message": "Présentez une carte à l’antenne HF" if available else
+                "Client Proxmark3 non installé" if device else "Branchez le Proxmark3 en USB au Raspberry Pi",
+                "can_transmit": False, "device_id": device.identifier if device else None, "lf_available": not historical,
+                "diagnostics": {"client": "Protocole historique 2016 vérifié" if historical else self.executable or "Protocole historique disponible",
+                                "connection": "USB du Pi · séparé du Pico"}}
+
+    def _require(self):
+        device = self._candidate()
+        if not (self.executable or self._legacy_available) or device is None:
+            raise ToolError("PROXMARK_UNAVAILABLE", self.status()["message"])
+        return device
+
+    def _command(self, device, command, context):
+        # Only internal, constant commands and strictly validated hex/integers
+        # reach this method. Send key-bearing commands over stdin, never argv.
+        current = self.devices.get(device.identifier, require_connected=True)
+        if current is None or current.endpoints != device.endpoints:
+            raise ToolError("DEVICE_DISCONNECTED", "Proxmark déconnecté ou port modifié")
+        context.check_cancelled()
+        with tempfile.TemporaryDirectory(prefix="osyn-pm3-") as directory:
+            result = self.runner.run((self.executable, "-p", current.endpoints["serial"][0], "--incognito", "-f"),
+                                     context, input_text=command + "\nquit\n", cwd=directory, check=False)
+        context.check_cancelled()
+        text = clean_output(result.stdout + "\n" + result.stderr)
+        if any(word in text.casefold() for word in ("offline", "unknown command", "invalid command", "firmware mismatch", "client/firmware mismatch", "cannot open", "not found on serial")):
+            raise ToolError("PROXMARK_INCOMPATIBLE", "Proxmark indisponible ou client/firmware incompatible")
+        if result.returncode:
+            raise ToolError("PROXMARK_FAILED", "La commande Proxmark a échoué")
+        return text
+
+    def capture(self, kind, context, *, band="hf"):
+        if band not in {"hf", "lf"}:
+            raise ToolError("INVALID_BAND", "Choisissez HF/NFC ou LF 125 kHz")
+        device = self._require()
+        with self.ownership.reserve(device.identifier, context.job_id, PicoTransportMode.CONTROLLER):
+            context.progress(1, 3, "Vérification du Proxmark3…")
+            historical = self._identity(device) == self._legacy_identity
+            if not historical and self._legacy_available:
+                try:
+                    self.legacy.version(device, context)
+                    historical = True
+                    self._legacy_identity = self._identity(device)
+                except ToolError:
+                    if not self.executable:
+                        raise
+            if not historical:
+                version = self._command(device, "hw version", context)
+                if not re.search(r"(?im)^.*(?:ARM|OS)\s*:\s*.*(?:Iceman|RRG)", version):
+                    raise ToolError("PROXMARK_INCOMPATIBLE", "Firmware RRG/Iceman compatible non confirmé")
+            context.progress(2, 3, "Lecture de la carte…")
+            if historical:
+                if band != "hf":
+                    raise ToolError("UNSUPPORTED", "Ce firmware historique est intégré pour HF / MIFARE uniquement")
+                card = self.legacy.detect(device, context)
+            else:
+                card = parse_card(self._command(device, "hf 14a reader" if band == "hf" else "lf em 410x reader", context))
+        raw = {"uid": card["uid"]}
+        if card["block_count"]:
+            raw["blocks"] = [None] * card["block_count"]
+        protocol = "MIFARE Classic" if card["block_count"] else card["technology"]
+        return analyze(Capture(ToolKind.RFID, protocol, raw, title=card["technology"], decoded=card,
+                               hardware={"backend": "proxmark3-legacy" if historical else "proxmark3-rrg", "device": device.name, "band": band}))
+
+    def read_classic(self, capture, context, keys=COMMON_KEYS, *, on_partial=None):
+        if capture.kind is not ToolKind.RFID or capture.protocol != "MIFARE Classic" or capture.hardware.get("backend") not in {"proxmark3-rrg", "proxmark3-legacy"}:
+            raise ToolError("UNSUPPORTED", "Détectez d’abord une carte MIFARE Classic avec ce Proxmark")
+        keys = parse_keys("\n".join(keys))
+        count = capture.decoded.get("block_count")
+        if type(count) is not int or count not in {20, 64, 128, 256}:
+            raise ToolError("INVALID_CARD", "Taille de carte non prise en charge")
+        sectors = {20: 5, 64: 16, 128: 32, 256: 40}[count]
+        size_option = {20: "--mini", 64: "--1k", 128: "--2k", 256: "--4k"}[count]
+        device = self._require()
+        if capture.hardware.get("backend") == "proxmark3-legacy":
+            from app.tools.proxmark_legacy import read_classic_legacy
+            with self.ownership.reserve(device.identifier, context.job_id, PicoTransportMode.CONTROLLER):
+                # Revalidate the actual device even when reopening an imported capture.
+                self.legacy.version(device, context)
+                return read_classic_legacy(self.legacy, device, capture, context, keys, on_partial=on_partial)
+        deadline = self.monotonic() + 120
+        known = {}
+        blocks = list(capture.raw.get("blocks", [None] * count))
+        bounded = False
+        def partial():
+            statuses = [{"sector": sector, "a": bool(known[sector][0]) if sector in known else None,
+                         "b": bool(known[sector][1]) if sector in known else None} for sector in range(sectors)]
+            return analyze(replace(capture, raw={"uid": capture.raw["uid"], "blocks": blocks, "keys_redacted": True},
+                                   decoded={**capture.decoded, "keys": statuses, "bounded_stop": bounded}))
+        def check_uid():
+            if parse_card(self._command(device, "hf 14a reader", context))["uid"] != capture.decoded.get("uid"):
+                raise ToolError("CARD_CHANGED", "La carte a changé · détectez-la à nouveau")
+        try:
+            with self.ownership.reserve(device.identifier, context.job_id, PicoTransportMode.CONTROLLER):
+                check_uid()
+                for index, key in enumerate(keys):
+                    context.check_cancelled()
+                    if self.monotonic() >= deadline:
+                        bounded = True
+                        break
+                    context.progress(index, len(keys) + sectors, f"Clé {index + 1}/{len(keys)} · test borné")
+                    table = parse_key_table(self._command(device, f"hf mf chk {size_option} -k {key}", context), sectors)
+                    for sector, pair in table.items():
+                        previous = known.get(sector, (None, None))
+                        known[sector] = (previous[0] or pair[0], previous[1] or pair[1])
+                    if on_partial:
+                        on_partial(partial())
+                    if len(known) == sectors and all(a and b for a, b in known.values()):
+                        break
+                for sector in range(sectors):
+                    context.check_cancelled()
+                    if self.monotonic() >= deadline:
+                        bounded = True
+                        break
+                    pair = known.get(sector, (None, None))
+                    if not any(pair):
+                        continue
+                    check_uid()
+                    context.progress(len(keys) + sector, len(keys) + sectors, f"Lecture secteur {sector + 1}/{sectors}")
+                    for block in sector_blocks(sector):
+                        if blocks[block] is not None:
+                            continue
+                        if self.monotonic() >= deadline:
+                            bounded = True
+                            break
+                        for slot, key in zip(("a", "b"), pair):
+                            if key is None:
+                                continue
+                            value = parse_block(self._command(device, f"hf mf rdbl --blk {block} -{slot} -k {key}", context), block)
+                            if value is not None:
+                                # Do not persist authentication material from trailers.
+                                blocks[block] = "0" * 12 + value[12:20] + "0" * 12 if block == sector_blocks(sector).stop - 1 else value
+                                break
+                    check_uid()
+                    if on_partial:
+                        on_partial(partial())
+            return partial()
+        finally:
+            known.clear()  # Dictionaries/keys never appear in runtime persistence.

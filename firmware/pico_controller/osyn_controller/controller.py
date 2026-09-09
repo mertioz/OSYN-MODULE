@@ -19,6 +19,9 @@ class PicoController:
     def dispatch(self, request):
         command = request["command"]
         payload = request["payload"]
+        if command in ("ir.capture", "ir.transmit", "ibutton.read", "subghz.check",
+                       "subghz.capture", "subghz.transmit", "tools.stop"):
+            return self.hardware.tool_command(command, payload), None
         if command == BUZZER_TONE:
             _require_keys(payload, ("frequency_hz", "duration_ms"), ())
             frequency = payload["frequency_hz"]

@@ -20,7 +20,8 @@ from app.ui.appliance_screens import (
 )
 from app.runtime.events import EventBus, EventSubscription
 from app.ui.controller import RefreshController, diff_snapshots
-from app.ui.device_screens import MicrocontrolScreen, MoreScreen, WirelessScreen
+from app.ui.device_screens import MicrocontrolScreen, MoreScreen
+from app.ui.tools_screen import ToolsScreen
 from app.ui.design import (
     DOCK_GAP,
     DOCK_HEIGHT,
@@ -51,9 +52,9 @@ SCREEN_TITLES = {
     ScreenId.FILES: "Fichiers",
     ScreenId.PYTHON: "Python",
     ScreenId.NETWORK: "Réseau",
-    ScreenId.WIRELESS: "Signaux radio",
+    ScreenId.TOOLS: "Outils",
     ScreenId.MICROCONTROL: "Contrôleur Pico",
-    ScreenId.DEVICES: "Appareils",
+    ScreenId.USB: "USB",
     ScreenId.SETTINGS: "Réglages",
     ScreenId.MORE: "Plus",
 }
@@ -63,9 +64,9 @@ SCREEN_DESCRIPTIONS = {
     ScreenId.FILES: "Parcourez vos dossiers et les fichiers de vos appareils.",
     ScreenId.PYTHON: "Écrivez un script, puis lancez-le pour voir son résultat.",
     ScreenId.NETWORK: "Connectez le Wi-Fi, le Bluetooth ou un câble réseau.",
-    ScreenId.WIRELESS: "Retrouvez les modules radio et leurs fonctions disponibles.",
+    ScreenId.TOOLS: "Lisez vos équipements et retrouvez vos captures.",
     ScreenId.MICROCONTROL: "Connectez le Pico pour utiliser les commandes et le son tactile.",
-    ScreenId.DEVICES: "Choisissez un appareil USB pour voir ses actions.",
+    ScreenId.USB: "Connexions USB, fichiers et console série.",
     ScreenId.SETTINGS: "Personnalisez l’écran, l’horloge et le son tactile.",
     ScreenId.MORE: "Autres outils et réglages de votre OSYN.",
 }
@@ -85,6 +86,7 @@ class OSYNWindow:
         usb_actions: USBActionController | None = None,
         device_actions: DeviceActionController | None = None,
         microcontrol_actions: MicrocontrolActionController | None = None,
+        tools_actions=None,
         event_bus: EventBus | None = None,
         settings_store: UISettingsStore | None = None,
         ui_settings: UISettings | None = None,
@@ -99,6 +101,7 @@ class OSYNWindow:
         self.usb_actions = usb_actions
         self.device_actions = device_actions
         self.microcontrol_actions = microcontrol_actions
+        self.tools_actions = tools_actions
         self.refresh_ms = refresh_ms
         self.settings_store = settings_store or UISettingsStore()
         self.settings = ui_settings or self.settings_store.load()
@@ -217,9 +220,10 @@ class OSYNWindow:
             ScreenId.FILES: files,
             ScreenId.PYTHON: python,
             ScreenId.NETWORK: network,
-            ScreenId.WIRELESS: WirelessScreen(container),
+            ScreenId.TOOLS: ToolsScreen(container, self.tools_actions, request_refresh=self._request_action_refresh,
+                                        open_pico=lambda: self._select_screen(ScreenId.MICROCONTROL)),
             ScreenId.MICROCONTROL: microcontrol,
-            ScreenId.DEVICES: devices,
+            ScreenId.USB: devices,
             ScreenId.SETTINGS: settings,
             ScreenId.MORE: MoreScreen(container, self._select_screen),
         }
@@ -287,7 +291,7 @@ class OSYNWindow:
                 panel.grid_remove()
         for identifier, button in self._nav_buttons.items():
             secondary = selected in {
-                ScreenId.WIRELESS,
+                ScreenId.USB,
                 ScreenId.MICROCONTROL,
                 ScreenId.SETTINGS,
             }
@@ -327,10 +331,10 @@ class OSYNWindow:
         self._select_screen(ScreenId.MICROCONTROL)
 
     def _open_device(self, identifier: str) -> None:
-        screen = self._screens[ScreenId.DEVICES]
+        screen = self._screens[ScreenId.USB]
         if isinstance(screen, USBScreen):
             screen.open_device(identifier)
-        self._select_screen(ScreenId.DEVICES)
+        self._select_screen(ScreenId.USB)
         self._request_action_refresh()
 
     def _request_action_refresh(self) -> bool:
@@ -420,9 +424,9 @@ class OSYNWindow:
             ScreenId.FILES: ("device_files", "jobs"),
             ScreenId.PYTHON: (),
             ScreenId.NETWORK: ("network", "jobs"),
-            ScreenId.WIRELESS: ("wireless",),
+            ScreenId.TOOLS: ("tools",),
             ScreenId.MICROCONTROL: ("microcontrol", "jobs", "device_files"),
-            ScreenId.DEVICES: ("devices", "usb", "jobs"),
+            ScreenId.USB: ("devices", "usb", "jobs"),
             ScreenId.SETTINGS: ("microcontrol",),
             ScreenId.MORE: (),
         }

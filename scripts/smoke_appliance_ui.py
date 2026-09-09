@@ -24,7 +24,10 @@ from app.ui.data import OSYNUIDataProvider
 from app.ui.navigation import ScreenId
 from app.ui.preferences import UISettingsStore
 from app.ui.window import OSYNWindow
-from app.wireless.service import WirelessService
+from app.tools.service import ToolsService
+from app.tools.pico import PicoToolAdapter
+from app.tools.proxmark import ProxmarkAdapter
+from app.captures.store import CaptureStore
 
 
 def main():
@@ -44,19 +47,22 @@ def main():
     runtime = RuntimeService(config.runtime, store=MemoryStore())
     devices = SharedDeviceRegistry()
     micro = MicrocontrolService(runtime, devices)
+    temporary = tempfile.TemporaryDirectory()
+    tools = ToolsService(runtime, PicoToolAdapter(micro), ProxmarkAdapter(devices, micro.transport_ownership),
+                         store=CaptureStore(Path(temporary.name) / "captures.sqlite"))
     provider = OSYNUIDataProvider(OSYNApplication(config), runtime,
                                  microcontrol_provider=micro.snapshot,
-                                 wireless_provider=WirelessService(devices).snapshot)
+                                 tools_provider=tools.snapshot)
     controller = RefreshController(provider.load)
     results, errors = [], []
     with tempfile.TemporaryDirectory() as directory:
-        window = OSYNWindow(controller, appliance=args.appliance,
+        window = OSYNWindow(controller, appliance=args.appliance, tools_actions=tools,
                             settings_store=UISettingsStore(Path(directory) / 'settings.json'))
         if capture:
             window.root.attributes('-topmost', True)
         window.root.report_callback_exception = lambda *exc: errors.append(str(exc[1]))
         screens = iter((screen, section) for screen in ScreenId
-                       for section in (('wifi', 'bluetooth', 'lan') if screen is ScreenId.NETWORK else (None,)))
+                       for section in (('wifi', 'bluetooth', 'lan') if screen is ScreenId.NETWORK else ('home', 'rfid', 'ibutton', 'infrared', 'subghz', 'library') if screen is ScreenId.TOOLS else (None,)))
         def check():
             screen = window.navigation.current
             window.root.update_idletasks()
@@ -75,7 +81,7 @@ def main():
                             'fullscreen': bool(window.root.attributes('-fullscreen'))})
             if capture:
                 x, y = window.root.winfo_rootx(), window.root.winfo_rooty()
-                capture(bbox=(x, y, x + width, y + height)).save(args.screenshots / f'{screen.value}.png')
+                capture(bbox=(x, y, x + width, y + height)).save(args.screenshots / f'{screen.value}-{getattr(panel, "_view", "main")}.png')
             window.root.after(50, advance)
         def advance():
             try:
@@ -85,7 +91,10 @@ def main():
                 return
             window._select_screen(screen)
             if section:
-                window._screens[screen].select_section(section)
+                if screen is ScreenId.TOOLS:
+                    window._screens[screen].select(section)
+                else:
+                    window._screens[screen].select_section(section)
             window.root.after(350, check)
         window.root.after(700, advance)
         start = time.monotonic()
@@ -95,6 +104,7 @@ def main():
             controller.close()
             window.python_runner.close()
             runtime.close()
+            temporary.cleanup()
         print(json.dumps({'screens': results, 'errors': errors,
                           'elapsed_seconds': round(time.monotonic() - start, 2)}, ensure_ascii=False))
     return 1 if errors else 0

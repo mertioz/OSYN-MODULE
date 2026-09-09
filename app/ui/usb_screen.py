@@ -40,7 +40,7 @@ CAPABILITY_LABELS = {
 }
 
 
-class DevicesScreen(ttk.Frame):
+class USBScreen(ttk.Frame):
     """Beginner-first device center with the existing serial console in details."""
 
     def __init__(
@@ -293,7 +293,7 @@ class DevicesScreen(ttk.Frame):
         controls = ttk.Frame(panel, style="Root.TFrame")
         controls.grid(row=0, column=0, sticky="ew", pady=(0, 6))
         ttk.Button(
-            controls, text="← Appareils", style="Touch.TButton", command=self._back_to_devices
+            controls, text="← USB", style="Touch.TButton", command=self._back_to_devices
         ).pack(side="left", padx=(0, 6))
         self._port = ttk.Combobox(controls, state="readonly", width=18)
         self._port.pack(side="left", padx=3, ipady=5)
@@ -469,10 +469,6 @@ class DevicesScreen(ttk.Frame):
                 self.request_refresh()
         except Exception as exc:
             self._message.configure(text=f"Échec · {exc}")
-
-
-# Public compatibility for existing imports; the visible section is Appareils.
-USBScreen = DevicesScreen
 
 
 def _mappings(value: object) -> tuple[Mapping[str, object], ...]:

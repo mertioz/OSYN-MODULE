@@ -739,46 +739,6 @@ class PlaceholderScreen(ttk.Frame):
         return
 
 
-class WirelessScreen(ttk.Frame):
-    def __init__(self, parent, on_open_network: Callable[[str], None]) -> None:
-        super().__init__(parent, style="Root.TFrame", padding=(26, 18))
-        self.on_open_network = on_open_network
-        self.columnconfigure((0, 1), weight=1, uniform="wireless")
-        self.rowconfigure(0, weight=1)
-        self._wifi_status = self._status_card(
-            0, "WI-FI", "NetworkManager", lambda: self.on_open_network("wifi")
-        )
-        self._bluetooth_status = self._status_card(
-            1, "BLUETOOTH", "BlueZ", lambda: self.on_open_network("bluetooth")
-        )
-
-    def _status_card(
-        self, column: int, title: str, backend: str, command: Callable[[], None]
-    ) -> StatusBadge:
-        card = Card(self, padding=(24, 22))
-        card.grid(row=0, column=column, sticky="nsew", padx=(0, 7) if column == 0 else (7, 0))
-        card.columnconfigure(0, weight=1)
-        ttk.Label(card, text=title, style="CardMeta.TLabel").grid(row=0, column=0, sticky="w")
-        ttk.Label(card, text=backend, style="CardTitle.TLabel", font=("TkDefaultFont", 19, "bold")).grid(
-            row=1, column=0, sticky="w", pady=(13, 7)
-        )
-        badge = StatusBadge(card)
-        badge.grid(row=2, column=0, sticky="w")
-        ttk.Label(
-            card, text="Piloté par le Centre réseau OSYN existant.",
-            style="Body.TLabel", wraplength=330,
-        ).grid(row=3, column=0, sticky="w", pady=(18, 12))
-        ttk.Button(card, text="Open Network Center", style="Accent.TButton", command=command).grid(
-            row=4, column=0, sticky="w"
-        )
-        return badge
-
-    def render(self, snapshot: UISnapshot) -> None:
-        wifi_status = "AVAILABLE" if snapshot.network.wifi_available else "UNAVAILABLE"
-        bluetooth_status = "AVAILABLE" if snapshot.network.bluetooth.available else "UNAVAILABLE"
-        self._wifi_status.set_status(wifi_status)
-        self._bluetooth_status.set_status(bluetooth_status)
-
 
 class SettingsScreen(ttk.Frame):
     def __init__(
