@@ -19,7 +19,7 @@ from app.ui.components import (
     StatusBadge,
     clear_children,
 )
-from app.ui.design import THEME_PALETTES, ThemePalette, theme_palette
+from app.ui.design import THEME_PALETTES, ThemePalette, theme_palette, status_visual
 from app.ui.device_viewmodels import DeviceDirectoryView, DeviceFileEntryView, DeviceSourceView
 from app.ui.preferences import BUILTIN_WALLPAPERS, UISettings
 from app.ui.viewmodels import UISnapshot
@@ -39,7 +39,6 @@ class HomeScreen(ttk.Frame):
         super().__init__(parent, style="Root.TFrame")
         self.settings = settings
         self._snapshot: UISnapshot | None = None
-        self._pending_device_id: str | None = None
         self._wallpaper_image: tk.PhotoImage | None = None
         self._wallpaper_key = ""
         self._failed_wallpaper_key = ""
@@ -72,7 +71,7 @@ class HomeScreen(ttk.Frame):
             )
             self.canvas.itemconfigure(
                 self._dynamic_ids["status"],
-                text=f"CORE  {runtime}     NETWORK  {network}",
+                text=f"SYSTÈME  {status_visual(runtime).label}     RÉSEAU  {status_visual(network).label}",
             )
             self.canvas.itemconfigure(
                 self._dynamic_ids["simulation"],
@@ -121,7 +120,7 @@ class HomeScreen(ttk.Frame):
             text=f"{device_name} · {connected} appareil(s) · opérations locales prêtes",
             anchor="nw", fill=palette.muted, font=("TkDefaultFont", 10),
         )
-        status_text = f"CORE  {runtime}     NETWORK  {network}"
+        status_text = f"SYSTÈME  {status_visual(runtime).label}     RÉSEAU  {status_visual(network).label}"
         self._dynamic_ids["status"] = self.canvas.create_text(
             72, 242, text=status_text, anchor="nw", fill=palette.muted,
             font=("TkDefaultFont", 9, "bold"),

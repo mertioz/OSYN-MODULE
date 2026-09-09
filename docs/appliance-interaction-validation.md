@@ -85,7 +85,7 @@ inconnus ni à `boot.py`. Une réparation des fichiers gérés s'effectue avec :
 
 ```console
 sudo python3 scripts/provision_raspberry_pi.py repair --yes
-labwc --reconfigure
+LABWC_PID=$(pgrep -u "$(id -u)" -x labwc) labwc --reconfigure
 systemctl --user restart osyn-ui.service
 ```
 
