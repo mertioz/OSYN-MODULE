@@ -18,13 +18,18 @@ PACKET_SIZE = 544
 
 
 class LegacyProxmarkClient:
-    def __init__(self, transport_factory=None, *, monotonic=time.monotonic):
+    def __init__(self, transport_factory=None, *, monotonic=time.monotonic, device_resolver=None):
         self.transport_factory = transport_factory or (lambda device: SerialTransport(device.endpoints["serial"][0], timeout=0.1))
         self.monotonic = monotonic
+        self.device_resolver = device_resolver
 
     def _exchange(self, device, context, command, args=(0, 0, 0), data=b""):
         if command not in {0x0107, 0x0385, 0x0620}:
             raise ToolError("UNSUPPORTED", "Commande historique non autorisée")
+        if self.device_resolver is not None:
+            current = self.device_resolver(device)
+            if current is None or current.endpoints != device.endpoints:
+                raise ToolError("DEVICE_DISCONNECTED", "Proxmark déconnecté ou port modifié")
         request = HEADER.pack(command, *args) + data.ljust(512, b"\0")
         transport = self.transport_factory(device)
         buffer = bytearray()

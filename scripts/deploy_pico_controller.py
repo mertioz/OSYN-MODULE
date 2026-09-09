@@ -9,13 +9,14 @@ import argparse
 import json
 import sys
 import time
+import zlib
 from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.configuration import OSYNConfig
-from app.devices.filesystems import MpremoteFilesystem, DeviceOperationError
+from app.devices.filesystems import MpremoteFilesystem, DeviceOperationError, TransferResult
 from app.microcontrol.ownership import PicoTransportCoordinator, PicoTransportMode
 from app.microcontrol.protocol_client import PicoControllerClient
 from app.runtime.service import RuntimeService
@@ -23,6 +24,39 @@ from app.runtime.storage import MemoryStore
 from app.usb.service import USBService
 
 SOURCE = Path(__file__).resolve().parents[1] / "firmware/pico_controller"
+
+
+class FirmwareFilesystem(MpremoteFilesystem):
+    """Read firmware as bounded hex, avoiding mpremote's fragile repr parser.
+
+    The appliance's normal Files adapter is untouched. Size and CRC guard the
+    backup; deployment additionally compares every byte with the local source.
+    """
+    def download(self, device, remote_path, local_path, context=None):
+        if local_path.exists() or not local_path.parent.is_dir():
+            raise DeviceOperationError("LOCAL_TARGET_INVALID", "destination de sauvegarde non disponible")
+        marker = self._success_marker("READ")
+        code = ("import binascii\n"
+                f"f=open({remote_path!r},'rb')\nn=0\nc=0\nprint('{marker}')\n"
+                "while True:\n b=f.read(128)\n if not b: break\n n+=len(b)\n"
+                " if n>16384: raise ValueError('firmware file too large')\n"
+                " c=binascii.crc32(b,c)\n print(binascii.hexlify(b).decode())\n"
+                f"f.close()\nprint('{marker}_END:%d:%d'%(n,c&0xffffffff))")
+        result = self._run_mpremote(self._command(device, "exec", code), context,
+                                    evidence=lambda value: marker + "_END:" in value.stdout)
+        lines = result.stdout.splitlines()
+        try:
+            start = lines.index(marker)
+            end = next(index for index in range(start + 1, len(lines)) if lines[index].startswith(marker + "_END:"))
+            data = bytes.fromhex("".join(lines[start + 1:end]))
+            _, length, crc = lines[end].split(":")
+            if len(data) > 16384 or len(data) != int(length) or zlib.crc32(data) & 0xffffffff != int(crc):
+                raise ValueError("checksum")
+        except (ValueError, StopIteration) as error:
+            raise DeviceOperationError("DOWNLOAD_UNVERIFIED", "sauvegarde firmware non vérifiée") from error
+        with local_path.open("xb") as stream:
+            stream.write(data)
+        return TransferResult(len(data), result.warnings)
 
 
 def transfer(adapter, operation, *args):
@@ -98,7 +132,7 @@ def main():
         if len(candidates) != 1:
             raise RuntimeError("Un seul Pico connecté est requis pour cette maintenance")
         device = candidates[0]
-        adapter = MpremoteFilesystem()
+        adapter = FirmwareFilesystem()
         backup = SOURCE.parents[1] / "data" / ("pico-backup-" + datetime.now().strftime("%Y%m%d-%H%M%S"))
         with ownership.reserve(device.identifier, "firmware-deploy", PicoTransportMode.MAINTENANCE):
             result = deploy(device, adapter, backup, apply=args.apply)

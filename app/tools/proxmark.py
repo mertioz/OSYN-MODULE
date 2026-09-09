@@ -92,7 +92,7 @@ class ProxmarkAdapter:
         self.executable = client_path(executable)
         self.runner = runner or DeviceCommandRunner(timeout=20, max_output=65536)
         self.monotonic = monotonic
-        self.legacy = legacy or LegacyProxmarkClient()
+        self.legacy = legacy or LegacyProxmarkClient(device_resolver=lambda device: self.devices.get(device.identifier, require_connected=True))
         self._legacy_available = legacy is not None or importlib.util.find_spec("serial") is not None
         self._legacy_identity = None
 

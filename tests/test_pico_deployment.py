@@ -3,7 +3,10 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from scripts.deploy_pico_controller import deploy
+from scripts.deploy_pico_controller import deploy, transfer, FirmwareFilesystem
+from app.devices.filesystems import DeviceOperationError, CommandResult
+import zlib
+from unittest.mock import Mock, patch
 
 
 class Filesystem:
@@ -25,6 +28,41 @@ class Filesystem:
 
 
 class DeploymentTests(unittest.TestCase):
+    def test_hex_firmware_backup_requires_size_crc_and_complete_markers(self):
+        marker = "OSYN_MPREMOTE_READ_fixed"
+        data = b'"""OSYN firmware"""\nvalue = 1\n'
+        output = f"{marker}\n{data.hex()}\n{marker}_END:{len(data)}:{zlib.crc32(data)}\n"
+        runner = Mock()
+        runner.run.return_value = CommandResult((), 0, output, "")
+        adapter = FirmwareFilesystem(runner, marker_factory=lambda: "fixed")
+        device = SimpleNamespace(endpoints={"serial": ("COM10",)})
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "backup.py"
+            adapter.download(device, "/main.py", target)
+            self.assertEqual(target.read_bytes(), data)
+            for bad in (output.replace(f":{zlib.crc32(data)}", ":0"), output.replace("_END", "_MISSING")):
+                runner.run.return_value = CommandResult((), 0, bad, "")
+                with self.assertRaises(DeviceOperationError):
+                    adapter.download(device, "/main.py", Path(directory) / "invalid.py")
+                self.assertFalse((Path(directory) / "invalid.py").exists())
+
+    def test_transient_transfer_retry_does_not_accept_a_partial_download(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "download"
+            adapter = Mock()
+            attempts = []
+            def download(device, remote, local):
+                attempts.append(local.exists())
+                if len(attempts) == 1:
+                    local.write_bytes(b"partial")
+                    raise DeviceOperationError("COMMAND_FAILED", "fixture")
+                local.write_bytes(b"complete")
+            adapter.download.side_effect = download
+            with patch("scripts.deploy_pico_controller.time.sleep"):
+                transfer(adapter, "download", None, "/main.py", target)
+            self.assertEqual(attempts, [False, False])
+            self.assertEqual(target.read_bytes(), b"complete")
+
     def test_backup_marker_guard_and_readback_preserve_foreign_files(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

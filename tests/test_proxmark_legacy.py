@@ -81,6 +81,14 @@ class LegacyTests(unittest.TestCase):
         self.assertEqual(error.exception.code, "PROXMARK_TIMEOUT")
         self.assertFalse(transport.is_open)
 
+    def test_registry_disconnect_refuses_to_open_stale_endpoint(self):
+        factory = Mock()
+        client = LegacyProxmarkClient(factory, device_resolver=lambda device: None)
+        with self.assertRaises(ToolError) as caught:
+            client.detect(self.device, self.context)
+        self.assertEqual(caught.exception.code, "DEVICE_DISCONNECTED")
+        factory.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
