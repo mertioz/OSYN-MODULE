@@ -36,11 +36,11 @@ class FirmwareFilesystem(MpremoteFilesystem):
         if local_path.exists() or not local_path.parent.is_dir():
             raise DeviceOperationError("LOCAL_TARGET_INVALID", "destination de sauvegarde non disponible")
         marker = self._success_marker("READ")
-        code = ("import binascii\n"
-                f"f=open({remote_path!r},'rb')\nn=0\nc=0\nprint('{marker}')\n"
+        code = ("import binascii,time\n"
+                f"f=open({remote_path!r},'rb')\nn=0\nc=0\nprint('{marker}')\ntime.sleep_ms(25)\n"
                 "while True:\n b=f.read(128)\n if not b: break\n n+=len(b)\n"
                 " if n>16384: raise ValueError('firmware file too large')\n"
-                " c=binascii.crc32(b,c)\n print(binascii.hexlify(b).decode())\n"
+                " c=binascii.crc32(b,c)\n print(binascii.hexlify(b).decode())\n time.sleep_ms(25)\n"
                 f"f.close()\nprint('{marker}_END:%d:%d'%(n,c&0xffffffff))")
         result = self._run_mpremote(self._command(device, "exec", code), context,
                                     evidence=lambda value: marker + "_END:" in value.stdout)
@@ -65,7 +65,8 @@ def transfer(adapter, operation, *args):
         try:
             return getattr(adapter, operation)(*args)
         except DeviceOperationError as error:
-            if error.code not in {"COMMAND_FAILED", "COMMAND_TIMEOUT", "DEVICE_DISCONNECTED"} or attempt:
+            retryable = error.code in {"COMMAND_FAILED", "COMMAND_TIMEOUT", "DEVICE_DISCONNECTED"} or (operation == "download" and error.code == "DOWNLOAD_UNVERIFIED")
+            if not retryable or attempt:
                 raise
             if operation == "download":
                 # This target was allocated in our new backup directory; never
