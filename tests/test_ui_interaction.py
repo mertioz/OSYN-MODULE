@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from tkinter import ttk
 from unittest.mock import Mock
+from types import SimpleNamespace
 
 from app.ui.controller import RefreshController
 from app.ui.navigation import ScreenId
@@ -12,6 +13,8 @@ from app.ui.preferences import UISettings, UISettingsStore, normalize_settings
 from app.ui.sound import TouchFeedbackBindings
 from app.ui.viewmodels import build_ui_snapshot
 from app.ui.window import OSYNWindow, SCREEN_DESCRIPTIONS
+from app.ui.device_screens import MicrocontrolScreen
+from app.ui.appliance_screens import SettingsScreen
 from tests.test_ui_viewmodels import sample_payloads
 
 
@@ -81,6 +84,30 @@ class ApplianceInteractionTests(unittest.TestCase):
         self.assertTrue(normalize_settings({}).ui_sounds)
         self.assertTrue(normalize_settings({'ui_sounds': 'false'}).ui_sounds)
         self.assertFalse(normalize_settings({'ui_sounds': False}).ui_sounds)
+
+    def test_async_sound_error_is_visible_even_when_controller_state_is_unchanged(self):
+        screen = MicrocontrolScreen.__new__(MicrocontrolScreen)
+        screen._selected_device_id = None
+        screen._render_key = ()
+        screen._sound_job_id = 'sound-job'
+        screen._message = Mock()
+        screen._show_current = Mock()
+        snapshot = SimpleNamespace(microcontrol=SimpleNamespace(controllers=(), current={}), jobs=(
+            SimpleNamespace(identifier='sound-job', state='FAILED', error='CONTROLLER_UNAVAILABLE', visual=None),))
+        screen.render(snapshot)
+        screen._show_current.assert_not_called()
+        self.assertIn('CONTROLLER_UNAVAILABLE', screen._message.configure.call_args.kwargs['text'])
+
+    def test_settings_distinguish_enabled_sound_from_ready_hardware(self):
+        screen = SettingsScreen.__new__(SettingsScreen)
+        screen.settings = UISettings()
+        screen._sound_status = Mock()
+        for current, expected in (({'connected': True}, 'En attente'),
+                                  ({'controller_ready': True, 'capabilities': ['buzzer']}, 'prêt'),
+                                  ({'controller_ready': True, 'capabilities': []}, 'mise à jour'),
+                                  ({}, 'branchez')):
+            screen.render(SimpleNamespace(microcontrol=SimpleNamespace(current=current)))
+            self.assertIn(expected, screen._sound_status.configure.call_args.kwargs['text'])
 
     def test_all_screens_render_and_appliance_survives_notifications(self):
         snapshot = build_ui_snapshot(**dict(zip(

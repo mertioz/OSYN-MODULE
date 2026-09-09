@@ -423,7 +423,7 @@ class OSYNWindow:
             ScreenId.WIRELESS: ("wireless",),
             ScreenId.MICROCONTROL: ("microcontrol", "jobs", "device_files"),
             ScreenId.DEVICES: ("devices", "usb", "jobs"),
-            ScreenId.SETTINGS: (),
+            ScreenId.SETTINGS: ("microcontrol",),
             ScreenId.MORE: (),
         }
         fields = relevant[self.navigation.current]

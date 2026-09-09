@@ -792,6 +792,7 @@ class SettingsScreen(ttk.Frame):
         self.settings = settings
         self.on_change = on_change
         self.on_open_network = on_open_network
+        self._sound_controller: dict = {}
         self.columnconfigure((0, 1), weight=1, uniform="settings")
         self.rowconfigure(0, weight=1)
         self._theme_buttons: dict[str, ttk.Button] = {}
@@ -803,8 +804,23 @@ class SettingsScreen(ttk.Frame):
         self._message.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(8, 0))
         self._sync_buttons()
 
-    def render(self, _snapshot: UISnapshot) -> None:
-        return
+    def render(self, snapshot: UISnapshot) -> None:
+        self._sound_controller = dict(snapshot.microcontrol.current)
+        self._update_sound_status()
+
+    def _update_sound_status(self) -> None:
+        current = self._sound_controller
+        if not self.settings.ui_sounds:
+            text = "Son désactivé dans vos préférences."
+        elif current.get("controller_ready") and "buzzer" in current.get("capabilities", ()):
+            text = "Pico connecté · son tactile prêt."
+        elif current.get("controller_ready"):
+            text = "Firmware Pico sans buzzer · mise à jour requise."
+        elif current.get("connected"):
+            text = "En attente : Plus → Contrôleur Pico → Connecter."
+        else:
+            text = "Son indisponible · branchez le Pico."
+        self._sound_status.configure(text=text)
 
     def _build_appearance(self) -> None:
         card = Card(self, padding=(20, 10))
@@ -869,10 +885,11 @@ class SettingsScreen(ttk.Frame):
         ttk.Separator(card, style="OSYN.TSeparator").grid(
             row=4, column=0, columnspan=2, sticky="ew", pady=8
         )
-        ttk.Label(
+        self._sound_status = ttk.Label(
             card, text="Son disponible après connexion du Pico.",
             style="Muted.TLabel", wraplength=380,
-        ).grid(row=6, column=0, columnspan=2, sticky="w", pady=(5, 8))
+        )
+        self._sound_status.grid(row=6, column=0, columnspan=2, sticky="w", pady=(5, 8))
         ttk.Button(
             card, text="Ouvrir le Wi-Fi", style="Accent.TButton",
             command=lambda: self.on_open_network("wifi"),
@@ -907,6 +924,7 @@ class SettingsScreen(ttk.Frame):
         self._sync_buttons()
 
     def _sync_buttons(self) -> None:
+        self._update_sound_status()
         self._sound_button.configure(
             text="Son tactile : activé ✓" if self.settings.ui_sounds else "Son tactile : désactivé",
             style="Active.Touch.TButton" if self.settings.ui_sounds else "Touch.TButton",

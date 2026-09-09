@@ -135,6 +135,18 @@ synthétiques ne constituent pas une confirmation humaine de ces points.
   workspace authentifié explicite. Aucun commentaire, doublon ou changement
   de statut n'a été envoyé.
 
-La confirmation humaine du parcours tactile/auditif, des taps rapides, de la
-bascule sonore et du retrait/rebranchement du Pico a été demandée et reste en
-attente à ce stade. Ces points ne sont pas assimilés aux tests automatisés.
+L'utilisateur a confirmé physiquement : plein écran sans cadre, disposition
+1024×600, navigation, bip de test et des boutons, silence après désactivation,
+retour du son après réactivation, aucune tonalité continue ni backlog lors de
+taps rapides, navigation intacte Pico débranché, retour du son après reconnexion.
+Aucune anomalie observée lors du dernier parcours.
+
+Le premier essai sonore humain était silencieux car l'instance UI, redémarrée,
+était restée candidate : aucun handshake n'y avait encore été lancé. Le firmware
+1.1.0 était bien déployé. Une activation de « Connecter le Pico » dans l'UI réelle
+a produit un job réussi; « Tester le son » a ensuite envoyé `buzzer.tone` et reçu
+sa réponse de succès sans erreur. Après cette connexion, le parcours humain
+complet ci-dessus a réussi. Aucun changement de câblage, GP22 ou fréquence n'a
+été nécessaire. Réglages distingue désormais son activé et Pico réellement prêt;
+le résultat terminal du test sonore est affiché même si le registre ne change
+pas, pour ne pas masquer une éventuelle erreur asynchrone.

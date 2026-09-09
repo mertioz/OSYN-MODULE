@@ -29,6 +29,7 @@ class MicrocontrolScreen(ttk.Frame):
         self._selected_device_id: str | None = None
         self._render_key: tuple[object, ...] | None = None
         self._advanced_open = False
+        self._sound_job_id: str | None = None
         self.columnconfigure(0, weight=1)
         self.rowconfigure(1, weight=1)
         self._message = ttk.Label(
@@ -87,11 +88,22 @@ class MicrocontrolScreen(ttk.Frame):
             snapshot.microcontrol.current,
         )
         key = tuple(sorted((str(k), repr(v)) for k, v in current.items()))
-        if key == self._render_key:
-            return
-        self._render_key = key
-        self._current = current
-        self._show_current(current)
+        if key != self._render_key:
+            self._render_key = key
+            self._current = current
+            self._show_current(current)
+        # A tone job can fail without changing the controller inventory. Do not
+        # let the inventory render cache hide its terminal error from the user.
+        if self._sound_job_id:
+            job = next((job for job in snapshot.jobs if job.identifier == self._sound_job_id), None)
+            if job is not None:
+                if job.state == "SUCCEEDED":
+                    text = f"Commande sonore exécutée · {UI_TONE_HZ} Hz, {UI_TONE_MS} ms."
+                elif job.state in {"QUEUED", "RUNNING"}:
+                    text = "Test du son en cours…"
+                else:
+                    text = f"Test du son échoué · {job.error or job.visual.label}"
+                self._message.configure(text=text)
 
     def select_device(self, identifier: str) -> None:
         self._selected_device_id = identifier
@@ -302,7 +314,8 @@ class MicrocontrolScreen(ttk.Frame):
         if self.actions is None:
             return
         try:
-            self.actions.buzzer_test(identifier, UI_TONE_HZ, UI_TONE_MS)
+            job = self.actions.buzzer_test(identifier, UI_TONE_HZ, UI_TONE_MS)
+            self._sound_job_id = job.id
             self._message.configure(text="Test du son tactile envoyé · écoutez le bip bref.")
             if self.request_refresh is not None:
                 self.request_refresh()
