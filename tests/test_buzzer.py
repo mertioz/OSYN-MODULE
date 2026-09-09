@@ -7,12 +7,13 @@ from app.configuration import RuntimeSettings
 from app.devices.models import DeviceCapability
 from app.devices.registry import SharedDeviceRegistry
 from app.microcontrol.ownership import PicoTransportMode, PicoTransportBusyError
-from app.microcontrol.protocol_client import ControllerHandshake
+from app.microcontrol.protocol_client import ControllerHandshake, PicoControllerClient, ControllerProtocolError
 from app.microcontrol.service import MicrocontrolService
 from app.protocols.pico_commands import validate_buzzer_tone
 from app.protocols.pico_v1 import create_request, encode_message, decode_message
 from app.runtime.service import RuntimeService
 from app.runtime.storage import MemoryStore
+from app.transports.fake import MemoryTransport
 from app.ui.sound import PressFeedback
 from firmware.pico_controller.osyn_controller.controller import PicoController
 from firmware.pico_controller.osyn_controller.hardware import PicoHardware
@@ -87,6 +88,16 @@ class BuzzerTests(unittest.TestCase):
         self.assertFalse(response.payload['active'])
         pwm.deinit.assert_called_once()
         self.assertIsNone(post)
+        malformed, _ = server.process_line('{malformed')
+        self.assertFalse(decode_message(malformed).ok)
+        self.assertIsNone(hardware._buzzer_pwm)
+
+    def test_host_timeout_closes_the_existing_transport(self):
+        transport = MemoryTransport()
+        client = PicoControllerClient(lambda _device: transport)
+        with self.assertRaises(ControllerProtocolError):
+            client.request(None, 'buzzer.tone', validate_buzzer_tone(4000, 25))
+        self.assertFalse(transport.is_open)
 
 
 class FeedbackServiceTests(unittest.TestCase):
@@ -160,6 +171,19 @@ class PressFeedbackTests(unittest.TestCase):
         feedback.close()
         now[0] = 1
         self.assertFalse(feedback.press())
+
+    def test_failure_does_not_prevent_a_later_press(self):
+        now = [0.0]
+        play = Mock(side_effect=[TimeoutError(), True])
+        feedback = PressFeedback(play, clock=lambda: now[0])
+        self.addCleanup(feedback.close)
+        self.assertTrue(feedback.press())
+        feedback._executor.submit(lambda: None).result(timeout=1)
+        self.assertFalse(feedback.press())
+        now[0] = 1.0
+        self.assertTrue(feedback.press())
+        feedback._executor.submit(lambda: None).result(timeout=1)
+        self.assertEqual(play.call_count, 2)
 
 
 if __name__ == '__main__':

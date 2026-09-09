@@ -96,3 +96,45 @@ empreinte de suivi doit rester cohérente.
 La perception du son, le toucher physique, le retrait du câble et la stabilité
 thermique prolongée doivent être confirmés sur l'appareil; les événements UI
 synthétiques ne constituent pas une confirmation humaine de ces points.
+
+## Résultats de la session du 9 septembre 2026
+
+- Sources applicatives déployées depuis Windows : `6fc6461`, puis libellés Home
+  finalisés dans `8ead4a2`. Chaque version a été poussée puis récupérée par
+  `git pull --ff-only origin main`; aucun fichier source n'a été édité sur le Pi.
+- Suite Windows, compilation de `app tests modules provisioning scripts firmware`,
+  vérification du diff et commandes doctor/hardware/UI/provisioning plan : succès.
+  Smoke graphique Windows : neuf destinations plus les trois onglets Réseau,
+  1024×600, aucune exception. Captures relues, contrôles bas de Settings ajustés.
+- Suite Pi sans DISPLAY : succès. Avec `DISPLAY=:0`, les six tests graphiques
+  `tests.test_ui_interaction` passent. Smoke Pi : onze étapes 1024×600, toutes
+  réellement fullscreen, contenu de 425 px de haut, aucune exception.
+- Firmware distant inspecté avant écriture : marqueur OSYN confirmé, fichiers
+  connus sauvegardés dans `data/pico-backup-20260909-150830` sur le Pi. Les sept
+  fichiers versionnés ont été copiés puis téléchargés et comparés octet pour
+  octet. `boot.py` et les autres fichiers n'ont pas été modifiés. Un premier
+  accès de maintenance a rencontré le défaut RTS/DTR EPROTO déjà connu;
+  l'adaptateur existant et ses vérifications ont ensuite été utilisés.
+- Handshake réel via `MicrocontrolService` : firmware 1.1.0, capacités `system`,
+  `status_led`, `buzzer`. Job `buzzer_test(4000,25)` réussi, réponse corrélée
+  `{active: false, duration_ms: 25, frequency_hz: 4000}`. `play_feedback(4000,25)`
+  réussi sur le même chemin client; refus en maintenance et libération des leases
+  confirmés. Aucun `mpremote` n'intervient dans le chemin des bips.
+- Réparation privilégiée effectuée par l'utilisateur : rc.xml et unité mis à
+  jour, snapshots originaux préservés, aucun reboot. Configuration labwc
+  rechargée avec son PID de session; unité vérifiée et service redémarré.
+- Fenêtre du service : classe appliance, `_NET_WM_STATE_FULLSCREEN`, position
+  `(0,0)`, taille exacte 1024×600, capture sans cadre. Après SIGABRT contrôlé,
+  systemd relance le service automatiquement (`NRestarts=1`) et le même état
+  fullscreen est confirmé. Le dernier redémarrage normal reste stable.
+- SSH actif et activé. RSS observée environ 31 Mio; température 39–40 °C.
+  `get_throttled=0x50000` était déjà présent avant modifications : bits historiques,
+  aucun bit de throttling courant. Mesure brève, pas une certification thermique
+  prolongée du boîtier.
+- ClickUp : lecture OSY-M-44 refusée avec `Team not authorized`, même avec le
+  workspace authentifié explicite. Aucun commentaire, doublon ou changement
+  de statut n'a été envoyé.
+
+La confirmation humaine du parcours tactile/auditif, des taps rapides, de la
+bascule sonore et du retrait/rebranchement du Pico a été demandée et reste en
+attente à ce stade. Ces points ne sont pas assimilés aux tests automatisés.
