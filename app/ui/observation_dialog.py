@@ -64,7 +64,8 @@ class ObservationDialog(tk.Toplevel):
             text += "\nAdresse " + str(capture.decoded.get("address")) + " · commande " + str(capture.decoded["command"])
         ttk.Label(self.body, text=text, style="Body.TLabel", wraplength=555).pack(anchor="w", pady=(12, 10))
         status = ((job.get("progress") or {}).get("message") if busy else job.get("message") if job.get("state") == "FAILED" else None)
-        ttk.Label(self.body, text=status or capture.analysis.get("summary", "Conservé dans l’historique"), style="Muted.TLabel", wraplength=555).pack(anchor="w", pady=6)
+        message = str(status or capture.analysis.get("summary", "Conservé dans l’historique"))[:240]
+        ttk.Label(self.body, text=message, style="Muted.TLabel", wraplength=555).pack(anchor="w", pady=6)
         if complete:
             ttk.Label(self.body, text="Nom du dump", style="Muted.TLabel").pack(anchor="w")
             ttk.Button(self.body, textvariable=self.name, style="Touch.TButton", command=self.rename).pack(fill="x", pady=(4, 10))

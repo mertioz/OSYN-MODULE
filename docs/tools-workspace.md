@@ -8,11 +8,12 @@ périphérique USB du Pi. DWC2, les profils sonores et les préférences ne chan
 
 ## Parcours
 
-RFID / NFC, 125 kHz / LF, iButton, Infrarouge, Sub-GHz et Captures enregistrées
-forment les six entrées. Lecture → analyse → sauvegarde → inspection/comparaison
-est commun ; authentification, mémoire, restauration et émission dépendent du
-protocole. Ouvrir, analyser, comparer ou inspecter une capture ne déclenche aucune
-écriture ni émission. Une action de capture reste nécessaire pour utiliser le matériel.
+RFID, iButton, Infrarouge, Sub-GHz et Captures enregistrées forment les cinq
+entrées. RFID regroupe HF/NFC et LF. Détection → historique automatique → analyse
+contextuelle est le parcours commun ; l’export complet et les écritures restent
+explicites. L’IR observe en continu en mode appliance ; la radio attend une
+validation SPI réelle. Ouvrir ou inspecter une capture ne déclenche aucun envoi.
+
 
 Capture conserve le format `osyn.capture` version 1, UUID, date avec fuseau,
 protocole, brut, décodage, origine, notes et analyse, avec une limite totale de
@@ -117,8 +118,9 @@ pilote universel de mémoire, authentification ou écriture.
 
 IR conserve NEC/NEC extended, adresse/commande et timings bruts. Une trame brute
 valide reste rejouable à 38 kHz, même sans décodage ; aucune porteuse n’est mesurée
-par le récepteur démodulé. RX utilise des fenêtres de 700 ms maximum, TX 200 ms,
-avec arrêt de l’IRQ/PWM et sortie basse. La bibliothèque ne déclenche pas le TX. L’envoi utilise la même revue
+par le récepteur démodulé. RX utilise un anneau IRQ continu et une file bornée ; les fenêtres de 700 ms
+restent disponibles pour les diagnostics. TX est limité à 200 ms, avec PWM arrêté,
+sortie basse et suppression de sa propre réception pendant 150 ms. La bibliothèque ne déclenche pas le TX. L’envoi utilise la même revue
 source/cible/compatibilité/vérification que les restaurations ; la confirmation
 est liée à l’identifiant et à l’empreinte de la capture affichée, pour refuser
 un résultat remplacé pendant la revue.

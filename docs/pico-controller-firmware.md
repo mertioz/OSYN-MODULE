@@ -1,5 +1,6 @@
 # OSY-M-49 — OSYN Pico Controller Firmware v1
 
+Ce document conserve le jalon initial. La version actuelle 1.5.0 et sa validation sont décrites dans [le guide des observateurs](passive-observation-sprint.md).
 ## Rôle
 
 Le Pico 2 W devient un contrôleur d'appliance sous l'autorité du Raspberry Pi. L'utilisateur normal ne lui envoie pas de source Python arbitraire. Le firmware v1 déclare uniquement les composants physiquement intégrés et validables sans module externe :
