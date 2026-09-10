@@ -40,6 +40,7 @@ class USBService:
         self.discovery = discovery or USBDiscovery()
         self.handlers = handlers or USBHandlerRegistry()
         self.serial = serial_session or USBSerialSession()
+        self.serial.on_change = lambda: self.runtime.events_bus.changed("usb")
         self.devices = device_registry or SharedDeviceRegistry()
         self.transport_ownership = transport_ownership or PicoTransportCoordinator()
         self._lock = threading.RLock()

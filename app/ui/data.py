@@ -47,10 +47,61 @@ class OSYNUIDataProvider:
         self._cache_lock = threading.Lock()
         self._cache_generation = 0
         self._seen_terminal_network_jobs: set[str] = set()
+        self._backend_cache = None
+
+    def start_cached(self):
+        from app.ui.state_cache import BackendCache
+        providers = {
+            "status": (self._application.status, 15),
+            "modules": (self._application.modules, 60),
+            "runtime": (self._runtime.health, 10),
+            "config": (self._application.effective_config, 300),
+        }
+        if self._network_provider:
+            providers["network"] = (self._network_provider, 30)
+        if self._battery_provider:
+            providers["battery"] = (self._battery_provider, 30)
+        self._backend_cache = BackendCache(providers, self._runtime.events_bus.changed, clock=self._monotonic)
+        self._backend_cache.schedule_due()
+
+    def revision(self):
+        if self._backend_cache is not None:
+            self._backend_cache.schedule_due()
+        return self._runtime.events_bus.revision
+
+    def on_event(self, event):
+        if (self._backend_cache is not None and event.event_type in {"job.succeeded", "job.failed", "job.cancelled"}
+                and str(event.payload.get("name", "")).startswith("network.")):
+            self._backend_cache.invalidate("network")
+
+    def load_cached(self):
+        """Only cached/memory APIs: no discovery, subprocess, port or SQLite."""
+        values = self._backend_cache.snapshot()
+        jobs, events = self._activity_provider(self._history_limit)
+        usb = self._usb_provider() if self._usb_provider else {}
+        runtime = dict(values.get("runtime", {}))
+        runtime["jobs"] = self._runtime.jobs_manager.health()
+        runtime.setdefault("simulation", {"enabled": self._runtime.simulation_enabled})
+        return build_ui_snapshot(
+            status_payload=values.get("status", {}), modules_payload=values.get("modules", {}),
+            runtime_payload=runtime, config_payload=values.get("config", {}),
+            jobs_payload=jobs, events_payload=events, network_payload=values.get("network"),
+            battery_payload=values.get("battery"), usb_payload=usb,
+            devices_payload=usb.get("shared") if isinstance(usb, Mapping) else None,
+            device_files_payload=self._device_files_provider() if self._device_files_provider else None,
+            microcontrol_payload=self._microcontrol_provider() if self._microcontrol_provider else None,
+            tools_payload=self._tools_provider() if self._tools_provider else None)
+
+    def close(self):
+        if self._backend_cache is not None:
+            self._backend_cache.close()
 
     def invalidate_dynamic(self) -> None:
         """Called after explicit user actions, never by the periodic UI tick."""
 
+        if self._backend_cache is not None:
+            self._backend_cache.invalidate("network")
+            return
         with self._cache_lock:
             for key in ("status", "runtime", "network", "battery"):
                 self._cache.pop(key, None)

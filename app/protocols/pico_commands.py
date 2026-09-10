@@ -29,8 +29,8 @@ PICO_V1_CAPABILITIES = ("system", "status_led", "buzzer", "ir_rx", "ir_tx", "ibu
 
 
 def validate_buzzer_tone(frequency_hz: int, duration_ms: int) -> dict[str, int]:
-    if type(frequency_hz) is not int or not 2000 <= frequency_hz <= 5000:
-        raise ValueError("fréquence du buzzer attendue entre 2000 et 5000 Hz")
+    if type(frequency_hz) is not int or not 1400 <= frequency_hz <= 5000:
+        raise ValueError("fréquence du buzzer attendue entre 1400 et 5000 Hz")
     if type(duration_ms) is not int or not 10 <= duration_ms <= 100:
         raise ValueError("durée du buzzer attendue entre 10 et 100 ms")
     return {"frequency_hz": frequency_hz, "duration_ms": duration_ms}

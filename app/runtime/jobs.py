@@ -215,6 +215,11 @@ class JobManager:
     def background_resources(self, owner, resources):
         return self._resources.try_reserve(owner, self._resources.normalize(resources))
 
+    def has_active_resources(self, resources):
+        selected = set(resources)
+        with self._lock:
+            return any(not job.state.terminal and selected.intersection(job.resources) for job in self._jobs.values())
+
     def __init__(
         self,
         *,

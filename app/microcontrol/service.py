@@ -287,8 +287,7 @@ class MicrocontrolService:
         excludes maintenance and consoles; no per-tap SQLite history is needed.
         """
         payload = validate_buzzer_tone(frequency_hz, duration_ms)
-        if any(not job.state.terminal and set(job.resources) & {"pico", "usb"}
-               for job in self.runtime.jobs_manager.list()):
+        if self.runtime.jobs_manager.has_active_resources(("pico", "usb")):
             return False
         device = next((item for item in self.devices.list()
                        if item.connected and {DeviceCapability.OSYN_CONTROLLER, DeviceCapability.BUZZER}
@@ -515,6 +514,7 @@ class MicrocontrolService:
             self._module_health.pop(identifier, None)
         if self.on_connected is not None:
             self.on_connected(identifier, handshake)
+        self.runtime.events_bus.changed("microcontrol")
         return updated
 
     def invalidate_controller(self, identifier: str) -> None:
@@ -522,6 +522,7 @@ class MicrocontrolService:
                             metadata={"controller": {}})
         with self._lock:
             self._module_health.pop(identifier, None)
+        self.runtime.events_bus.changed("microcontrol")
 
     def record_link_failure(self, identifier: str, error: Exception) -> None:
         if isinstance(error, TimeoutError) or getattr(error, "code", "") in {
@@ -546,13 +547,17 @@ class MicrocontrolService:
             return {key: dict(value) for key, value in self._module_health.get(identifier, {}).items()}
 
     def record_module_health(self, identifier: str, module: str, value: dict[str, Any]) -> None:
+        changed = False
         with self._lock:
             # Bound to currently known devices and the configured module set.
             if self.devices.get(identifier, require_connected=True) is not None:
+                changed = self._module_health.get(identifier, {}).get(module) != value
                 self._module_health.setdefault(identifier, {})[module] = dict(value)
             for key in tuple(self._module_health):
                 if self.devices.get(key, require_connected=True) is None:
                     self._module_health.pop(key, None)
+        if changed:
+            self.runtime.events_bus.changed("microcontrol")
 
 
 def _controller_modules(mode: str, capabilities: tuple[str, ...] = (), health=None) -> tuple[ControllerModuleView, ...]:

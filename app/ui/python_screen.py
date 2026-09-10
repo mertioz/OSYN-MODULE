@@ -267,7 +267,8 @@ class PythonScreen(ttk.Frame):
         workspace.grid(row=3, column=0, sticky="nsew")
         editor_panel = ttk.Frame(workspace, style="Code.TFrame", padding=(1, 1))
         editor_panel.rowconfigure(1, weight=1)
-        ttk.Label(editor_panel, text="Code", style="CardTitle.TLabel").grid(row=0, column=0, columnspan=2, sticky="w", padx=10, pady=5)
+        heading = ttk.Label(editor_panel, text="Code", style="CardTitle.TLabel")
+        heading.grid(row=0, column=0, columnspan=2, sticky="w", padx=10, pady=5)
         editor_panel.columnconfigure(1, weight=1)
         self._editor = tk.Text(
             editor_panel,
@@ -288,7 +289,8 @@ class PythonScreen(ttk.Frame):
         self._line_numbers.grid(row=1, column=0, sticky="ns")
         self._editor.grid(row=1, column=1, sticky="nsew")
         self._placeholder = tk.Label(self._editor, text='Écrivez votre code ici…\n\nPar exemple : print("Bonjour !")', foreground=MUTED, background=SURFACE_ALT, justify="left", font=("TkFixedFont", 10))
-        self._placeholder.bind("<Button-1>", lambda event: self._editor.focus_set())
+        for surface in (heading, editor_panel, self._line_numbers, self._placeholder):
+            surface.bind("<Button-1>", self._focus_editor, add="+")
         self._editor.bind("<<Modified>>", self._editor_modified)
         self._editor.bind("<Configure>", self._schedule_line_numbers)
         self._editor.bind("<KeyRelease>", self._schedule_line_numbers)
@@ -302,6 +304,7 @@ class PythonScreen(ttk.Frame):
         self._editor.bind("<Control-s>", lambda _event: self._shortcut(self._save_document))
         self._editor.bind("<Control-o>", lambda _event: self._shortcut(self._open_document))
         self._editor.bind("<Control-n>", lambda _event: self._shortcut(self._new_document))
+        self._editor.bind("<Control-a>", self._select_all)
 
         right = ttk.Frame(workspace, style="Root.TFrame")
         right.rowconfigure(0, weight=1)
@@ -374,6 +377,17 @@ class PythonScreen(ttk.Frame):
         workspace.bind("<Configure>", lambda event: workspace.sashpos(0, int(event.width * 0.60)))
         self._workspace = workspace
         self.after_idle(lambda: self._placeholder.configure(background=self._editor.cget("background")))
+
+    def _focus_editor(self, event=None):
+        if event is not None and event.widget is self._line_numbers:
+            y = max(0, event.y_root - self._editor.winfo_rooty())
+            self._editor.mark_set("insert", self._editor.index(f"@0,{y}"))
+        self._editor.focus_set()
+        self._editor.see("insert")
+
+    def _select_all(self, _event=None):
+        self._editor.tag_add("sel", "1.0", "end-1c")
+        return "break"
 
     def _toggle_file_tools(self) -> None:
         self._ui_state = self._ui_state.toggle_files()

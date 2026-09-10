@@ -75,6 +75,18 @@ class PicoReconnectManager:
         self._closed = False
         self._error = ""
         self.micro.on_connected = self.remember
+        self._stop = threading.Event()
+        self._thread = None
+
+    def start(self):
+        if self.enabled and self._thread is None:
+            self._thread = threading.Thread(target=self._run, name="osyn-pico-policy", daemon=True)
+            self._thread.start()
+
+    def _run(self):
+        while not self._stop.is_set():
+            self.tick()
+            self._stop.wait(1)
 
     def _save(self):
         try:
@@ -143,7 +155,7 @@ class PicoReconnectManager:
             if self.micro.transport_ownership.snapshot().get(device.identifier):
                 self._next = now + 2
                 return
-            if any(not job.state.terminal and set(job.resources) & {"pico", "usb"} for job in self.runtime.jobs_manager.list()):
+            if self.runtime.jobs_manager.has_active_resources(("pico", "usb")):
                 self._next = now + 2
                 return
             try:
@@ -165,3 +177,6 @@ class PicoReconnectManager:
     def close(self):
         with self._lock:
             self._closed = True
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=2)

@@ -37,7 +37,7 @@ from app.ui.design import (
 from app.ui.navigation import NAVIGATION_ITEMS, NavigationState, ScreenId
 from app.ui.network_screen import NetworkScreen
 from app.ui.preferences import UISettings, UISettingsStore
-from app.ui.sound import PressFeedback, TouchFeedbackBindings, TOOLS_TOUCH
+from app.ui.sound import PressFeedback, TouchFeedbackBindings, KeyboardFeedbackBindings, TOOLS_TOUCH
 from app.ui.python_screen import PythonScreen
 from app.ui.theme import apply_native_widget_theme, configure_osyn_theme
 from app.ui.usb_screen import USBScreen
@@ -110,6 +110,7 @@ class OSYNWindow:
         self.root = tk.Tk(className="OSYNAppliance" if appliance else "OSYN")
         self.feedback = feedback
         self._feedback_bindings = TouchFeedbackBindings(self.root, feedback) if feedback else None
+        self._keyboard_feedback = KeyboardFeedbackBindings(self.root, feedback) if feedback else None
         self.root.title("OSYN · Appliance")
         self.root.geometry(f"{WINDOW_WIDTH}x{WINDOW_HEIGHT}+0+0")
         self.root.minsize(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
@@ -340,7 +341,7 @@ class OSYNWindow:
         self._request_action_refresh()
 
     def _request_action_refresh(self) -> bool:
-        return self.controller.request_refresh(invalidate=True)
+        return self.controller.request_refresh(rerun=True)
 
     def _open_python(self, path: str) -> None:
         python = self._screens[ScreenId.PYTHON]
@@ -405,11 +406,12 @@ class OSYNWindow:
                     for job in result.snapshot.jobs
                 )
             )
-            interval = 0.3 if active_action else self.refresh_ms / 1000
+            interval = 0.25 if self.controller.cache_only else 0.3 if active_action else self.refresh_ms / 1000
             self._next_refresh = time.monotonic() + interval
         if time.monotonic() >= self._next_refresh:
-            if self.controller.request_refresh():
-                self._next_refresh = time.monotonic() + self.refresh_ms / 1000
+            requested = self.controller.request_refresh()
+            if requested or self.controller.cache_only:
+                self._next_refresh = time.monotonic() + (0.25 if self.controller.cache_only else self.refresh_ms / 1000)
         try:
             self._poll_handle = self.root.after(80, self._poll_refresh)
         except tk.TclError:
@@ -439,12 +441,18 @@ class OSYNWindow:
     def _drain_device_events(self) -> None:
         if self._event_subscription is None:
             return
+        changed = False
         for _index in range(16):
             try:
                 event = self._event_subscription.get(timeout=0)
             except queue.Empty:
                 break
             self._toast_queue.push_runtime_event(event)
+            changed = True
+            if self.controller.event_handler is not None:
+                self.controller.event_handler(event)
+        if changed:
+            self.controller.request_refresh(rerun=True)
 
     def layout_report(self) -> dict[str, Any]:
         self.root.update_idletasks()
@@ -491,6 +499,9 @@ class OSYNWindow:
         if self._feedback_bindings is not None:
             self._feedback_bindings.close()
             self._feedback_bindings = None
+        if self._keyboard_feedback is not None:
+            self._keyboard_feedback.close()
+            self._keyboard_feedback = None
         if self.feedback is not None:
             self.feedback.close()
         files = self._screens.get(ScreenId.FILES)

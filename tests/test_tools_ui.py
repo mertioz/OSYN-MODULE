@@ -138,15 +138,17 @@ class ToolsWidgetTests(unittest.TestCase):
         self.assertNotIn("radio", text.casefold())
         self.assertNotIn("Appareils", text)
 
-    def test_send_cancel_never_calls_transmit(self):
+    def test_ir_send_uses_the_button_as_confirmation(self):
         actions = Mock()
         screen = ToolsScreen(self.root, actions)
         screen.select("infrared")
         capture = synthetic_captures()[2]
         screen._data = {"captures": {"infrared": capture.to_dict()}}
-        with patch("app.ui.tools_screen.confirm_restore", return_value=False):
+        with patch("app.ui.tools_screen.confirm_restore", return_value=False) as confirm:
             screen._send()
-        actions.transmit.assert_not_called()
+        confirm.assert_not_called()
+        actions.transmit.assert_called_once()
+        self.assertTrue(actions.transmit.call_args.kwargs["confirmed"])
 
 
 if __name__ == "__main__":

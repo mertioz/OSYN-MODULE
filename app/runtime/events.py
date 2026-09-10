@@ -68,6 +68,7 @@ class EventBus:
         payload: dict[str, Any] | None = None,
         simulation: bool = False,
         persist: bool = True,
+        retain: bool = True,
     ) -> RuntimeEvent:
         if not isinstance(event_type, str) or not event_type.strip():
             raise ValueError("event_type doit etre une chaine non vide")
@@ -84,9 +85,10 @@ class EventBus:
                 payload=payload or {},
                 simulation=simulation,
             )
-            if len(self._events) == self.capacity:
-                self._dropped += 1
-            self._events.append(event)
+            if retain:
+                if len(self._events) == self.capacity:
+                    self._dropped += 1
+                self._events.append(event)
             subscribers = tuple(self._subscribers.values())
 
         for subscriber in subscribers:
@@ -110,6 +112,15 @@ class EventBus:
                     self._persistence_errors += 1
                 self._logger.error("Evenement non persiste (%s) : %s", event_type, exc)
         return event
+
+    @property
+    def revision(self):
+        with self._lock:
+            return self._sequence
+
+    def changed(self, section):
+        """Coalescible UI invalidation; no payload data, log or history write."""
+        return self.publish("state.changed", source=section, payload={"section": section}, persist=False, retain=False)
 
     def snapshot(self, limit: int | None = None) -> list[RuntimeEvent]:
         if limit is not None and limit < 1:

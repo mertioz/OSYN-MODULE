@@ -509,6 +509,8 @@ class VirtualKeyboardPanel(ttk.Frame):
         command: Callable[[KeyAction, str], None],
     ) -> None:
         super().__init__(parent, style="Keyboard.TFrame", padding=(6, 4))
+        from app.ui.sound import KEYBOARD_TOUCH
+        self._osyn_sound_profile = KEYBOARD_TOUCH
         self._command = command
         self._row_count = 0
 
@@ -605,6 +607,9 @@ class VirtualKeyboardController:
         else:
             spec = registration.spec
             ensure_visible = registration.ensure_visible
+        feedback = getattr(self.owner._root(), "_osyn_keyboard_feedback", None)
+        if feedback is not None:
+            feedback.attach(widget)
         current = self.session.target
         if (
             isinstance(current, TkEditableTarget)

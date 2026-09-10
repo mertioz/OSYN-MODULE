@@ -18,6 +18,7 @@ class SoundProfile:
 
 NORMAL_TOUCH = SoundProfile(4000, 25)
 TOOLS_TOUCH = SoundProfile(2000, 35)
+KEYBOARD_TOUCH = SoundProfile(1600, 12)
 UI_TONE_HZ = NORMAL_TOUCH.frequency_hz
 UI_TONE_MS = NORMAL_TOUCH.duration_ms
 UI_TONE_INTERVAL = 0.10
@@ -42,7 +43,7 @@ class PressFeedback:
             self._enabled = bool(enabled)
 
     def press(self, profile: SoundProfile = NORMAL_TOUCH) -> bool:
-        if profile not in (NORMAL_TOUCH, TOOLS_TOUCH):
+        if profile not in (NORMAL_TOUCH, TOOLS_TOUCH, KEYBOARD_TOUCH):
             raise ValueError("profil sonore inconnu")
         with self._lock:
             now = self._clock()
@@ -125,7 +126,7 @@ class TouchFeedbackBindings:
         # Capture this before the action can destroy the button or its screen.
         while widget is not None:
             profile = getattr(widget, "_osyn_sound_profile", None)
-            if profile in (NORMAL_TOUCH, TOOLS_TOUCH):
+            if profile in (NORMAL_TOUCH, TOOLS_TOUCH, KEYBOARD_TOUCH):
                 return profile
             widget = getattr(widget, "master", None)
         return NORMAL_TOUCH
@@ -136,3 +137,39 @@ class TouchFeedbackBindings:
         for (widget_class, sequence), original in self._original.items():
             self.root.bind_class(widget_class, sequence, original)
         self.root.deletecommand(self._command)
+
+
+class KeyboardFeedbackBindings:
+    """Observe native input before editor handlers, never consume a keystroke.
+
+    Tk-generated/internal events carry zero time or send_event. Direct text
+    insertion never enters this path. No typed text is retained or logged.
+    """
+    ACTIONS = frozenset({"Return", "KP_Enter", "BackSpace", "Delete", "Tab", "ISO_Left_Tab",
+                         "Left", "Right", "Up", "Down", "Home", "End", "Prior", "Next"})
+
+    def __init__(self, root, feedback):
+        self.root, self.feedback = root, feedback
+        self.tag = "OSYNKeyboardFeedback" + str(id(self))
+        root._osyn_keyboard_feedback = self
+        root.bind_class(self.tag, "<KeyPress>", self._keypress)
+
+    def attach(self, widget):
+        tags = widget.bindtags()
+        if self.tag not in tags:
+            widget.bindtags((self.tag, *tags))
+
+    def _keypress(self, event):
+        from app.ui.virtual_keyboard import is_writable_widget
+        if getattr(event, "send_event", False) or not getattr(event, "time", 0):
+            return
+        if not is_writable_widget(event.widget):
+            return
+        char, key = getattr(event, "char", ""), getattr(event, "keysym", "")
+        shortcut = bool(getattr(event, "state", 0) & 4) and key.lower() in {"a", "c", "x", "v", "z", "s", "o", "n"}
+        if (char and char.isprintable()) or key in self.ACTIONS or shortcut:
+            self.feedback.press(KEYBOARD_TOUCH)
+
+    def close(self):
+        self.root.unbind_class(self.tag, "<KeyPress>")
+        self.root._osyn_keyboard_feedback = None

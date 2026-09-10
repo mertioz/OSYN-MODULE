@@ -43,6 +43,7 @@ class ObservationBuffer:
             _, oldest = self.pending.popitem(last=False)
             self._write(oldest)
         self.flush()
+        return self.pending[key][1]
 
     def _write(self, row):
         if row[1]:
@@ -63,7 +64,7 @@ class ObserverService:
     A future installed high-band receiver registers its own poll callable and
     source name. No default callable or synthetic event exists for absent E07.
     """
-    def __init__(self, runtime, pico, sink, *, enabled=False, paused=lambda: False, clock=time.monotonic, backends=None, profiles=None):
+    def __init__(self, runtime, pico, sink, *, enabled=False, paused=lambda: False, clock=time.monotonic, backends=None, profiles=None, on_observation=None):
         self.runtime, self.pico, self.enabled, self.paused, self.clock = runtime, pico, enabled, paused, clock
         self.backends = backends if backends is not None else {kind: lambda k=kind: pico.observe(k) for kind in ("infrared", "subghz")}
         self._state = {name: {"state": "UNAVAILABLE", "message": "En attente du Pico"} for name in self.backends}
@@ -74,6 +75,7 @@ class ObserverService:
         from app.captures.radio_profiles import WATCH_433
         self._decoders = {name: PassiveDecoder((profiles or {}).get(name, WATCH_433)) for name in self.backends}
         self.buffer = ObservationBuffer(sink, clock)
+        self.on_observation = on_observation
         self._stop = threading.Event()
         self._lock = threading.RLock()
         self._thread = None
@@ -86,7 +88,10 @@ class ObserverService:
 
     def _set(self, name, **state):
         with self._lock:
+            changed = self._state.get(name) != state
             self._state[name] = state
+        if changed:
+            self.runtime.events_bus.changed("tools")
 
     def snapshot(self):
         with self._lock:
@@ -95,9 +100,8 @@ class ObserverService:
     def tick(self):
         if not self.enabled or self._stop.is_set():
             return
-        jobs = self.runtime.jobs_manager.list()
         # Foreground work has priority; shared resource reservation closes races.
-        if any(not job.state.terminal and set(job.resources) & {"pico", "usb"} for job in jobs):
+        if self.runtime.jobs_manager.has_active_resources(("pico", "usb")):
             return
         with self.runtime.jobs_manager.background_resources("passive-observers", ("pico", "usb")) as acquired:
             if not acquired:
@@ -129,7 +133,9 @@ class ObserverService:
                     for event in (*events, *activity):
                         capture = self._decoders[name].decode("infrared" if name == "infrared" else "subghz", event, source=name)
                         if capture is not None:
-                            self.buffer.add(capture, event.get("count", 1))
+                            pending = self.buffer.add(capture, event.get("count", 1))
+                            if self.on_observation is not None:
+                                self.on_observation(capture, pending)
                     self._failures[name] = 0
                     self._next[name] = self.clock() + 1
                 except Exception as error:

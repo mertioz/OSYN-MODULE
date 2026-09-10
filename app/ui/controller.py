@@ -53,11 +53,17 @@ class RefreshController:
         loader: SnapshotLoader,
         *,
         invalidator: Callable[[], None] | None = None,
+        revision: Callable[[], object] | None = None,
+        event_handler: Callable | None = None,
     ) -> None:
         if not callable(loader):
             raise TypeError("loader doit etre appelable")
         self._loader = loader
         self._invalidator = invalidator
+        self._revision = revision
+        self._last_revision = object()
+        self.event_handler = event_handler
+        self.cache_only = revision is not None
         self._executor = ThreadPoolExecutor(
             max_workers=1,
             thread_name_prefix="osyn-ui-refresh",
@@ -78,15 +84,17 @@ class RefreshController:
         with self._lock:
             return self._closed
 
-    def request_refresh(self, *, invalidate: bool = False) -> bool:
+    def request_refresh(self, *, invalidate: bool = False, rerun: bool = False) -> bool:
         if invalidate and self._invalidator is not None:
             self._invalidator()
         with self._lock:
             if self._closed:
                 return False
             if self._pending:
-                if invalidate:
+                if invalidate or rerun:
                     self._rerun_requested = True
+                return False
+            if not invalidate and self._revision is not None and self._revision() == self._last_revision:
                 return False
             self._pending = True
         try:
@@ -105,6 +113,7 @@ class RefreshController:
 
     def _load(self) -> None:
         started = time.monotonic()
+        revision = self._revision() if self._revision is not None else None
         snapshot: UISnapshot | None = None
         error: str | None = None
         try:
@@ -130,6 +139,8 @@ class RefreshController:
             rerun = False
             with self._lock:
                 self._pending = False
+                if error is None and self._revision is not None:
+                    self._last_revision = revision
                 if self._rerun_requested and not self._closed:
                     self._rerun_requested = False
                     rerun = True

@@ -83,7 +83,8 @@ class ToolsScreen(ttk.Frame):
                     self._detail_kind = kind
                     open_capture = Capture.from_dict(capture)
         self._data = data
-        key = (self._view, data.get("revision"), data.get("statuses"), data.get("observers"))
+        key = (self._view, data.get("recent"), data.get("library"), data.get("library_offset"),
+               data.get("dictionaries"), data.get("dictionary_selected"), data.get("statuses"), data.get("observers"))
         if key != self._key:
             self._key = key
             self._render_body()
@@ -176,6 +177,8 @@ class ToolsScreen(ttk.Frame):
                 stamp = row.get("created_at", "")[:16]
             identity = row.get("uid") or ("Adresse " + str(row["address"]) + " · commande " + str(row["command"]) if row.get("command") else "Capture brute")
             text = row["title"] + "\n" + identity + "   ·   " + stamp
+            if row.get("count", 1) > 1:
+                text += f"   ·   ×{row['count']}"
             self._button(self._body, text, lambda identifier=row["id"]: self._call(lambda: self.actions.open(identifier))).grid(row=index+1, column=0, sticky="ew", pady=(0, 7))
 
     def _open_dictionaries(self):
@@ -335,6 +338,13 @@ class ToolsScreen(ttk.Frame):
         if not compatibility["supported"]:
             self._message.configure(text=compatibility["reason"])
             return
+        digest = fingerprint(capture)
+        if capture.kind is ToolKind.INFRARED:
+            # Send itself is the user's explicit authorization. Keep binding
+            # that authorization to the exact capture reviewed on screen.
+            self._call(lambda: self.actions.transmit(capture.kind, confirmed=True,
+                       expected_capture_id=capture.identifier, expected_digest=digest))
+            return
         plan = {"source": capture.title + " · " + capture.protocol,
                 "target": {"protocol": "IR 38 kHz" if capture.kind is ToolKind.INFRARED else "433,92 MHz OOK",
                            "description": "votre équipement placé devant l’émetteur IR" if capture.kind is ToolKind.INFRARED else "votre récepteur radio compatible"},
@@ -342,7 +352,6 @@ class ToolsScreen(ttk.Frame):
                 "verification": "Le Pico confirme la fin de l’émission et l’arrêt de sa sortie ; l’effet sur l’équipement nécessite une observation.",
                 "preserved": ("Capture enregistrée",), "changes": [], "unchanged": 0, "skipped": [],
                 "action_summary": f"Un seul envoi · {len(capture.raw['pulses_us'])} impulsions · {sum(capture.raw['pulses_us'])/1000:.1f} ms"}
-        digest = fingerprint(capture)
         if confirm_restore(self._dialog_parent(), plan, heading="Envoyer cette capture", accept_label="Confirmer l’envoi"):
             self._call(lambda: self.actions.transmit(capture.kind, confirmed=True,
                        expected_capture_id=capture.identifier, expected_digest=digest))
@@ -385,8 +394,15 @@ class ToolsScreen(ttk.Frame):
         if self.actions is None:
             return
         try:
-            action()
-            self._message.configure(text="Opération en cours…")
+            record = action()
+            name = getattr(record, "name", "")
+            message = "Envoi en cours…" if name == "tools.transmit" else "Recherche en cours…" if isinstance(name, str) and name.startswith("tools.capture") else "Opération en cours…"
+            self._message.configure(text=message)
+            if isinstance(name, str) and hasattr(record, "state"):
+                self._data = {**self._data, "job": {"id": record.id, "state": record.state.value,
+                    "progress": {"message": message}, "message": ""}}
+                if self._popup is not None and self._capture() is not None:
+                    self._popup.render(self._capture(), self._data)
             for button, _supported in self._buttons:
                 button.state(("disabled",))
             self._stop.state(("!disabled",))

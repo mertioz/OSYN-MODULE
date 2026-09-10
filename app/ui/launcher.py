@@ -94,7 +94,6 @@ def launch_ui(
         enabled=appliance and not (simulation or config.runtime.simulation_enabled))
     microcontrol_actions = MicrocontrolActionController(microcontrol_service, pico_reconnect)
     def controller_snapshot():
-        pico_reconnect.tick()
         payload = microcontrol_service.snapshot()
         policy = pico_reconnect.snapshot()
         payload["current"]["auto_connect"] = policy
@@ -108,10 +107,11 @@ def launch_ui(
     from app.tools.observers import ObserverService
     observers = ObserverService(runtime, tools_service.pico, tools_service.record_passive,
         enabled=appliance and not (simulation or config.runtime.simulation_enabled),
-        paused=lambda: pico_reconnect.snapshot()["paused"])
+        paused=lambda: pico_reconnect.snapshot()["paused"], on_observation=tools_service.live_observation)
     tools_service.observers = observers
     observers.start()
     usb_service.start()
+    pico_reconnect.start()
     provider = OSYNUIDataProvider(
         application,
         runtime,
@@ -124,9 +124,12 @@ def launch_ui(
         tools_provider=tools_service.snapshot,
         activity_provider=runtime.ui_activity,
     )
+    provider.start_cached()
     controller = RefreshController(
-        provider.load,
+        provider.load_cached,
         invalidator=provider.invalidate_dynamic,
+        revision=provider.revision,
+        event_handler=provider.on_event,
     )
     python_runner = PythonRunner(config.python_runner, event_bus=runtime.events_bus)
     settings_store = UISettingsStore()
@@ -175,6 +178,7 @@ def launch_ui(
         pico_reconnect.close()
         feedback.close()
         controller.close(wait=True)
+        provider.close()
         python_runner.close()
         usb_service.close()
         runtime.close()

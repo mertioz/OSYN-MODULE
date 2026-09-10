@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import threading
+from collections import OrderedDict
 from dataclasses import replace
 
 from app.captures.analysis import analyze, compare
@@ -40,6 +41,8 @@ class ToolsService:
         self._job_id = None
         self._recent = {}
         self.observers = None
+        self._passive_records = OrderedDict()
+        self._live_rows = OrderedDict()
 
     def snapshot(self):
         statuses = {tool.kind.value: (self.proxmark if tool.kind in {ToolKind.RFID, ToolKind.LF} else self.pico).status(tool.kind) for tool in TOOLS}
@@ -92,6 +95,7 @@ class ToolsService:
                 self._opened = capture.identifier
                 self._open_revision += 1
             self._revision += 1
+        self.runtime.events_bus.changed("tools")
 
     def _remember(self, capture, *, sighting=False, opened=False, count=1):
         capture = self.store.observe(capture, sighting=sighting, count=count)
@@ -102,16 +106,52 @@ class ToolsService:
     def _refresh_recent(self):
         rows = {kind: self.store.recent(kind) for kind in ("rfid", "ibutton", "infrared", "subghz")}
         with self._lock:
+            for kind in ("infrared", "subghz"):
+                merged = {row["id"]: row for row in rows[kind]}
+                for row in self._live_rows.values():
+                    if row["kind"] == kind:
+                        stored = merged.get(row["id"], row)
+                        merged[row["id"]] = {**stored, "last_seen": row["last_seen"], "count": row["count"]}
+                rows[kind] = tuple(sorted(merged.values(), key=lambda row: row["last_seen"], reverse=True)[:30])
             self._recent = rows
             self._revision += 1
+        self.runtime.events_bus.changed("tools")
 
     def history(self):
         return self._submit("history", lambda context: self._refresh_recent())
 
     def record_passive(self, capture, count=1):
-        self.store.observe(capture, count=count)
+        from app.captures.history import observation_key
+        saved = self.store.observe(capture, count=count)
+        with self._lock:
+            key = observation_key(capture)
+            self._passive_records[key] = saved
+            self._passive_records.move_to_end(key)
+            while len(self._passive_records) > 64:
+                self._passive_records.popitem(last=False)
+            self._live_rows.pop(saved.identifier, None)
         # A background event never replaces the source being inspected/sent.
         self._refresh_recent()
+        return saved
+
+    def live_observation(self, capture, pending_count):
+        """Present received repeats now; the storage batch still flushes at 30s."""
+        from app.captures.history import observation_key
+        with self._lock:
+            saved = self._passive_records.get(observation_key(capture))
+            if saved is None:
+                return
+            row = {**saved.summary(), "last_seen": capture.created_at, "state": saved.state.value,
+                   "count": saved.decoded.get("observation", {}).get("count", 1) + pending_count,
+                   "uid": None, "address": saved.decoded.get("address"), "command": saved.decoded.get("command")}
+            self._live_rows[saved.identifier] = row
+            self._live_rows.move_to_end(saved.identifier)
+            while len(self._live_rows) > 64:
+                self._live_rows.popitem(last=False)
+            rows = [r for r in self._recent.get(saved.kind.value, ()) if r["id"] != saved.identifier]
+            self._recent[saved.kind.value] = tuple([row, *rows][:30])
+            self._revision += 1
+        self.runtime.events_bus.changed("tools")
 
     def current(self, kind):
         with self._lock:
@@ -310,4 +350,8 @@ class ToolsService:
         if (expected_capture_id is not None and capture.identifier != expected_capture_id or
                 expected_digest is not None and fingerprint(capture) != expected_digest):
             raise ToolError("SOURCE_CHANGED", "La capture a changé ; examinez le nouvel envoi avant de confirmer.")
-        return self._submit("transmit", lambda context: self.pico.transmit(capture, context, confirmed=True), ("pico", "usb", capture.kind.value))
+        def operation(context):
+            context.progress(0, 1, "Envoi en cours…")
+            self.pico.transmit(capture, context, confirmed=True)
+            context.progress(1, 1, "Signal envoyé")
+        return self._submit("transmit", operation, ("pico", "usb", capture.kind.value))

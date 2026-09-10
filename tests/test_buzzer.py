@@ -25,7 +25,7 @@ class BuzzerTests(unittest.TestCase):
     def test_host_and_firmware_reject_invalid_and_unbounded_requests(self):
         hardware = Mock()
         server = ControllerServer(PicoController(hardware))
-        for frequency, duration in ((True, 25), (4000, False), (1999, 25), (5001, 25),
+        for frequency, duration in ((True, 25), (4000, False), (1399, 25), (5001, 25),
                                     (4000.0, 25), (4000, 9), (4000, 101), (None, 25)):
             with self.subTest(frequency=frequency, duration=duration):
                 with self.assertRaises(ValueError):

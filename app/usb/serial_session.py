@@ -99,6 +99,11 @@ class USBSerialSession:
         self._stop = threading.Event()
         self._last_error: str | None = None
         self._lock = threading.RLock()
+        self.on_change = None
+
+    def _changed(self):
+        if self.on_change is not None:
+            self.on_change()
 
     @property
     def connected(self) -> bool:
@@ -133,6 +138,7 @@ class USBSerialSession:
                 daemon=True,
             )
             self._reader.start()
+        self._changed()
 
     def disconnect(self, reason: str | None = None) -> None:
         with self._lock:
@@ -151,6 +157,7 @@ class USBSerialSession:
                     self._last_error = str(exc)
         if reader is not None and reader is not threading.current_thread():
             reader.join(timeout=2)
+        self._changed()
 
     def send_text(self, value: str) -> int:
         if not isinstance(value, str) or not value:
@@ -175,6 +182,7 @@ class USBSerialSession:
         with self._lock:
             self._records.clear()
             self._record_bytes = 0
+        self._changed()
 
     def reconcile_ports(self, available_ports: set[str]) -> None:
         with self._lock:
@@ -249,6 +257,7 @@ class USBSerialSession:
             ):
                 removed = self._records.popleft()
                 self._record_bytes -= removed.size
+        self._changed()
 
 
 def _serial_transport(settings: SerialSettings) -> Transport:
