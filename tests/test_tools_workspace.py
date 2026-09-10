@@ -52,6 +52,7 @@ class ArtifactSemanticsTests(unittest.TestCase):
         self.assertEqual(Capture(ToolKind.IBUTTON,"1-Wire ROM",{"rom":rom(1)}).state.value,"IDENTIFIER_ONLY")
 
     def test_family_specific_memory_and_compare(self):
+        self.assertIn("Lire la mémoire",analyze(Capture(ToolKind.IBUTTON,"ROM",{"rom":rom()})).analysis["write"])
         source=analyze(Capture(ToolKind.IBUTTON,"DS1992",{"rom":rom(),"pages":["AA"*32,None,None,None],"page_size":32}))
         self.assertEqual(source.state.value,"PARTIAL")
         self.assertEqual(source.analysis["readable_pages"],1)
@@ -193,6 +194,14 @@ class RestoreTests(unittest.TestCase):
 
 
 class LFTests(unittest.TestCase):
+    def test_lf_status_names_the_correct_antenna_and_gates_missing_client(self):
+        from tests.test_tools_backends import ProxmarkTests
+        adapter, _capture, _commands=ProxmarkTests().classic_setup()
+        adapter.lf.executable="fixture-client"
+        self.assertIn("antenne LF",adapter.status(ToolKind.LF)["message"])
+        adapter.lf.executable=None
+        self.assertFalse(adapter.status(ToolKind.LF)["can_restore"])
+
     def test_real_client_output_shapes_require_decoder_confirmation(self):
         self.assertEqual(parse_lf("EM TAG ID : 0102030405\nValid EM410x ID Found!")["technology"],"EM410x")
         self.assertEqual(parse_lf("HID Prox TAG ID: 2001234567 (123)\nValid HID Prox ID Found!")["uid"],"2001234567")
@@ -210,6 +219,10 @@ class LFTests(unittest.TestCase):
         runner.run.assert_not_called()
         with self.assertRaises(ToolError):client.detect(device,context)
         cleanup.assert_called_once_with(device)
+        cleanup.side_effect=ToolError("OFF_FAILED","fixture")
+        with self.assertRaises(ToolError) as caught:client.detect(device,context)
+        self.assertEqual(caught.exception.code,"LF_TIMEOUT")
+        self.assertEqual(caught.exception.details["cleanup_error"],"OFF_FAILED")
 
     def test_em410x_frame_parity_and_configuration(self):
         data="".join(em410x_blocks("0102030405"))

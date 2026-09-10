@@ -89,6 +89,8 @@ def analyze(capture: Capture) -> Capture:
         result = {"summary": "Identifiant valide" if decoded["crc_valid"] else "Identifiant corrompu · CRC invalide",
                   "memory": "La lecture ROM ne lit pas la mémoire du composant.",
                   "write": "Aucun pilote d’écriture de token compatible n’est intégré."}
+        if decoded["memory_supported"]:
+            result["write"] = "Lire la mémoire avant de préparer une restauration compatible ; le ROM est conservé."
         if "pages" in capture.raw:
             count = sum(page is not None for page in capture.raw["pages"])
             decoded["memory_read"] = count > 0

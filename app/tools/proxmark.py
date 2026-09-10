@@ -118,9 +118,9 @@ class ProxmarkAdapter:
         diagnostics = self._diagnostics if self._identity(device) == self._diagnostics_identity else {}
         available = bool(device and (self.lf.executable if is_lf else self.executable or self._legacy_available))
         return {"available": available, "state": "CANDIDATE" if available else "UNAVAILABLE",
-                "message": "Présentez une carte à l’antenne HF" if available else
-                "Client Proxmark3 non installé" if device else "Branchez le Proxmark3 en USB au Raspberry Pi",
-                "can_transmit": False, "can_restore": bool(device and self._legacy_available), "device_id": device.identifier if device else None,
+                "message": ("Présentez un badge à l’antenne LF" if is_lf else "Présentez une carte à l’antenne HF") if available else
+                ("Client historique LF non installé" if is_lf else "Client Proxmark3 non installé") if device else "Branchez le Proxmark3 en USB au Raspberry Pi",
+                "can_transmit": False, "can_restore": bool(available and self._legacy_available), "device_id": device.identifier if device else None,
                 "lf_available": bool(device and diagnostics.get("lf_supported") is True),
                 "diagnostics": {"client": "Protocole historique 2016 vérifié" if historical else self.executable or "Protocole historique disponible",
                                 "connection": "USB du Pi · séparé du Pico", **diagnostics}}

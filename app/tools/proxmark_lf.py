@@ -54,6 +54,7 @@ class LegacyLFClient:
                    r"lf t55xx write b [0-6] d [0-9A-F]{8}")
         if not commands or len(commands) > 14 or any(not any(re.fullmatch(pattern, c) for pattern in allowed) for c in commands):
             raise ToolError("LF_COMMAND", "Commande LF non autorisée.")
+        primary = None
         try:
             with tempfile.TemporaryDirectory(prefix="osyn-lf-") as directory:
                 path = Path(directory)/"commands.txt"
@@ -66,11 +67,23 @@ class LegacyLFClient:
                 raise ToolError("LF_RUNTIME", "Le client LF n’a pas terminé correctement.", details={"returncode": result.returncode})
             return output
         except DeviceOperationError as error:
-            raise ToolError("LF_TIMEOUT" if error.code == "COMMAND_TIMEOUT" else "LF_RUNTIME",
-                            "Communication LF interrompue ou délai dépassé.", details={"cause_code": error.code}) from error
+            primary = ToolError("LF_TIMEOUT" if error.code == "COMMAND_TIMEOUT" else "LF_RUNTIME",
+                                "Communication LF interrompue ou délai dépassé.", details={"cause_code": error.code})
+            raise primary from error
+        except BaseException as error:
+            primary = error
+            raise
         finally:
             if self.cleanup:
-                self.cleanup(device)
+                try:
+                    self.cleanup(device)
+                except Exception as error:
+                    if isinstance(primary, ToolError):
+                        primary.details["cleanup_error"] = getattr(error, "code", type(error).__name__)
+                    else:
+                        raise ToolError("LF_CLEANUP", "Arrêt du champ LF non confirmé.",
+                                        details={"cause_code": getattr(error, "code", type(error).__name__),
+                                                 "original_error": type(primary).__name__ if primary else None}) from error
 
     def detect(self, device, context):
         return parse_lf(self._run(device, ["lf search"], context))

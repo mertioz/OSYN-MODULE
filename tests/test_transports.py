@@ -45,6 +45,31 @@ class FakeSerialConnection:
 
 
 class SerialTransportTests(unittest.TestCase):
+    def test_settle_drains_residual_bytes_without_writing_and_restores_timeout(self):
+        connection=FakeSerialConnection(read_data=b"residual frame")
+        connection.timeout=0.7
+        transport=SerialTransport("fixture",serial_factory=lambda **kwargs:connection)
+        transport.open()
+        self.assertEqual(transport.settle_input(quiet=.005,maximum=.05),14)
+        self.assertEqual(connection.timeout,0.7)
+        self.assertEqual(connection.writes,[])
+        transport.close()
+
+    def test_settle_has_size_and_cancellation_bounds(self):
+        from app.runtime.jobs import JobContext, JobCancelled
+        import threading
+        connection=FakeSerialConnection(read_data=b"too much")
+        connection.timeout=.8
+        transport=SerialTransport("fixture",serial_factory=lambda **kwargs:connection)
+        transport.open()
+        with self.assertRaises(TransportTimeoutError):transport.settle_input(max_bytes=1)
+        self.assertEqual(connection.timeout,.8)
+        cancelled=threading.Event();cancelled.set()
+        with self.assertRaises(JobCancelled):transport.settle_input(JobContext("x",cancelled,lambda *args:None))
+        self.assertEqual(connection.timeout,.8)
+        with self.assertRaises(ValueError):transport.settle_input(maximum=float("inf"))
+        transport.close()
+
     def test_does_not_open_automatically(self):
         factory = Mock()
 

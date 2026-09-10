@@ -24,7 +24,7 @@ class LegacyProxmarkClient:
         self.monotonic = monotonic
         self.device_resolver = device_resolver
 
-    def _exchange(self, device, context, command, args=(0, 0, 0), data=b""):
+    def _exchange(self, device, context, command, args=(0, 0, 0), data=b"", *, stop_field=False):
         if command not in {0x0107, 0x0385, 0x0620, 0x0622}:
             raise ToolError("UNSUPPORTED", "Commande historique non autorisée")
         if self.device_resolver is not None:
@@ -41,9 +41,19 @@ class LegacyProxmarkClient:
         try:
             context.check_cancelled()
             transport.open()
-            reset = getattr(transport, "discard_input", None)
-            if reset:
-                reset()
+            settle = getattr(transport, "settle_input", None)
+            if settle:
+                settle(context)
+            else:
+                reset = getattr(transport, "discard_input", None)
+                if reset:
+                    reset()
+            if stop_field:
+                if command != 0x0107:
+                    raise ToolError("UNSUPPORTED", "L’arrêt du champ requiert une vérification de version.")
+                if transport.write(HEADER.pack(0x0500, 0, 0, 0) + bytes(512)) != PACKET_SIZE:
+                    raise ToolError("PROXMARK_IO", "Commande d’arrêt incomplète")
+                time.sleep(0.05)
             if transport.write(request) != PACKET_SIZE:
                 raise ToolError("PROXMARK_IO", "Requête Proxmark incomplète")
             while packets < 16 and self.monotonic() < deadline:
@@ -70,7 +80,8 @@ class LegacyProxmarkClient:
                 elif code == 0x00FF:
                     return (a, b, c), payload, "\n".join(debug)
                 else:
-                    raise ToolError("PROXMARK_PROTOCOL", "Firmware incompatible avec le protocole historique 2016")
+                    raise ToolError("PROXMARK_PROTOCOL", "Réponse historique désynchronisée ou non prise en charge",
+                                    details={"packet": packets, "received_bytes": received, "zero_header": code == 0})
             raise ToolError("PROXMARK_TIMEOUT", "Le Proxmark ne répond pas dans le délai prévu",
                             details={"operation": {0x0107: "version", 0x0385: "hf_select", 0x0620: "read_block", 0x0622: "write_block"}[command],
                                      "received_bytes": received, "packets": packets, "timeout_s": 2.5})
@@ -119,12 +130,13 @@ class LegacyProxmarkClient:
             current = self.device_resolver(device)
             if current is None or current.endpoints != device.endpoints:
                 return
-        transport = self.transport_factory(device)
-        try:
-            transport.open()
-            transport.write(HEADER.pack(0x0500, 0, 0, 0) + bytes(512))
-        finally:
-            transport.close()
+        from types import SimpleNamespace
+        # OFF itself has no ACK. A subsequent version response on the SAME
+        # connection confirms firmware processing before closing USB. Closing
+        # immediately after write could discard a partially queued USB frame.
+        _args, _payload, text = self._exchange(device, SimpleNamespace(check_cancelled=lambda: None), 0x0107, stop_field=True)
+        if "Prox/RFID mark3" not in text or not re.search(r"(?im)^os:.*2016-", text):
+            raise ToolError("PROXMARK_CLEANUP", "Réponse attendue après l’arrêt du champ non confirmée")
 
     def write_data_block(self, device, context, block, slot, key, value, *, confirmed=False):
         from app.captures.mifare import block_sector

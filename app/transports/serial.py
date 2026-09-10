@@ -1,4 +1,5 @@
 import logging
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -67,6 +68,41 @@ class SerialTransport(Transport):
             self._connection.reset_input_buffer()
         except Exception as exc:
             raise self._normalized_error(exc, "vidage réception") from exc
+
+    def settle_input(self, context=None, *, quiet=0.05, maximum=0.4, max_bytes=32768):
+        """Drain delayed bytes before a legacy transaction, with finite bounds.
+
+        An immediate tcflush can cut an in-flight USB packet in the middle.
+        Waiting for a short quiet interval avoids treating its remaining bytes
+        as the next command's header. Discovery never invokes this operation.
+        """
+        if not 0 < quiet <= maximum <= 1 or type(max_bytes) is not int or not 1 <= max_bytes <= 65536:
+            raise ValueError("limites de synchronisation invalides")
+        connection = self._require_connection()
+        previous = getattr(connection, "timeout", self.timeout)
+        started = last = time.monotonic()
+        received = 0
+        connection.timeout = min(self.timeout, 0.02)
+        try:
+            while time.monotonic() - started < maximum:
+                if context is not None:
+                    context.check_cancelled()
+                try:
+                    chunk = connection.read(4096)
+                except Exception as error:
+                    raise self._normalized_error(error, "synchronisation") from error
+                received += len(chunk)
+                if received > max_bytes:
+                    raise TransportTimeoutError("Flux série résiduel trop volumineux")
+                if chunk:
+                    last = time.monotonic()
+                elif time.monotonic()-last >= quiet:
+                    return received
+                else:
+                    time.sleep(0.005)
+            raise TransportTimeoutError("Le flux série ne revient pas au repos")
+        finally:
+            connection.timeout = previous
 
     def open(self) -> None:
         if self.is_open:

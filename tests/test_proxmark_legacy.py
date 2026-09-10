@@ -16,6 +16,14 @@ def packet(command=0xff, args=(0, 0, 0), payload=b""):
 
 
 class LegacyTests(unittest.TestCase):
+    def test_field_off_waits_for_version_on_the_same_connection_before_close(self):
+        first,second=b"Prox/RFID mark3 RFID instrument",b"os: fixture 2016-11-14"
+        client,transport=self.client(packet(0x100,(len(first),0,0),first)+packet(0x100,(len(second),0,0),second)+packet())
+        client.field_off(self.device)
+        self.assertEqual(struct.unpack("<Q",transport.written_data[:8])[0],0x500)
+        self.assertEqual(struct.unpack("<Q",transport.written_data[544:552])[0],0x107)
+        self.assertFalse(transport.is_open)
+
     def setUp(self):
         self.context = JobContext("test", threading.Event(), lambda *args: None)
         self.device = SimpleNamespace(endpoints={"serial": ("COM10",)})
