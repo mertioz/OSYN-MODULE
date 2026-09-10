@@ -54,6 +54,7 @@ class LegacyLFClient:
         self.device_resolver = device_resolver
 
     def _run(self, device, commands, context):
+        band = "HF" if commands == ["hf search"] else "LF"
         if self.device_resolver is not None:
             current = self.device_resolver(device)
             if current is None or current.endpoints != device.endpoints:
@@ -75,11 +76,11 @@ class LegacyLFClient:
             output = result.stdout + "\n" + result.stderr
             lower = output.casefold()
             if result.returncode or any(word in lower for word in ("unknown command", "offline", "timeout", "timed out", "cannot open", "permission denied", "usb communication error", "failed to communicate")):
-                raise ToolError("LF_RUNTIME", "Le client LF n’a pas terminé correctement.", details={"returncode": result.returncode})
+                raise ToolError(band + "_RUNTIME", "Le client " + band + " n’a pas terminé correctement.", details={"returncode": result.returncode})
             return output
         except DeviceOperationError as error:
-            primary = ToolError("LF_TIMEOUT" if error.code == "COMMAND_TIMEOUT" else "LF_RUNTIME",
-                                "Communication LF interrompue ou délai dépassé.", details={"cause_code": error.code})
+            primary = ToolError(band + ("_TIMEOUT" if error.code == "COMMAND_TIMEOUT" else "_RUNTIME"),
+                                "Communication " + band + " interrompue ou délai dépassé.", details={"cause_code": error.code})
             raise primary from error
         except BaseException as error:
             primary = error
@@ -92,7 +93,7 @@ class LegacyLFClient:
                     if isinstance(primary, ToolError):
                         primary.details["cleanup_error"] = getattr(error, "code", type(error).__name__)
                     else:
-                        raise ToolError("LF_CLEANUP", "Arrêt du champ LF non confirmé.",
+                        raise ToolError(band + "_CLEANUP", "Arrêt du champ " + band + " non confirmé.",
                                         details={"cause_code": getattr(error, "code", type(error).__name__),
                                                  "original_error": type(primary).__name__ if primary else None}) from error
 

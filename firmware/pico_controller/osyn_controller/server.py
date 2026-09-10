@@ -159,6 +159,8 @@ class ControllerServer:
                     oversized = False
                     _write_response(output_stream, encoded)
                     if post_action is not None:
+                        import time
+                        time.sleep_ms(100)  # Preserve the reboot ACK before USB resets.
                         post_action()
                 elif not oversized:
                     buffer.extend(char.encode("utf-8"))
