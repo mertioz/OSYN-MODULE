@@ -42,14 +42,15 @@ class ObservationDialog(tk.Toplevel):
     def render(self, capture, data):
         job = data.get("job") or {}
         busy = job.get("state") in {"RUNNING", "QUEUED"}
-        key = (capture.encode(), str(job), data.get("plan_revision"), str(data.get("restore_result")))
+        hardware_status = data.get("statuses", {}).get("rfid" if capture.kind is ToolKind.LF else capture.kind.value, {})
+        key = (capture.encode(), str(job), str(hardware_status), data.get("plan_revision"), str(data.get("restore_result")))
         if key == self._key:
             return
         self._key = key
         clear_children(self.body)
         classic = capture.kind is ToolKind.RFID and capture.protocol == "MIFARE Classic"
         can_analyze = (classic and capture.hardware.get("backend") in {"proxmark3-legacy", "proxmark3-rrg"}
-                       and bool(capture.raw.get("uid") or capture.decoded.get("uid")))
+                       and bool(capture.raw.get("uid") or capture.decoded.get("uid")) and hardware_status.get("available"))
         complete = classic and capture.state.value == "COMPLETE"
         title = "Analyse complète" if complete else "Lecture partielle" if classic and capture.state.value == "PARTIAL" else "Carte détectée" if classic else capture.title
         ttk.Label(self.body, text=title, style="ScreenTitle.TLabel").pack(anchor="w")
@@ -80,7 +81,7 @@ class ObservationDialog(tk.Toplevel):
             button("Exporter", self.screen._export, True)
         elif can_analyze:
             button("Analyser", lambda: self.screen._read_classic(False), True)
-        elif self.screen._replayable(capture):
+        elif hardware_status.get("can_transmit") and self.screen._replayable(capture):
             button("Envoyer", self.screen._send, True)
         button("Détails", self.screen._details)
         if not classic and capture.kind in {ToolKind.INFRARED, ToolKind.SUBGHZ, ToolKind.IBUTTON}:
