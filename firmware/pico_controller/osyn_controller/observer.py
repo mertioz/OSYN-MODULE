@@ -61,11 +61,27 @@ class EdgeObserver:
         if self.frame_start is None:
             return
         if self.frame and len(self.frame) % 2 == 1 and len(self.frame) <= 1023 and all(80 <= d <= 30000 for d in self.frame) and 2000 <= sum(self.frame) <= 200000:
+            now = self.clock.ticks_ms()
+            previous = self.frames[-1] if self.frames else None
+            if previous and self.clock.ticks_diff(now, previous["captured_ms"]) < 300 and previous.get("count", 1) < 65535:
+                old = previous["pulses_us"]
+                same = len(old) == len(self.frame) and all(abs(a - b) <= max(a, b) * 0.20 for a, b in zip(old, self.frame))
+                repeat = (self.active_level == 0 and len(self.frame) == 3 and
+                          all(abs(a - b) <= b * 0.30 for a, b in zip(self.frame, (9000, 2250, 560))) and
+                          len(old) >= 67 and abs(old[0] - 9000) < 2700 and abs(old[1] - 4500) < 1350)
+                if same or repeat:
+                    # Retain the full command while a remote sends short NEC
+                    # repeats. Coalescing occurs outside IRQ, before USB drains.
+                    previous["count"] = previous.get("count", 1) + 1
+                    previous["captured_ms"] = now
+                    self.frame = []
+                    self.frame_start = None
+                    return
             if len(self.frames) >= self.QUEUE_LIMIT:
-                self.frames.pop(0)
-                self.dropped = min(65535, self.dropped + 1)
+                removed = self.frames.pop(0)
+                self.dropped = min(65535, self.dropped + removed.get("count", 1))
             self.frames.append({"pulses_us": self.frame, "truncated": False,
-                                "captured_ms": self.clock.ticks_ms()})
+                                "captured_ms": now, "count": 1})
         self.frame = []
         self.frame_start = None
 

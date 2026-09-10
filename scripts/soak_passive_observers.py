@@ -42,8 +42,8 @@ def run(frames):
                 for event in observer.poll()["events"]:
                     capture = decoder.decode("infrared", event)
                     if capture:
-                        valid += 1
-                        buffer.add(capture)
+                        valid += event.get("count", 1)
+                        buffer.add(capture, event.get("count", 1))
             if index == 1000:
                 gc.collect()
                 baseline = tracemalloc.get_traced_memory()[0]

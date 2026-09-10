@@ -16,12 +16,14 @@ class ObservationBuffer:
         self.pending = OrderedDict()
         self.writes = 0
 
-    def add(self, capture):
+    def add(self, capture, count=1):
+        if type(count) is not int or not 1 <= count <= 65535:
+            raise ValueError("compte d’observations invalide")
         key = observation_key(capture)
         now = self.clock()
         row = self.pending.get(key)
         if row is None:
-            self.sink(capture, 1)
+            self.sink(capture, count)
             self.writes += 1
             self.pending[key] = [capture, 0, now]
         else:
@@ -35,7 +37,7 @@ class ObservationBuffer:
             if capture.decoded.get("repeat"):
                 capture = replace(row[0], created_at=capture.created_at,
                                   decoded={**row[0].decoded, "last_was_repeat": True})
-            row[0], row[1] = capture, row[1] + 1
+            row[0], row[1] = capture, row[1] + count
             self.pending.move_to_end(key)
         while len(self.pending) > self.limit:
             _, oldest = self.pending.popitem(last=False)
@@ -127,7 +129,7 @@ class ObserverService:
                     for event in (*events, *activity):
                         capture = self._decoders[name].decode("infrared" if name == "infrared" else "subghz", event, source=name)
                         if capture is not None:
-                            self.buffer.add(capture)
+                            self.buffer.add(capture, event.get("count", 1))
                     self._failures[name] = 0
                     self._next[name] = self.clock() + 1
                 except Exception as error:

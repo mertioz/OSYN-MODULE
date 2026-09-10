@@ -203,8 +203,10 @@ class ContinuousIRTests(unittest.TestCase):
         clock, pin = Clock(), Pin(13)
         observer = EdgeObserver(SimpleNamespace(), clock, pin)
         observer.start()
-        for _ in range(1000):
-            emit(observer, pin, clock)
+        for index in range(1000):
+            pulses = nec_pulses()
+            pulses[3] = 1690 if index % 2 else 560
+            emit(observer, pin, clock, pulses)
         self.assertEqual(len(observer.frames), 8)
         self.assertEqual(observer.dropped, 992)
         for _ in range(3000):
@@ -214,6 +216,19 @@ class ContinuousIRTests(unittest.TestCase):
         self.assertFalse(observer.overflow)
         self.assertTrue(observer.enabled)
         self.assertEqual(len(observer.durations), 2048)
+
+    def test_holding_remote_preserves_full_command_and_counts_before_usb(self):
+        clock, pin = Clock(), Pin(13)
+        observer = EdgeObserver(None, clock, pin)
+        observer.start()
+        emit(observer, pin, clock)
+        for _ in range(100):
+            emit(observer, pin, clock, [9000, 2250, 560])
+        events = observer.poll()["events"]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["count"], 101)
+        self.assertEqual(events[0]["pulses_us"], nec_pulses())
+        self.assertEqual(observer.dropped, 0)
 
     def test_tx_suppresses_self_echo_then_resumes_and_pwm_off(self):
         clock = Clock()
