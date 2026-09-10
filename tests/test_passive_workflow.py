@@ -137,6 +137,13 @@ class ObservationHistoryTests(unittest.TestCase):
         self.assertEqual(len(capture.decoded["observation"]["timestamps"]), 32)
         self.assertEqual(capture.decoded["observation"]["count"], 80)
 
+    def test_changed_recovered_key_retains_a_distinct_private_dump(self):
+        source = card(blocks=["11" * 16] * 20)
+        first = self.store.observe(replace(source, decoded={**source.decoded, "credentials": {"0": {"a": "AAAAAAAAAAAA"}}}))
+        second = self.store.observe(replace(source, decoded={**source.decoded, "credentials": {"0": {"a": "BBBBBBBBBBBB"}}}), sighting=False)
+        self.assertNotEqual(first.identifier, second.identifier)
+        self.assertEqual(self.store.load(first.identifier).decoded["credentials"]["0"]["a"], "AAAAAAAAAAAA")
+
     def test_service_detection_persists_without_save_and_partial_export_denied(self):
         runtime = RuntimeService(RuntimeSettings(), store=MemoryStore())
         try:

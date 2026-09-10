@@ -29,6 +29,14 @@ def changed_memory(previous, current):
         old, new = previous.raw.get(name), current.raw.get(name)
         if old and new and (len(old) != len(new) or any(a is not None and b is not None and a != b for a, b in zip(old, new))):
             return True
+    # Redacted trailers keep keys in the private credential map. A changed
+    # recovered key is a changed dump even when all visible data bytes agree.
+    prior = previous.decoded.get("credentials", {})
+    for sector, pair in current.decoded.get("credentials", {}).items():
+        for slot, value in pair.items():
+            old = prior.get(sector, {}).get(slot)
+            if old is not None and old.upper() != value.upper():
+                return True
     return False
 
 
