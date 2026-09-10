@@ -44,8 +44,8 @@ def main():
     args = parser.parse_args()
     capture = None
     if args.screenshots:
-        from PIL import ImageGrab
-        capture = ImageGrab.grab
+        from scripts.ui_screenshot import save_widget
+        capture = save_widget
         args.screenshots.mkdir(parents=True, exist_ok=True)
     config = OSYNConfig()
     runtime = RuntimeService(config.runtime, store=MemoryStore())
@@ -66,11 +66,11 @@ def main():
             window.root.attributes('-topmost', True)
         window.root.report_callback_exception = lambda *exc: errors.append(str(exc[1]))
         destinations = [(screen, section) for screen in ScreenId
-                        for section in (('wifi', 'bluetooth', 'lan') if screen is ScreenId.NETWORK else ('home', 'rfid', 'lf', 'ibutton', 'infrared', 'subghz', 'library', 'dictionaries') if screen is ScreenId.TOOLS else (None,))]
+                        for section in (('wifi', 'bluetooth', 'lan') if screen is ScreenId.NETWORK else ('home', 'rfid', 'ibutton', 'infrared', 'subghz', 'library', 'dictionaries') if screen is ScreenId.TOOLS else (None,))]
         if args.details:
             destinations += [(ScreenId.MICROCONTROL, 'module:' + identifier) for identifier in ('status_led', 'buzzer', 'ir_rx', 'ir_tx', 'ibutton', 'cc1101_433')]
             destinations += [(ScreenId.TOOLS, 'details:' + kind) for kind in ('rfid', 'lf', 'ibutton', 'infrared', 'subghz')]
-            destinations += [(ScreenId.TOOLS, 'dialog:' + kind) for kind in ('filepicker', 'restore')]
+            destinations += [(ScreenId.TOOLS, 'dialog:' + kind) for kind in ('filepicker', 'restore', 'rfid-detected', 'rfid-complete', 'lf', 'infrared', 'rf-activity')]
         screens = iter(destinations)
         def audit_widgets(root):
             stack = [root]
@@ -89,6 +89,8 @@ def main():
                     x, y = widget.winfo_rootx(), widget.winfo_rooty()
                     if x < 0 or y < 0 or x + widget.winfo_width() > widget.winfo_screenwidth() or y + widget.winfo_height() > widget.winfo_screenheight():
                         errors.append('Dialog extends beyond the screen: ' + widget.title())
+                    if capture:
+                        capture(widget, args.screenshots / ('dialog-' + str(len(results)) + '.png'))
                     found = True
                     results.append({'surface': 'details', 'title': widget.title(),
                                     'size': [widget.winfo_width(), widget.winfo_height()]})
@@ -116,7 +118,7 @@ def main():
                             'fullscreen': bool(window.root.attributes('-fullscreen'))})
             if capture:
                 x, y = window.root.winfo_rootx(), window.root.winfo_rooty()
-                capture(bbox=(x, y, x + width, y + height)).save(args.screenshots / f'{screen.value}-{getattr(panel, "_view", "main")}.png')
+                capture(window.root, args.screenshots / f'{screen.value}-{getattr(panel, "_view", "main")}.png')
             window.root.after(50, advance)
         def advance():
             try:
@@ -132,9 +134,24 @@ def main():
                 panel._show_module(module)
                 window._select_screen(ScreenId.HOME)
             elif section and section.startswith('dialog:'):
-                window.root.after(250, close_details)
+                window.root.after(900, close_details)
                 if section == 'dialog:filepicker':
                     askopenfilename(parent=window.root, initialdir=directory, title='Fichiers OSYN')
+                elif section != 'dialog:restore':
+                    from dataclasses import replace
+                    from types import SimpleNamespace
+                    from tests.test_passive_workflow import card
+                    from tests.test_captures import synthetic_captures
+                    from app.captures.models import Capture, ToolKind
+                    samples = {'rfid-detected': card(), 'rfid-complete': card(blocks=['11' * 16] * 20),
+                        'lf': Capture(ToolKind.LF, 'EM410x', {'uid': '0102030405'}), 'infrared': synthetic_captures()[2],
+                        'rf-activity': Capture(ToolKind.SUBGHZ, 'RF activity', {'activity': True, 'rssi_peak_dbm': -65, 'rssi_average_dbm': -70, 'duration_ms': 200, 'frequency_hz': 433920000, 'truncated': True})}
+                    sample = samples[section.split(':', 1)[1]]
+                    panel = window._screens[ScreenId.TOOLS]
+                    tools._publish(sample, opened=True)
+                    panel.render(SimpleNamespace(tools=tools.snapshot()))
+                    panel._popup.wait_window()
+                    panel._popup = None
                 else:
                     confirm_restore(window.root, {'source':'Fixture UI', 'target':{'protocol':'MIFARE Classic','uid':'Fixture'},
                         'compatibility':'Fixture sans matériel', 'verification':'Aucune écriture pendant ce test',

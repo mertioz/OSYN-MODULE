@@ -5,6 +5,7 @@ to a separate build directory before two guarded C edits. OSYN refuses to
 accept a clean generic HF absence without the resulting completion marker.
 """
 import argparse
+import ctypes.util
 import shutil
 import subprocess
 from pathlib import Path
@@ -50,17 +51,37 @@ int CmdHFSearch(const char *Cmd) {
 
 
 def build(source, target):
+    if source.resolve() == target.resolve() or source.resolve() in target.resolve().parents:
+        raise ValueError("Use a separate build directory; never modify the original installation")
     revision = subprocess.run(["git", "-C", str(source), "rev-parse", "HEAD"], check=True, capture_output=True, text=True, timeout=10).stdout.strip()
     if revision != REVISION:
         raise ValueError("This adapter requires the installed d1057e7 historical source")
     if target.exists():
-        raise ValueError("Build destination already exists; inspect it before rebuilding")
-    shutil.copytree(source, target)
+        if not (target / "client/cmdhf.c").is_file() or MARKER not in (target / "client/cmdhf.c").read_text():
+            raise ValueError("Existing destination is not an OSYN diagnostic build")
+    else:
+        shutil.copytree(source, target)
     main, hf = target / "client/cmdmain.c", target / "client/cmdhf.c"
     a, b = instrument(main.read_text(), hf.read_text())
     main.write_text(a)
     hf.write_text(b)
-    subprocess.run(["make", "-C", str(target / "client"), "-j1", "proxmark3"], check=True, timeout=600)
+    close_path = target / "client/cmdhf14b.c"
+    text = close_path.read_text()
+    begin = text.index("int rawClose(void){")
+    end = text.index("int HF14BCmdRaw", begin)
+    block = text[begin:end]
+    # Firmware SendRawCommand14443B only ACKs datalen > 0 && recv > 0.
+    # rawClose sends {0,0,0}: its old timeout is an intentional drain, not
+    # a failed read. Passing NULL keeps identical I/O/wait behavior and marks
+    # this one non-response wait as such to the diagnostic wrapper.
+    block = block.replace("WaitForResponseTimeout(CMD_ACK,&resp,1000)", "WaitForResponseTimeout(CMD_ACK,NULL,1000)")
+    close_path.write_text(text[:begin] + block + text[end:])
+    libraries = [ctypes.util.find_library(name) for name in ("readline", "tinfo", "ncursesw")]
+    if not all(libraries):
+        raise ValueError("The installed client runtime libraries could not be located")
+    # Link the same installed runtime SONAMEs; no root/dev-package installation.
+    flags = " ".join("-l:" + name for name in libraries) + " -lpthread -lm ../liblua/liblua.a -ldl"
+    subprocess.run(["make", "-C", str(target / "client"), "-j1", "proxmark3", "LDLIBS=" + flags], check=True, timeout=600)
     print("Diagnostic client built:", target / "client/proxmark3")
 
 

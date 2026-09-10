@@ -17,6 +17,7 @@ class ObservationDialog(tk.Toplevel):
         self.title(capture.title)
         self.transient(screen.winfo_toplevel())
         self.overrideredirect(True)
+        self.attributes("-topmost", True)
         self.configure(background="#0B1016")
         self.protocol("WM_DELETE_WINDOW", self.close)
         self.bind("<Escape>", lambda event: self.close())
@@ -74,7 +75,7 @@ class ObservationDialog(tk.Toplevel):
         if not classic and capture.kind in {ToolKind.INFRARED, ToolKind.SUBGHZ, ToolKind.IBUTTON}:
             button("Exporter", self.screen._export)
         button("Fermer", self.close)
-        if classic:
+        if classic and not complete:
             ttk.Button(self.body, text="Sources de clés…", style="Touch.TButton", command=self.screen._open_dictionaries).pack(anchor="w", pady=4)
         plan = data.get("restore_plan")
         if plan and plan.get("source_id") == capture.identifier:
@@ -82,3 +83,7 @@ class ObservationDialog(tk.Toplevel):
         result = data.get("restore_result")
         if result and result.get("source_id") == capture.identifier:
             ttk.Label(self.body, text="Restauration : " + result.get("state", ""), style="Body.TLabel").pack(anchor="w")
+        background = ttk.Style(self).lookup("Root.TFrame", "background") or "#0B1016"
+        for child in self.body.winfo_children():
+            if isinstance(child, ttk.Label):
+                child.configure(background=background)
