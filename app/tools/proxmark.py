@@ -286,8 +286,12 @@ class ProxmarkAdapter:
         if card["block_count"]:
             raw["blocks"] = [None] * card["block_count"]
         protocol = "MIFARE Classic" if card["block_count"] else card["technology"]
-        card.setdefault("frequency_hz", 125000 if band == "lf" else 13560000)
-        card.setdefault("frequency_basis", "nominal")
+        if band == "hf":
+            card.setdefault("frequency_hz", 13560000)
+        elif card["technology"] in {"EM410x", "HID Prox", "Indala"}:
+            card.setdefault("frequency_hz", 125000)
+        if card.get("frequency_hz"):
+            card.setdefault("frequency_basis", "nominal")
         return analyze(Capture(ToolKind.LF if band == "lf" else ToolKind.RFID, protocol, raw, title=card["technology"], decoded=card,
                                hardware={"backend": "proxmark3-legacy" if historical else "proxmark3-rrg", "device": device.name, "band": band}))
 

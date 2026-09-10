@@ -54,7 +54,9 @@ class ObservationDialog(tk.Toplevel):
         identity = capture.raw.get("uid") or capture.raw.get("rom")
         text = capture.title + ("\nID : " + identity if identity else "")
         if capture.kind in {ToolKind.RFID, ToolKind.LF}:
-            text += "\n" + ("125 kHz · LF" if capture.kind is ToolKind.LF else "13,56 MHz · HF")
+            frequency = capture.decoded.get("frequency_hz")
+            lf_label = f"{frequency / 1000:g} kHz · LF" if type(frequency) is int else "Basse fréquence · LF"
+            text += "\n" + (lf_label if capture.kind is ToolKind.LF else "13,56 MHz · HF")
         elif capture.decoded.get("command"):
             text += "\nAdresse " + str(capture.decoded.get("address")) + " · commande " + str(capture.decoded["command"])
         ttk.Label(self.body, text=text, style="Body.TLabel", wraplength=555).pack(anchor="w", pady=(12, 10))
