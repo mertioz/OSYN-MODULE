@@ -866,7 +866,7 @@ def _fit_dialog(dialog: tk.Toplevel, width: int, height: int) -> None:
     # labwc may retain the initial small transient's position while its client
     # area grows. Appliance dialogs own their close controls and must fit the
     # physical screen without decorations or window-manager repositioning.
-    if owner is not None and bool(owner.attributes("-fullscreen")):
+    if owner is not None and (owner.winfo_class().casefold() == "osynappliance" or bool(owner.attributes("-fullscreen"))):
         dialog.overrideredirect(True)
     dialog.update_idletasks()
     screen_width = dialog.winfo_screenwidth()

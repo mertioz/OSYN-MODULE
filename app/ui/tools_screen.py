@@ -302,11 +302,24 @@ class ToolsScreen(ttk.Frame):
 
     def _send(self):
         capture = self._capture()
-        if capture and messagebox.askyesno("Envoyer cette capture ?",
-            f"{capture.title}\n{capture.protocol}\n{len(capture.raw.get('pulses_us', ()))} impulsions · {sum(capture.raw.get('pulses_us', ())) / 1000:.1f} ms\n"
-            + ("IR 38 kHz" if capture.kind is ToolKind.INFRARED else "433,92 MHz OOK · −10 dBm")
-            + "\nUn seul envoi vers votre équipement. Continuer ?", parent=self):
-            self._call(lambda: self.actions.transmit(self._view, confirmed=True))
+        if not capture:
+            return
+        from app.tools.restore import fingerprint
+        compatibility = replay_compatibility(capture)
+        if not compatibility["supported"]:
+            self._message.configure(text=compatibility["reason"])
+            return
+        plan = {"source": capture.title + " · " + capture.protocol,
+                "target": {"protocol": "IR 38 kHz" if capture.kind is ToolKind.INFRARED else "433,92 MHz OOK",
+                           "description": "votre équipement placé devant l’émetteur IR" if capture.kind is ToolKind.INFRARED else "votre récepteur radio compatible"},
+                "compatibility": compatibility["reason"],
+                "verification": "Le Pico confirme la fin de l’émission et l’arrêt de sa sortie ; l’effet sur l’équipement nécessite une observation.",
+                "preserved": ("Capture enregistrée",), "changes": [], "unchanged": 0, "skipped": [],
+                "action_summary": f"Un seul envoi · {len(capture.raw['pulses_us'])} impulsions · {sum(capture.raw['pulses_us'])/1000:.1f} ms"}
+        digest = fingerprint(capture)
+        if confirm_restore(self, plan, heading="Envoyer cette capture", accept_label="Confirmer l’envoi"):
+            self._call(lambda: self.actions.transmit(capture.kind, confirmed=True,
+                       expected_capture_id=capture.identifier, expected_digest=digest))
 
     def _read_classic(self, custom):
         path = filedialog.askopenfilename(parent=self, title="Liste de clés MIFARE", filetypes=(("Liste de clés", "*.dic *.txt"),)) if custom else None

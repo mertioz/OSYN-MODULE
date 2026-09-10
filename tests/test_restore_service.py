@@ -24,6 +24,18 @@ from app.transports.fake import MemoryTransport
 
 
 class RestoreServiceTests(unittest.TestCase):
+    def test_replay_confirmation_cannot_send_a_different_current_capture(self):
+        from tests.test_captures import synthetic_captures
+        source=synthetic_captures()[2]
+        self.service._publish(source)
+        digest=fingerprint(source)
+        self.service._publish(replace(source,notes="changed after preview"))
+        with self.assertRaises(ToolError):self.service.transmit("infrared",confirmed=True,expected_capture_id=source.identifier,expected_digest=digest)
+        self.pico.transmit.assert_not_called()
+        current=self.service.current("infrared")
+        self.wait(self.service.transmit("infrared",confirmed=True,expected_capture_id=current.identifier,expected_digest=fingerprint(current)))
+        self.pico.transmit.assert_called_once()
+
     def setUp(self):
         self.directory=tempfile.TemporaryDirectory();self.addCleanup(self.directory.cleanup)
         self.runtime=RuntimeService(RuntimeSettings(),store=MemoryStore());self.addCleanup(self.runtime.close)

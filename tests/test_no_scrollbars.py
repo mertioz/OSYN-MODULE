@@ -37,7 +37,7 @@ class TouchScrollTests(unittest.TestCase):
         dialog.destroy()
 
     def setUp(self):
-        try:self.root=tk.Tk()
+        try:self.root=tk.Tk(className="OSYNAppliance")
         except tk.TclError:self.skipTest("affichage absent")
         self.root.geometry("1024x600")
         self.errors=[]

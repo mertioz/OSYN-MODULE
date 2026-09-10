@@ -117,7 +117,10 @@ pilote universel de mémoire, authentification ou écriture.
 IR conserve NEC/NEC extended, adresse/commande et timings bruts. Une trame brute
 valide reste rejouable à 38 kHz, même sans décodage ; aucune porteuse n’est mesurée
 par le récepteur démodulé. RX utilise des fenêtres de 700 ms maximum, TX 200 ms,
-avec arrêt de l’IRQ/PWM et sortie basse. La bibliothèque ne déclenche pas le TX.
+avec arrêt de l’IRQ/PWM et sortie basse. La bibliothèque ne déclenche pas le TX. L’envoi utilise la même revue
+source/cible/compatibilité/vérification que les restaurations ; la confirmation
+est liée à l’identifiant et à l’empreinte de la capture affichée, pour refuser
+un résultat remplacé pendant la revue.
 
 Sub-GHz conserve le profil 433,92 MHz OOK. Des trames tri-state PT2262 compatibles,
 répétées à l’identique avec synchronisation, permettent une classification de

@@ -258,8 +258,12 @@ class ToolsService:
     def check_radio(self):
         return self._submit("check_radio", self.pico.check_radio, ("pico", "usb", "subghz"))
 
-    def transmit(self, kind, *, confirmed=False):
+    def transmit(self, kind, *, confirmed=False, expected_capture_id=None, expected_digest=None):
         if not confirmed:
             raise ToolError("CONFIRM_REQUIRED", "Confirmez le signal à envoyer")
         capture = self.current(kind)
+        from app.tools.restore import fingerprint
+        if (expected_capture_id is not None and capture.identifier != expected_capture_id or
+                expected_digest is not None and fingerprint(capture) != expected_digest):
+            raise ToolError("SOURCE_CHANGED", "La capture a changé ; examinez le nouvel envoi avant de confirmer.")
         return self._submit("transmit", lambda context: self.pico.transmit(capture, context, confirmed=True), ("pico", "usb", capture.kind.value))

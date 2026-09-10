@@ -141,7 +141,7 @@ class ToolsWidgetTests(unittest.TestCase):
         screen.select("infrared")
         capture = synthetic_captures()[2]
         screen._data = {"captures": {"infrared": capture.to_dict()}}
-        with patch("app.ui.tools_screen.messagebox.askyesno", return_value=False):
+        with patch("app.ui.tools_screen.confirm_restore", return_value=False):
             screen._send()
         actions.transmit.assert_not_called()
 
