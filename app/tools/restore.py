@@ -29,6 +29,11 @@ class DeadlineContext:
         self.check_cancelled()
         return self.parent.progress(*args)
 
+    def presence(self, state):
+        notify = getattr(self.parent, "presence", None)
+        if notify:
+            notify(state)
+
     def sleep(self, seconds):
         self.check_cancelled()
         self.parent.sleep(min(seconds, max(0, self.deadline-time.monotonic())))
@@ -94,6 +99,7 @@ def execute_plan(plan, session, context, *, confirmed=False, publish=None, monot
         session.check_target(plan.target, context)
         for check in plan.checks:
             context.check_cancelled()
+            session.check_target(plan.target, context)
             if session.read(check, context) != check.before:
                 raise ToolError("TARGET_CHANGED", "Une zone inchangée du plan a été modifiée ; préparez un nouveau plan.")
         for index, change in enumerate(plan.changes):
@@ -105,6 +111,7 @@ def execute_plan(plan, session, context, *, confirmed=False, publish=None, monot
             if session.read(change, context) != change.before:
                 raise ToolError("TARGET_CHANGED", "La cible a changé depuis le plan ; aucune écriture supplémentaire.")
             context.check_cancelled()
+            session.check_target(plan.target, context)
             write_error = None
             try:
                 session.write(change, context)

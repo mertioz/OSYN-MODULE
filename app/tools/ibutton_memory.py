@@ -44,14 +44,26 @@ class IButtonSession:
         self.rom = family["rom"]
         count = family["memory_size"] // 32
         pages = list(source.raw.get("pages", [None] * count))
-        for page in range(count):
-            context.check_cancelled()
-            context.progress(page, count, f"Lecture page {page + 1}/{count}")
-            pages[page] = self.read(Change(page, "", ""), context)
-            value = analyze(replace(source, raw={"rom": self.rom, "pages": pages, "page_size": 32}))
+        from app.tools.presence import TargetPresence, ReadPaused
+        presence = TargetPresence(lambda: self.request("ibutton.read").get("rom"), self.rom, context,
+                                  absent_codes=("IBUTTON_REMOVED", "IBUTTON_CHANGED"))
+        def checkpoint():
+            return analyze(replace(source, raw={"rom": self.rom, "pages": list(pages), "page_size": 32}))
+        try:
+            presence.confirm()
+            for page in range(count):
+                if pages[page] is not None:
+                    continue
+                context.progress(page, count, f"Lecture page {page + 1}/{count}")
+                pages[page] = presence.perform(lambda: self.read(Change(page, "", ""), context))
+                if publish:
+                    publish(checkpoint())
+        except ReadPaused:
+            pass
+        finally:
             if publish:
-                publish(value)
-        return value
+                publish(checkpoint())
+        return checkpoint()
 
     def prepare(self, source, context):
         if source.kind is not ToolKind.IBUTTON or "pages" not in source.raw:

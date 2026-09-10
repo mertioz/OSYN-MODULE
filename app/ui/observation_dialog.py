@@ -28,6 +28,10 @@ class ObservationDialog(tk.Toplevel):
         self.grab_set()
 
     def close(self):
+        data = self.screen._data
+        if ((data.get("live_read") or {}).get("kind") == self.kind.value
+                and (data.get("job") or {}).get("state") in {"RUNNING", "QUEUED"}):
+            self.screen._cancel()
         self.grab_release()
         self.screen._popup = None
         self.destroy()
@@ -44,9 +48,13 @@ class ObservationDialog(tk.Toplevel):
         busy = job.get("state") in {"RUNNING", "QUEUED"}
         hardware_status = data.get("statuses", {}).get("rfid" if capture.kind is ToolKind.LF else capture.kind.value, {})
         status = ((job.get("progress") or {}).get("message") if busy else job.get("message") if job.get("state") == "FAILED" else None)
+        live = data.get("live_read") or {}
+        if live.get("kind") == capture.kind.value and live.get("state") in {"waiting", "checking", "removed", "wrong_target", "paused"}:
+            status = live.get("message")
         message = str(status or capture.analysis.get("summary", "Conservé dans l’historique"))[:240]
         key = (capture.identifier, capture.title, capture.state.value, busy,
                hardware_status.get("available"), hardware_status.get("can_transmit"),
+               data.get("opened_origin"), live.get("state"),
                data.get("plan_revision"), str(data.get("restore_result")))
         if key == self._key:
             if self._status_label.cget("text") != message:
@@ -55,10 +63,11 @@ class ObservationDialog(tk.Toplevel):
         self._key = key
         clear_children(self.body)
         classic = capture.kind is ToolKind.RFID and capture.protocol == "MIFARE Classic"
-        can_analyze = (classic and capture.hardware.get("backend") in {"proxmark3-legacy", "proxmark3-rrg"}
+        can_read = (classic and capture.hardware.get("backend") in {"proxmark3-legacy", "proxmark3-rrg"}
                        and bool(capture.raw.get("uid") or capture.decoded.get("uid")) and hardware_status.get("available"))
         complete = classic and capture.state.value == "COMPLETE"
-        title = "Analyse complète" if complete else "Lecture partielle" if classic and capture.state.value == "PARTIAL" else "Carte détectée" if classic else capture.title
+        fresh = data.get("opened_origin") == "scan" and not live
+        title = "Dump complet" if complete else "Lecture partielle" if classic and capture.state.value == "PARTIAL" else "Carte détectée" if classic and fresh else "Données enregistrées" if classic else capture.title
         ttk.Label(self.body, text=title, style="ScreenTitle.TLabel").pack(anchor="w")
         identity = str(capture.raw.get("uid") or capture.raw.get("rom") or "")[:64]
         text = capture.title + ("\nID : " + identity if identity else "")
@@ -85,11 +94,11 @@ class ObservationDialog(tk.Toplevel):
             button("Stop", self.screen._cancel, True)
         elif complete:
             button("Exporter", self.screen._export, True)
-        elif can_analyze:
-            button("Analyser", lambda: self.screen._read_classic(False), True)
+        elif can_read:
+            button("Analyser la carte" if fresh else "Continuer la lecture", lambda: self.screen._read_classic(False), True)
         elif hardware_status.get("can_transmit") and self.screen._replayable(capture):
             button("Envoyer", self.screen._send, True)
-        button("Détails", self.screen._details)
+        button("Voir les données", self.screen._details)
         if not classic and capture.kind in {ToolKind.INFRARED, ToolKind.SUBGHZ, ToolKind.IBUTTON}:
             button("Exporter", self.screen._export)
         button("Fermer", self.close)

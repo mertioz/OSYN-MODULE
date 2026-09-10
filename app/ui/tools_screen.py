@@ -314,11 +314,11 @@ class ToolsScreen(ttk.Frame):
                           capture.kind is ToolKind.IBUTTON and "pages" in capture.raw)
             if restorable and status.get("can_restore"):
                 actions.append(("Copier / restaurer…", self._prepare_restore))
-            if capture.kind is ToolKind.LF and status.get("available"):
-                actions.append(("Lire mémoire T55xx…", lambda: self._call(self.actions.read_lf_memory)))
+            if capture.kind is ToolKind.LF and capture.protocol in {"EM410x", "T55x7"} and status.get("available"):
+                actions.append(("Continuer la lecture · T55x7…", lambda: self._call(self.actions.read_lf_memory)))
             if capture.kind is ToolKind.IBUTTON and capture.decoded.get("memory_supported"):
-                actions.append(("Lire la mémoire", lambda: self._call(self.actions.read_memory)))
-            DetailsDialog.show(self._dialog_parent(), capture.title, "Données et analyse", capture_sections(capture), actions=tuple(actions))
+                actions.append(("Continuer la lecture · iButton", lambda: self._call(self.actions.read_memory)))
+            DetailsDialog.show(self._dialog_parent(), capture.title, "Données enregistrées · analyse hors ligne", capture_sections(capture), actions=tuple(actions))
 
     def _notes(self):
         capture = self._capture()

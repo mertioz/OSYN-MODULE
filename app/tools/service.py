@@ -35,6 +35,8 @@ class ToolsService:
         self._library_loaded = False
         self._comparison = None
         self._opened = None
+        self._opened_origin = "history"
+        self._live_read = None
         self._open_revision = 0
         self._comparison_revision = 0
         self._revision = 0
@@ -58,6 +60,7 @@ class ToolsService:
                     "recent": copy.deepcopy(self._recent),
                     "observers": self.observers.snapshot() if self.observers else {},
                     "opened": self._opened,
+                    "opened_origin": self._opened_origin, "live_read": copy.deepcopy(self._live_read),
                     "open_revision": self._open_revision, "comparison_revision": self._comparison_revision,
                     "job": {"id": job.id, "state": job.state.value, "progress": job.progress.to_dict() if job.progress else None,
                             "message": str(job.error.message) if job.error else ""} if job else None}
@@ -88,18 +91,20 @@ class ToolsService:
         with self._lock:
             return self.runtime.jobs_manager.cancel(self._job_id) if self._job_id else False
 
-    def _publish(self, capture, *, opened=False):
+    def _publish(self, capture, *, opened=False, origin="history"):
         with self._lock:
             self._captures[capture.kind.value] = capture
             if opened:
                 self._opened = capture.identifier
+                self._opened_origin = origin
+                self._live_read = None
                 self._open_revision += 1
             self._revision += 1
         self.runtime.events_bus.changed("tools")
 
-    def _remember(self, capture, *, sighting=False, opened=False, count=1):
+    def _remember(self, capture, *, sighting=False, opened=False, count=1, origin="history"):
         capture = self.store.observe(capture, sighting=sighting, count=count)
-        self._publish(capture, opened=opened)
+        self._publish(capture, opened=opened, origin=origin)
         self._refresh_recent()
         return capture
 
@@ -164,12 +169,41 @@ class ToolsService:
         kind = ToolKind(kind)
         def operation(context):
             capture = self.proxmark.capture(kind, context, band=band) if kind in {ToolKind.RFID, ToolKind.LF} else self.pico.capture(kind, context)
-            self._remember(capture, sighting=True, opened=True)
+            self._remember(capture, sighting=True, opened=True, origin="scan")
         return self._submit("capture", operation, ("proxmark", "usb") if kind in {ToolKind.RFID, ToolKind.LF} else ("pico", "usb", kind.value), kind=kind)
 
     def analyze(self, kind):
+        """Offline only: decode captured data without querying any target."""
         capture = self.current(kind)
         return self._submit("analyze", lambda context: self._publish(analyze(capture)))
+
+    def _read_live(self, capture, context, operation):
+        from app.tools.presence import LiveReadContext, MESSAGES
+        from app.runtime.jobs import JobCancelled
+        def notify(state):
+            with self._lock:
+                self._live_read = {"kind": capture.kind.value, "state": state,
+                                   "message": MESSAGES.get(state, "")}
+                self._revision += 1
+            self.runtime.events_bus.changed("tools")
+        notify("waiting")
+        try:
+            result = operation(LiveReadContext(context, notify))
+            self._remember(result)
+            with self._lock:
+                state = self._live_read["state"]
+            if state == "reading":
+                notify("idle")
+            return result
+        except JobCancelled:
+            notify("paused")
+            raise
+        except Exception:
+            with self._lock:
+                state = self._live_read["state"]
+            if state not in {"wrong_target", "removed"}:
+                notify("idle")
+            raise
 
     def read_classic(self, *, key_file=None, authorized=False):
         if not authorized:
@@ -188,12 +222,11 @@ class ToolsService:
             except ValueError:
                 pass
             keys = tuple(dict.fromkeys([*known, *keys, *COMMON_KEYS]))[:32]
-            fresh = replace(capture, raw={"uid": uid, "blocks": [None] * capture.decoded["block_count"]},
-                            decoded={key: value for key, value in capture.decoded.items() if key not in {"keys", "credentials"}})
-            result = self.proxmark.read_classic(fresh, context, keys, on_partial=self._remember)
-            context.check_cancelled()
-            self._remember(result)
-        return self._submit("read_classic", operation, ("proxmark", "usb"))
+            self._read_live(capture, context, lambda live: self.proxmark.read_classic(
+                capture, live, keys, on_partial=self._remember))
+        # The Proxmark has its own device lease. Waiting for a card must not
+        # monopolize the independent Pico USB observer/sound connection.
+        return self._submit("read_classic", operation, ("proxmark",))
 
     def dictionary_list(self):
         def operation(context):
@@ -235,12 +268,15 @@ class ToolsService:
     def read_memory(self):
         capture = self.current(ToolKind.IBUTTON)
         def operation(context):
-            result = self.pico.read_memory(capture, context, self._remember)
-            self._remember(result)
+            self._read_live(capture, context, lambda live: self.pico.read_memory(capture, live, self._remember))
         return self._submit("read_memory", operation, ("pico", "usb", "ibutton"))
 
     def read_lf_memory(self):
-        return self._submit("read_lf_memory", lambda context: self._remember(self.proxmark.read_lf_memory(context), sighting=True, opened=True), ("proxmark", "usb"))
+        capture = self.current(ToolKind.LF)
+        def operation(context):
+            self._read_live(capture, context, lambda live: self.proxmark.read_lf_memory(
+                live, capture, on_partial=self._remember))
+        return self._submit("read_lf_memory", operation, ("proxmark",))
 
     def prepare_restore(self, kind):
         capture = self.current(kind)

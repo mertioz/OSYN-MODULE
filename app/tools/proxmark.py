@@ -5,7 +5,6 @@ import shutil
 import tempfile
 import time
 import importlib.util
-from dataclasses import replace
 from pathlib import Path
 
 from app.captures.analysis import analyze, sector_blocks
@@ -204,14 +203,14 @@ class ProxmarkAdapter:
             self.legacy.version(device, context)
             return self.lf.probe(device, context)
 
-    def read_lf_memory(self, context):
+    def read_lf_memory(self, context, source=None, *, on_partial=None):
         from app.tools.lf_restore import T55Session
         from app.tools.restore import DeadlineContext
         context = DeadlineContext(context, 120)
         device = self._require()
         with self.ownership.reserve(device.identifier, context.job_id, PicoTransportMode.CONTROLLER):
             self.legacy.version(device, context)
-            return T55Session(self.lf, device).capture_memory(context)
+            return T55Session(self.lf, device).capture_memory(context, source, publish=on_partial)
 
     def prepare_restore(self, source, context, keys):
         from app.tools.mifare_restore import MifareSession
@@ -304,72 +303,21 @@ class ProxmarkAdapter:
             raise ToolError("INVALID_CARD", "Taille de carte non prise en charge")
         if len(capture.raw.get("blocks", ())) != count:
             raise ToolError("INVALID_CARD", "Taille du dump incohérente avec la carte détectée")
-        sectors = {20: 5, 64: 16, 128: 32, 256: 40}[count]
-        size_option = {20: "--mini", 64: "--1k", 128: "--2k", 256: "--4k"}[count]
         device = self._require()
-        if capture.hardware.get("backend") == "proxmark3-legacy":
-            from app.tools.proxmark_legacy import read_classic_legacy
-            with self.ownership.reserve(device.identifier, context.job_id, PicoTransportMode.CONTROLLER):
-                # Revalidate the actual device even when reopening an imported capture.
+        with self.ownership.reserve(device.identifier, context.job_id, PicoTransportMode.CONTROLLER):
+            if capture.hardware.get("backend") == "proxmark3-legacy":
+                from app.tools.proxmark_legacy import read_classic_legacy
                 self.legacy.version(device, context)
-                return read_classic_legacy(self.legacy, device, capture, context, keys, on_partial=on_partial)
-        deadline = self.monotonic() + 120
-        known = {}
-        blocks = list(capture.raw.get("blocks", [None] * count))
-        bounded = False
-        def partial():
-            statuses = [{"sector": sector, "a": bool(known[sector][0]) if sector in known else None,
-                         "b": bool(known[sector][1]) if sector in known else None} for sector in range(sectors)]
-            return analyze(replace(capture, raw={"uid": capture.raw["uid"], "blocks": blocks, "keys_redacted": True},
-                                   decoded={**capture.decoded, "keys": statuses, "bounded_stop": bounded,
-                                            "credentials": {str(sector): {slot: key for slot,key in zip(("a","b"),pair) if key is not None} for sector,pair in known.items()}}))
-        def check_uid():
-            if parse_card(self._command(device, "hf 14a reader", context))["uid"] != capture.decoded.get("uid"):
-                raise ToolError("CARD_CHANGED", "La carte a changé · détectez-la à nouveau")
-        try:
-            with self.ownership.reserve(device.identifier, context.job_id, PicoTransportMode.CONTROLLER):
-                check_uid()
-                for index, key in enumerate(keys):
-                    context.check_cancelled()
-                    if self.monotonic() >= deadline:
-                        bounded = True
-                        break
-                    context.progress(index, len(keys) + sectors, f"Clé {index + 1}/{len(keys)} · test borné")
-                    table = parse_key_table(self._command(device, f"hf mf chk {size_option} -k {key}", context), sectors)
-                    for sector, pair in table.items():
-                        previous = known.get(sector, (None, None))
-                        known[sector] = (previous[0] or pair[0], previous[1] or pair[1])
-                    if on_partial:
-                        on_partial(partial())
-                    if len(known) == sectors and all(a and b for a, b in known.values()):
-                        break
-                for sector in range(sectors):
-                    context.check_cancelled()
-                    if self.monotonic() >= deadline:
-                        bounded = True
-                        break
-                    pair = known.get(sector, (None, None))
-                    if not any(pair):
-                        continue
-                    check_uid()
-                    context.progress(len(keys) + sector, len(keys) + sectors, f"Lecture secteur {sector + 1}/{sectors}")
-                    for block in sector_blocks(sector):
-                        if blocks[block] is not None:
-                            continue
-                        if self.monotonic() >= deadline:
-                            bounded = True
-                            break
-                        for slot, key in zip(("a", "b"), pair):
-                            if key is None:
-                                continue
-                            value = parse_block(self._command(device, f"hf mf rdbl --blk {block} -{slot} -k {key}", context), block)
-                            if value is not None:
-                                # Do not persist authentication material from trailers.
-                                blocks[block] = "0" * 12 + value[12:20] + "0" * 12 if block == sector_blocks(sector).stop - 1 else value
-                                break
-                    check_uid()
-                    if on_partial:
-                        on_partial(partial())
-            return partial()
-        finally:
-            known.clear()  # Dictionaries/keys never appear in runtime persistence.
+                try:
+                    return read_classic_legacy(self.legacy, device, capture, context, keys,
+                                               on_partial=on_partial, monotonic=self.monotonic)
+                finally:
+                    self.legacy.field_off(device)
+            from app.tools.classic_read import read_classic
+            # A client-wide `chk` batch cannot be interrupted between its
+            # internal authentications. Use one bounded block read per attempt.
+            return read_classic(capture, context, keys,
+                lambda: parse_card(self._command(device, "hf 14a reader", context)),
+                lambda block, slot, key: parse_block(self._command(device,
+                    f"hf mf rdbl --blk {block} -{slot} -k {key}", context), block),
+                on_partial=on_partial, monotonic=self.monotonic)

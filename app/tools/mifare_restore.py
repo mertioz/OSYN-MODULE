@@ -40,6 +40,12 @@ class MifareSession:
             context.check_cancelled()
             if monotonic() >= deadline:
                 raise ToolError("PLAN_TIMEOUT", "Vérification trop longue ; réduisez le dictionnaire de la cible.")
+        def read_target(block, slot, key):
+            check()
+            self.check_target(target, context)
+            value = self.client.read_block(self.device, context, block, slot, key)
+            self.check_target(target, context)
+            return value
         for sector in range(SECTORS[len(blocks)]):
             check()
             indices = sector_blocks(sector)
@@ -54,7 +60,7 @@ class MifareSession:
             for slot in ("a", "b"):
                 for key in keys:
                     check()
-                    value = self.client.read_block(self.device, context, indices.stop-1, slot, key)
+                    value = read_target(indices.stop-1, slot, key)
                     if value is not None:
                         credentials[slot] = key
                         trailer = value
@@ -66,7 +72,7 @@ class MifareSession:
                 if credential is None:
                     skipped.append({"address": block, "reason": "Droit d’écriture ou clé non confirmé"})
                     continue
-                before = self.client.read_block(self.device, context, block, *credential)
+                before = read_target(block, *credential)
                 if before is None:
                     skipped.append({"address": block, "reason": "Relecture de la cible impossible"})
                 elif before == blocks[block]:

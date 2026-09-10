@@ -75,10 +75,44 @@ class PassiveUITests(unittest.TestCase):
         screen = self.screen()
         source = card()
         popup = self.open(screen, source)
-        self.assertIn("Analyser", self.labels(popup))
+        self.assertIn("Continuer la lecture", self.labels(popup))
+        self.assertIn("Voir les données", self.labels(popup))
+        self.assertNotIn("Analyser la carte", self.labels(popup))
         self.assertIn("Sources de clés…", self.labels(popup))
         self.assertNotIn("Exporter", self.labels(popup))
         self.assert_buttons_fit(popup)
+
+    def test_scan_offers_live_analysis_but_history_open_never_starts_it(self):
+        screen = self.screen()
+        source = card()
+        popup = self.open(screen, source)
+        screen.actions.read_classic.assert_not_called()
+        screen.actions.capture.assert_not_called()
+        popup.render(source, {**screen._data, "opened_origin": "scan"})
+        self.root.update()
+        self.assertIn("Analyser la carte", self.labels(popup))
+        self.assert_buttons_fit(popup)
+        screen.actions.read_classic.assert_not_called()
+        popup.render(source, {**screen._data, "opened_origin": "history"})
+        button = next(w for w in self.widgets(popup) if w.winfo_class() == "TButton" and str(w.cget("text")) == "Continuer la lecture")
+        button.invoke()
+        screen.actions.read_classic.assert_called_once_with(key_file=None, authorized=True)
+
+    def test_removed_state_keeps_data_and_close_cancels_only_live_read(self):
+        screen = self.screen()
+        source = card(blocks=["11" * 16] + [None] * 19)
+        popup = self.open(screen, source)
+        screen._data = {**screen._data, "job": {"state": "RUNNING"},
+            "live_read": {"kind": "rfid", "state": "removed", "message": "Carte retirée — replacez la même carte pour continuer."}}
+        popup.render(source, screen._data)
+        self.root.update()
+        self.assertIn("Carte retirée — replacez la même carte pour continuer.", self.labels(popup))
+        self.assertIn("Stop", self.labels(popup))
+        self.assertNotIn("Analyser la carte", self.labels(popup))
+        self.assert_buttons_fit(popup)
+        popup.close()
+        screen.actions.cancel.assert_called_once()
+        self.assertEqual(screen._data["captures"]["rfid"]["raw"]["blocks"][0], "11" * 16)
 
     def test_touch_rename_uses_keyboard_and_autosaves_without_export(self):
         screen = self.screen()

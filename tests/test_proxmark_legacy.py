@@ -99,7 +99,7 @@ class LegacyTests(unittest.TestCase):
         capture = Capture(ToolKind.RFID, "MIFARE Classic", {"uid": "11223344", "blocks": [None] * 20},
                           decoded={"uid": "11223344", "block_count": 20}, hardware={"backend": "proxmark3-legacy"})
         client = Mock()
-        client.detect.return_value = {"uid": "11223344"}
+        client.detect.return_value = {"uid": "11223344", "block_count": 20}
         client.read_block.side_effect = lambda device, context, block, slot, key: "01" * 16 if key == "FFFFFFFFFFFF" else None
         result = read_classic_legacy(client, self.device, capture, self.context, ("000000000000", "FFFFFFFFFFFF"))
         self.assertEqual(result.analysis["readable_blocks"], 20)

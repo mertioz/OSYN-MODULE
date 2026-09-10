@@ -7,12 +7,11 @@ No flash, simulation or generic raw command API.
 import re
 import struct
 import time
-from dataclasses import replace
 
 from app.errors import TransportError, TransportTimeoutError
 from app.transports.serial import SerialTransport
 from app.tools.models import ToolError
-from app.captures.analysis import analyze, sector_blocks
+from app.captures.analysis import sector_blocks
 
 HEADER = struct.Struct("<QQQQ")
 PACKET_SIZE = 544
@@ -164,72 +163,8 @@ class LegacyProxmarkClient:
 
 
 def read_classic_legacy(client, device, capture, context, keys, *, on_partial=None, monotonic=time.monotonic):
-    count = capture.decoded["block_count"]
-    sectors = {20: 5, 64: 16, 128: 32, 256: 40}[count]
-    deadline = monotonic() + 120
-    blocks = list(capture.raw["blocks"])
-    statuses = [{"sector": sector, "a": None, "b": None} for sector in range(sectors)]
-    bounded = False
-    credentials = dict(capture.decoded.get("credentials", {}))
-    def partial():
-        return analyze(replace(capture, raw={"uid": capture.raw["uid"], "blocks": blocks, "keys_redacted": True},
-                               decoded={**capture.decoded, "keys": statuses, "bounded_stop": bounded, "credentials": credentials}))
-    def check_uid():
-        if client.detect(device, context)["uid"] != capture.decoded.get("uid"):
-            raise ToolError("CARD_CHANGED", "La carte a changé · détectez-la à nouveau")
-    check_uid()
-    for sector in range(sectors):
-        context.check_cancelled()
-        if monotonic() >= deadline:
-            bounded = True
-            break
-        indices = sector_blocks(sector)
-        if all(blocks[index] is not None for index in indices):
-            continue
-        check_uid()
-        known = {}
-        pending = {}
-        try:
-            for slot in ("a", "b"):
-                for index, key in enumerate(keys):
-                    context.check_cancelled()
-                    if monotonic() >= deadline:
-                        bounded = True
-                        break
-                    context.progress(sector, sectors, f"Secteur {sector + 1}/{sectors} · clé {slot.upper()} · essai {index + 1}/{len(keys)}")
-                    # Successful block read proves authentication as well; failure
-                    # can also mean access conditions, so report it as unconfirmed.
-                    value = client.read_block(device, context, indices.start, slot, key)
-                    if value is not None:
-                        known[slot] = key
-                        credentials.setdefault(str(sector), {})[slot] = key
-                        pending[indices.start] = value
-                        statuses[sector][slot] = True
-                        break
-                if slot not in known and not bounded:
-                    statuses[sector][slot] = False
-            for block in indices:
-                if block in pending or blocks[block] is not None:
-                    continue
-                for slot, key in known.items():
-                    context.check_cancelled()
-                    if monotonic() >= deadline:
-                        bounded = True
-                        break
-                    value = client.read_block(device, context, block, slot, key)
-                    if value is not None:
-                        pending[block] = value
-                        break
-            check_uid()
-            trailer = pending.get(indices.stop-1)
-            if trailer is not None:
-                from app.captures.mifare import access_bits
-                if access_bits(trailer)["key_b_readable"]:
-                    credentials.setdefault(str(sector), {})["b"] = trailer[20:32]
-            for block, value in pending.items():
-                blocks[block] = "0" * 12 + value[12:20] + "0" * 12 if block == indices.stop - 1 else value
-            if on_partial:
-                on_partial(partial())
-        finally:
-            known.clear()
-    return partial()
+    from app.tools.classic_read import read_classic
+    return read_classic(capture, context, keys,
+        lambda: client.detect(device, context),
+        lambda block, slot, key: client.read_block(device, context, block, slot, key),
+        on_partial=on_partial, monotonic=monotonic)

@@ -119,18 +119,53 @@ class T55Session:
                            ("Configuration/protocole de la cible", "Bloc 7 réservé et traçabilité usine"),
                            tuple(skipped),len(checks),tuple(checks))
 
-    def capture_memory(self, context):
+    def capture_memory(self, context, source=None, publish=None):
+        from dataclasses import replace
         from app.captures.models import Capture
         from app.captures.analysis import analyze
-        target = self.inspect(context)
-        if target != self.inspect(context):
-            raise ToolError("T55_TARGET_UNSTABLE", "Les lectures de la cible diffèrent.")
-        blocks = []
-        for address in range(8):
-            context.check_cancelled()
-            context.progress(address, 8, f"Lecture T55x7 · bloc {address}/7")
-            blocks.append(self.read(Change(address, "", ""), context))
-        self.check_target(target, context)
-        return analyze(Capture(ToolKind.LF,"T55x7",{"uid":target["trace"],"memory_blocks":blocks},
-                               title="Mémoire T55x7",decoded={"identifier_type":"factory_trace","configuration":target["configuration"],"password_required":False},
-                               hardware={"backend":"proxmark3-legacy-lf","band":"lf","device":self.device.name}))
+        from app.tools.presence import TargetPresence, ReadPaused
+        if source is not None and source.protocol not in {"EM410x", "T55x7"}:
+            raise ToolError("INCOMPATIBLE", "Lecture mémoire T55x7 uniquement.")
+        if source is not None and source.protocol == "EM410x":
+            # An EM identifier is not a T55 factory identity. First verify the
+            # selected badge, then explicitly establish the memory target trace.
+            badge = TargetPresence(lambda: self.client.detect(self.device, context).get("uid"),
+                                   source.raw["uid"], context)
+            try:
+                target = badge.perform(lambda: self.inspect(context))
+            except ReadPaused:
+                return source
+        elif source is not None:
+            target = {"trace": source.raw["uid"], "configuration": source.decoded["configuration"]}
+        else:
+            target = self.inspect(context)
+        if source is None or source.protocol != "T55x7":
+            source = Capture(ToolKind.LF, "T55x7", {"uid": target["trace"], "memory_blocks": [None] * 8},
+                title="Mémoire T55x7", decoded={"identifier_type": "factory_trace",
+                    "configuration": target["configuration"], "password_required": False},
+                hardware={"backend": "proxmark3-legacy-lf", "band": "lf", "device": self.device.name})
+        blocks = list(source.raw["memory_blocks"])
+        def identity():
+            current = self.inspect(context)
+            return current["trace"], current["configuration"]
+        presence = TargetPresence(identity, (target["trace"], target["configuration"]), context,
+                                  absent_codes=("NO_CARD", "T55_TARGET_UNVERIFIED"))
+        def checkpoint():
+            return analyze(replace(source, raw={"uid": target["trace"], "memory_blocks": list(blocks)}))
+        try:
+            presence.confirm()
+            if publish:
+                publish(checkpoint())
+            for address in range(8):
+                if blocks[address] is not None:
+                    continue
+                context.progress(address, 8, f"Lecture T55x7 · bloc {address}/7")
+                blocks[address] = presence.perform(lambda: self.read(Change(address, "", ""), context))
+                if publish:
+                    publish(checkpoint())
+        except ReadPaused:
+            pass
+        finally:
+            if publish:
+                publish(checkpoint())
+        return checkpoint()

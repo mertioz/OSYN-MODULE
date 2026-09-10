@@ -65,7 +65,7 @@ class ProxmarkTests(unittest.TestCase):
             context.check_cancelled()
             commands.append(value)
             if value == "hf 14a reader":
-                return fixture("card_hf.txt")
+                return fixture("card_hf.txt").replace("SAK: 08", "SAK: 09")
             if value.startswith("hf mf chk"):
                 return "\n".join(f"[+] {i:03d} | {i * 4 + 3:03d} | FFFFFFFFFFFF | 1 | FFFFFFFFFFFF | 1" for i in range(5))
             number = int(value.split("--blk ")[1].split()[0])
@@ -83,7 +83,8 @@ class ProxmarkTests(unittest.TestCase):
         self.assertEqual(result.raw["blocks"][3][20:], "0" * 12)
         self.assertNotIn("FFFFFFFFFFFF", str(result.raw))
         self.assertEqual(result.decoded["credentials"]["0"]["a"], "FFFFFFFFFFFF")
-        self.assertEqual(sum(command.startswith("hf mf chk") for command in commands), 1)
+        self.assertFalse(any(command.startswith("hf mf chk") for command in commands))
+        self.assertEqual(sum(command.startswith("hf mf rdbl") for command in commands), 25)
         self.assertFalse(any("wr" in command or "autopwn" in command for command in commands))
 
     def test_cancel_keeps_completed_sector_without_recording_keys(self):
@@ -118,6 +119,27 @@ class ProxmarkTests(unittest.TestCase):
             adapter.read_classic(capture, JobContext("x", threading.Event(), lambda *args: None), ("FFFFFFFFFFFF",))
         self.assertEqual(caught.exception.code, "CARD_CHANGED")
         self.assertFalse(any("rdbl" in command for command in commands))
+
+    def test_rrg_absence_uses_only_presence_commands_and_no_batch_authentication(self):
+        from app.tools.presence import TargetPresence
+        from tests.test_live_card_presence import Clock
+        clock = Clock()
+        adapter, capture, commands = self.classic_setup()
+        def command(device, value, context):
+            commands.append(value)
+            if value == "hf 14a reader":
+                return "No card found"
+            self.fail("Authentication must not run without a card")
+        adapter._command = command
+        def guard(*args, **kwargs):
+            return TargetPresence(*args, **kwargs, monotonic=clock, sleep=clock.sleep, wait_seconds=0.2, interval=0.1)
+        from unittest.mock import patch
+        with patch("app.tools.classic_read.TargetPresence", guard):
+            result = adapter.read_classic(capture, JobContext("fixture", threading.Event(), lambda *args: None))
+        self.assertEqual(result.analysis["readable_blocks"], 0)
+        self.assertGreaterEqual(len(commands), 3)
+        self.assertTrue(all(value == "hf 14a reader" for value in commands))
+        self.assertEqual(adapter.ownership.snapshot(), {})
 
     def test_fixture_parsers_preserve_protocol_specific_information(self):
         card = parse_card(fixture("card_hf.txt"))
@@ -309,6 +331,58 @@ class ToolsServiceTests(unittest.TestCase):
             self.service.transmit(ToolKind.INFRARED)
         self.proxmark.read_classic.assert_not_called()
         self.pico.transmit.assert_not_called()
+
+    def test_card_history_analysis_compare_and_complete_export_are_entirely_offline(self):
+        from tests.test_passive_workflow import card
+        source = card(blocks=["01" * 16] * 20)
+        other = replace(source, identifier="a" * 32)
+        self.service.store.save(source)
+        self.service.store.save(other)
+        self.wait(self.service.open(source.identifier))
+        self.assertEqual(self.service.snapshot()["opened_origin"], "history")
+        self.assertIsNone(self.service.snapshot()["live_read"])
+        self.wait(self.service.analyze("rfid"))
+        self.wait(self.service.compare(source.identifier, other.identifier))
+        path = Path(self.directory.name) / "offline.osyn"
+        self.wait(self.service.export("rfid", path))
+        self.assertEqual(Capture.decode(path.read_bytes()).analysis["readable_blocks"], 20)
+        self.proxmark.capture.assert_not_called()
+        self.proxmark.read_classic.assert_not_called()
+        self.proxmark.read_lf_memory.assert_not_called()
+        self.pico.read_memory.assert_not_called()
+
+    def test_continue_passes_saved_blocks_keys_and_attempts_without_resetting_them(self):
+        from tests.test_passive_workflow import card
+        source = card(blocks=["01" * 16] + [None] * 19)
+        source = replace(source, decoded={**source.decoded, "credentials": {"0": {"a": "FFFFFFFFFFFF"}},
+                                         "read_attempts": {"0": {"b": ["0123456789abcdef"]}}})
+        self.service.store.save(source)
+        self.wait(self.service.open(source.identifier))
+        def read(capture, context, keys, on_partial):
+            self.assertEqual(capture.raw, source.raw)
+            self.assertEqual(capture.decoded, source.decoded)
+            self.assertIn("FFFFFFFFFFFF", keys)
+            context.presence("removed")
+            on_partial(capture)
+            return capture
+        self.proxmark.read_classic.side_effect = read
+        self.wait(self.service.read_classic(authorized=True))
+        snapshot = self.service.snapshot()
+        self.assertEqual(snapshot["live_read"]["state"], "removed")
+        self.assertEqual(self.service.store.load(source.identifier).raw, source.raw)
+        self.wait(self.service.open(source.identifier))
+        self.assertIsNone(self.service.snapshot()["live_read"])
+        self.assertEqual(self.proxmark.read_classic.call_count, 1)
+
+    def test_reader_failure_is_not_hidden_by_waiting_for_card_state(self):
+        from tests.test_passive_workflow import card
+        self.service._publish(card())
+        self.proxmark.read_classic.side_effect = ToolError("DEVICE_DISCONNECTED", "Proxmark déconnecté")
+        job = self.service.read_classic(authorized=True)
+        self.assertIs(self.runtime.jobs_manager.wait(job.id, 3).state, JobState.FAILED)
+        snapshot = self.service.snapshot()
+        self.assertEqual(snapshot["live_read"]["state"], "idle")
+        self.assertEqual(snapshot["job"]["message"], "Proxmark déconnecté")
 
 
 if __name__ == "__main__":
