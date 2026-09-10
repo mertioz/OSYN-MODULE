@@ -1,9 +1,11 @@
 # Consolidation appliance : état de préparation
 
-Base inspectée : `8aa243d` après le sprint Outils / Pico 1.2.0.
-Les nouvelles modifications ci-dessous sont préparées sur Windows. Leur
-validation physique sur le Pi est bloquée tant que SSH `osyn-pi` ne répond pas.
-Ne pas interpréter les résultats des fixtures comme une réparation matérielle.
+Base inspectée : `8aa243d` après le sprint Outils / Pico 1.2.0 ; préparation
+Windows en `b2bfd31`. L’accès Pi a été rétabli le 10 septembre. La validation
+réelle a depuis révélé un blocage du pilote USB Linux ; son remplacement
+réversible par DWC2 attend une application privilégiée, décrite dans
+[usb-host-validation.md](usb-host-validation.md). Ne pas interpréter les
+résultats des fixtures comme une réparation matérielle.
 
 ## Connexion Pico et persistance
 
@@ -94,6 +96,59 @@ La validation humaine finale n’est à demander qu’après réparation, préfl
 réel sans FAIL, tests Windows/Pi, contrôle graphique et synchronisation Git.
 
 ## État des vérifications de cette préparation
+
+### Reprise sur le matériel, 10 septembre
+
+- Le déploiement initial a identifié une syntaxe de dictionnaire avec `**`
+  refusée par MicroPython 1.29, pourtant acceptée par CPython. `15a16df` la
+  remplace par une écriture portable. Le déploiement compile désormais chaque
+  fichier avec le compilateur du Pico, en plus du contrôle taille/CRC/octets.
+  Les douze fichiers ont été vérifiés ; firmware 1.3.0 et sept capacités
+  confirmés après reset. Sauvegarde : `data/pico-backup-20260910-090004`.
+- Préflight réel initial : connexion, LED ON/restaurée après blink, sons
+  4000 Hz/25 ms et 2000 Hz/35 ms acquittés, IR RX borné et IR TX arrêté,
+  sonde iButton initialisée au repos, stockage et leases : PASS.
+- Essai optique IR autonome : émission d’une séquence diagnostique de neuf
+  impulsions, reçue réellement par GP13. Durées mesurées en µs :
+  `2375,1286,575,667,1176,712,526,1290,691`. Pas de débordement/troncature,
+  aucune erreur TX, IRQ détachée, PWM détruit et GP14 remis à 0. Ce n’est pas
+  une validation de l’effet d’une télécommande sur un équipement tiers.
+- Le Proxmark historique répond à son probe en environ 17 ms et à la commande
+  de détection HF avec un état explicite NO_CARD. Les anciens échecs UI consultés
+  étaient également NO_CARD. L’antenne rapporte environ 19,25 V à 125 kHz et
+  15,31 V en HF ; cela ne prouve pas la lecture d’une carte. Le chemin historique
+  reste limité à HF/Classic ; l’UI ne propose plus LF sans support prouvé et ne
+  reste plus bloquée sur une sélection LF devenue indisponible.
+- CC1101 : PARTNUM 0 / VERSION 20 peuvent être lus à 1 MHz, mais le registre
+  CHANNR renvoie 239 après écriture de 85. Les lectures varient à d’autres
+  cadences ; le SPI logiciel et les contrôles de MISO n’établissent pas une
+  liaison fiable. Le reset conforme et la séparation des octets n’ont pas
+  corrigé le résultat. Brochage confirmé par l’utilisateur ; alimentation
+  réelle au module encore à mesurer. Aucune variante n’est acceptée sans
+  validation des registres. L’UI garde l’écoute désactivée tant que le test
+  SPI ne passe pas et conserve une action de nouvelle vérification.
+- Reconnexion automatique observée après redémarrages du service et du Pi.
+  Reprise systemd après SIGKILL contrôlé : nouveau processus, NRestarts=1,
+  connexion Pico réussie sans action manuelle. Préférence son OFF conservée
+  après relance, refus des deux profils confirmé ; préférence originale ON
+  rétablie et relue après une seconde relance.
+- Affichage réel : fenêtre 1024×600 à (0,0), bordure nulle, capture de l’accueil
+  sans cadre. RSS observée 33 000 Kio, environ 5 % CPU moyen, 37,6 °C et
+  throttling 0x0 lors de cette mesure. L’ancien libellé APPAREILS du pied de
+  page Home a été trouvé puis corrigé.
+- Suite Windows au dernier passage : 601 tests, 2 exclusions. Suite Pi avant
+  les derniers ajustements : 585 tests, 12 exclusions sans affichage.
+  Le smoke peut maintenant parcourir 26 étapes et dix dialogues avec
+  `--details`. Les essais Pi complets doivent être repris après le réglage USB.
+- Le pilote `dwc_otg` a ensuite bloqué ses transferts, avec de nombreux
+  avertissements FSM NP et des erreurs EPIPE/EPROTO. La liaison Pico a cessé
+  de répondre, y compris au REPL. La reconnexion automatique est temporairement
+  suspendue pour éviter de solliciter le bus défaillant ; politique antérieure
+  sauvegardée dans `data/pico-policy-before-usb-repair.json`. La préférence de
+  son reste activée. Restaurer la politique après réparation USB, puis relancer
+  le service et refaire le préflight. Aucun firmware Proxmark n’a été modifié.
+
+### Préparation initiale du 9 septembre
 
 - Windows : suite complète et compilation réussies ; contrôle du diff sans
   erreur ; smoke 1024×600 de 16 étapes sans exception. Le preflight Windows

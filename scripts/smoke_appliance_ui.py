@@ -9,6 +9,7 @@ import json
 import sys
 import tempfile
 import time
+import tkinter as tk
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -37,6 +38,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--screenshots', type=Path)
     parser.add_argument('--appliance', action='store_true')
+    parser.add_argument('--details', action='store_true', help='also open and close module/tool Details surfaces')
     args = parser.parse_args()
     capture = None
     if args.screenshots:
@@ -61,8 +63,26 @@ def main():
         if capture:
             window.root.attributes('-topmost', True)
         window.root.report_callback_exception = lambda *exc: errors.append(str(exc[1]))
-        screens = iter((screen, section) for screen in ScreenId
-                       for section in (('wifi', 'bluetooth', 'lan') if screen is ScreenId.NETWORK else ('home', 'rfid', 'ibutton', 'infrared', 'subghz', 'library') if screen is ScreenId.TOOLS else (None,)))
+        destinations = [(screen, section) for screen in ScreenId
+                        for section in (('wifi', 'bluetooth', 'lan') if screen is ScreenId.NETWORK else ('home', 'rfid', 'ibutton', 'infrared', 'subghz', 'library') if screen is ScreenId.TOOLS else (None,))]
+        if args.details:
+            destinations += [(ScreenId.MICROCONTROL, 'module:' + identifier) for identifier in ('status_led', 'buzzer', 'ir_rx', 'ir_tx', 'ibutton', 'cc1101_433')]
+            destinations += [(ScreenId.TOOLS, 'details:' + kind) for kind in ('rfid', 'ibutton', 'infrared', 'subghz')]
+        screens = iter(destinations)
+        def close_details():
+            stack = list(window.root.winfo_children())
+            found = False
+            while stack:
+                widget = stack.pop()
+                if isinstance(widget, tk.Toplevel) and widget.winfo_viewable():
+                    found = True
+                    results.append({'surface': 'details', 'title': widget.title(),
+                                    'size': [widget.winfo_width(), widget.winfo_height()]})
+                    widget.destroy()
+                else:
+                    stack.extend(widget.winfo_children())
+            if not found:
+                errors.append('Details surface did not open')
         def check():
             screen = window.navigation.current
             window.root.update_idletasks()
@@ -90,7 +110,19 @@ def main():
                 window._close_window()
                 return
             window._select_screen(screen)
-            if section:
+            if section and section.startswith('module:'):
+                panel = window._screens[screen]
+                module = next(value for value in panel._current['modules'] if value['id'] == section.split(':', 1)[1])
+                window.root.after(180, close_details)
+                panel._show_module(module)
+                window._select_screen(ScreenId.HOME)
+            elif section and section.startswith('details:'):
+                panel = window._screens[screen]
+                panel.select(section.split(':', 1)[1])
+                window.root.after(180, close_details)
+                panel._hardware_details()
+                window._select_screen(ScreenId.HOME)
+            elif section:
                 if screen is ScreenId.TOOLS:
                     window._screens[screen].select(section)
                 else:
