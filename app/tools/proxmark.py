@@ -257,21 +257,37 @@ class ProxmarkAdapter:
             raise ToolError("INVALID_TOOL", "Cet adaptateur est réservé aux cartes RFID")
         if ToolKind(kind) is ToolKind.LF:
             band = "lf"
-        if band not in {"hf", "lf"}:
+        if band not in {"hf", "lf", "auto", "hf_search"}:
             raise ToolError("INVALID_BAND", "Choisissez HF/NFC ou LF 125 kHz")
         device = self._require()
         with self.ownership.reserve(device.identifier, context.job_id, PicoTransportMode.CONTROLLER):
             context.progress(1, 3, "Vérification du Proxmark3…")
             historical = self._probe(device, context)["backend"] == "proxmark3-legacy"
             context.progress(2, 3, "Lecture de la carte…")
-            if historical:
+            if band in {"auto", "hf_search"}:
+                from app.tools.rfid_search import parse_hf
+                context.progress(1, 2, "Recherche de carte HF…")
+                try:
+                    card = self.lf.detect_hf(device, context) if historical else parse_hf(self._command(device, "hf search", context))
+                    band = "hf"
+                except ToolError as error:
+                    if error.code != "NO_CARD" or band != "auto":
+                        raise
+                    context.check_cancelled()
+                    context.progress(2, 2, "Recherche de badge LF…")
+                    from app.tools.proxmark_lf import parse_lf
+                    card = self.lf.detect(device, context) if historical else parse_lf(self._command(device, "lf search", context))
+                    band = "lf"
+            elif historical:
                 card = self.lf.detect(device, context) if band == "lf" else self.legacy.detect(device, context)
             else:
                 card = parse_card(self._command(device, "hf 14a reader" if band == "hf" else "lf em 410x reader", context))
-        raw = {"uid": card["uid"]}
+        raw = {"uid": card["uid"]} if card.get("uid") else {"detected": True}
         if card["block_count"]:
             raw["blocks"] = [None] * card["block_count"]
         protocol = "MIFARE Classic" if card["block_count"] else card["technology"]
+        card.setdefault("frequency_hz", 125000 if band == "lf" else 13560000)
+        card.setdefault("frequency_basis", "nominal")
         return analyze(Capture(ToolKind.LF if band == "lf" else ToolKind.RFID, protocol, raw, title=card["technology"], decoded=card,
                                hardware={"backend": "proxmark3-legacy" if historical else "proxmark3-rrg", "device": device.name, "band": band}))
 

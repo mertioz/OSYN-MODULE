@@ -53,6 +53,7 @@ def module_views(mode: str, capabilities=(), health: Mapping | None = None) -> t
                      "frequency": "433,92 MHz · OOK · profil fixe" if module.identifier == "cc1101_433" else "38 kHz" if module.identifier.startswith("ir_") else ""})
     known = {module.capability for module in V1_MODULES}
     known.add("ibutton_memory")  # Additional operations of the same GP15 probe.
+    known.add("passive_observers")  # Service capability, not an extra GPIO module.
     # Preserve additional real firmware declarations without inventing wiring.
     for capability in capabilities:
         if capability not in known:

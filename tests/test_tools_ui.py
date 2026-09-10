@@ -54,7 +54,10 @@ class ToolsWidgetTests(unittest.TestCase):
             screen._data={"captures":{capture.kind.value:capture.to_dict()}}
             with patch("app.ui.tools_screen.filedialog.asksaveasfilename",return_value="") as choose:
                 screen._export()
-                self.assertEqual(choose.call_args.kwargs["filetypes"],(("Capture OSYN","*.osyn"),))
+                if capture.kind.value == "rfid" and capture.state.value != "COMPLETE":
+                    choose.assert_not_called()
+                else:
+                    self.assertEqual(choose.call_args.kwargs["filetypes"],(("Capture OSYN","*.osyn"),))
         actions.export.assert_not_called()
 
     def test_home_footer_uses_tools_instead_of_obsolete_devices_category(self):
@@ -73,7 +76,7 @@ class ToolsWidgetTests(unittest.TestCase):
         screen._band = "lf"
         screen._data = {"statuses": {"rfid": {"available": True, "lf_available": False}}}
         screen._render_body()
-        self.assertEqual(screen._band, "hf")
+        self.assertEqual(screen._band, "auto")
 
     def setUp(self):
         try:

@@ -79,7 +79,11 @@ class Capture:
         # typed portions must also be safe for the details and analysis views.
         from app.captures.analysis import validate_pulses, validate_blocks, decode_ibutton
         if self.kind in {ToolKind.INFRARED, ToolKind.SUBGHZ}:
-            validate_pulses(self.raw.get("pulses_us"))
+            if self.kind is ToolKind.SUBGHZ and self.raw.get("activity") is True:
+                from app.captures.passive import validate_activity
+                validate_activity(self.raw)
+            else:
+                validate_pulses(self.raw.get("pulses_us"))
             if "truncated" in self.raw and type(self.raw["truncated"]) is not bool:
                 raise ValueError("état de capture tronquée invalide")
             if self.kind is ToolKind.INFRARED:
@@ -102,6 +106,8 @@ class Capture:
                     raise ValueError("page iButton invalide")
         elif self.kind is ToolKind.LF:
             uid = self.raw.get("uid")
+            if uid is None and self.raw.get("detected") is True and "memory_blocks" not in self.raw:
+                return  # Decoder proved a family, but established no identifier.
             if not isinstance(uid, str) or not re.fullmatch(r"[0-9A-Fa-f]{1,64}", uid):
                 raise ValueError("identifiant LF hexadécimal invalide")
             if "memory_blocks" in self.raw:

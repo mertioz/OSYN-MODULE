@@ -24,6 +24,8 @@ class ToolsScreen(ttk.Frame):
         self.actions = actions
         self.request_refresh = request_refresh
         self.open_pico = open_pico
+        self._popup = None
+        self._detail_kind = None
         self._view = "home"
         self._data = {}
         self._key = None
@@ -31,7 +33,7 @@ class ToolsScreen(ttk.Frame):
         self._comparison_revision = 0
         self._selection = set()
         self._buttons = []
-        self._band = "hf"
+        self._band = "auto"
         self.columnconfigure(0, weight=1)
         self.rowconfigure(1, weight=1)
         bar = ttk.Frame(self, style="Root.TFrame")
@@ -52,12 +54,19 @@ class ToolsScreen(ttk.Frame):
     def select(self, view):
         if view not in {"home", "library", "dictionaries", *(kind.value for kind in ToolKind)}:
             raise ValueError("outil inconnu")
+        if view == "lf":
+            view = "rfid"
+        if self._popup is not None:
+            self._popup.close()
+        self._detail_kind = None
         self._view = view
         self._key = None
         self._selection.clear()
         self._render_body()
         if view == "library" and self.actions:
             self._call(lambda: self.actions.library())
+        if view in {"rfid", "infrared", "subghz", "ibutton"} and self.actions:
+            self._call(self.actions.history)
         if view == "dictionaries" and self.actions:
             self._call(self.actions.dictionary_list)
 
@@ -65,17 +74,29 @@ class ToolsScreen(ttk.Frame):
         data = snapshot.tools or {}
         opened = data.get("opened")
         open_event = (opened, data.get("open_revision", 0))
+        open_capture = None
         if opened and open_event != self._opened:
             self._opened = open_event
             for kind, capture in data.get("captures", {}).items():
                 if capture["id"] == opened:
-                    self._view = kind
+                    self._view = "rfid" if kind == "lf" else kind
+                    self._detail_kind = kind
+                    open_capture = Capture.from_dict(capture)
         self._data = data
-        key = (self._view, data.get("revision"), data.get("statuses"))
+        key = (self._view, data.get("revision"), data.get("statuses"), data.get("observers"))
         if key != self._key:
             self._key = key
             self._render_body()
         self._render_job()
+        if open_capture is not None:
+            if self._popup is not None:
+                self._popup.close()
+            from app.ui.observation_dialog import ObservationDialog
+            self._popup = ObservationDialog(self, open_capture)
+        if self._popup is not None:
+            capture = self._capture()
+            if capture is not None:
+                self._popup.render(capture, data)
         comparison = data.get("comparison")
         if comparison is not None and data.get("comparison_revision", 0) != self._comparison_revision:
             self._comparison_revision = data.get("comparison_revision", 0)
@@ -90,10 +111,12 @@ class ToolsScreen(ttk.Frame):
         return button
 
     def _render_body(self):
+        position = self._scroll.canvas.yview()[0] if getattr(self, "_rendered_view", None) == self._view else 0
+        self._rendered_view = self._view
         clear_children(self._body)
         self._buttons = []
         self._back.grid_remove() if self._view == "home" else self._back.grid()
-        self._message.configure(text="Choisissez ce que vous voulez lire." if self._view == "home" else "Lire · analyser · enregistrer")
+        self._message.configure(text="Choisissez ce que vous voulez lire." if self._view == "home" else "Historique automatique")
         if self._view == "home":
             grid = ttk.Frame(self._body, style="Root.TFrame")
             grid.grid(row=0, column=0, sticky="ew")
@@ -103,71 +126,59 @@ class ToolsScreen(ttk.Frame):
                                     padding=(18, 16), command=lambda kind=tool.kind.value: self.select(kind))
                 button.grid(row=index // 2, column=index % 2, sticky="ew", padx=(0, 7) if index % 2 == 0 else (7, 0), pady=(0, 12))
             ttk.Button(grid, text="Captures enregistrées\nOuvrir, comparer, exporter et restaurer.", style="Accent.TButton", padding=(18, 16),
-                       command=lambda: self.select("library")).grid(row=2, column=1, sticky="ew", padx=(7,0), pady=(0,12))
+                       command=lambda: self.select("library")).grid(row=2, column=0, columnspan=2, sticky="ew", pady=(0,12))
         elif self._view == "library":
             self._render_library()
         elif self._view == "dictionaries":
             self._render_dictionaries()
         else:
             self._render_tool(ToolKind(self._view))
-        self._scroll.canvas.yview_moveto(0)
+        self._scroll.canvas.yview_moveto(position)
         self._scroll.refresh_input_bindings()
         self._render_job()
 
     def _capture(self):
-        raw = self._data.get("captures", {}).get(self._view)
+        raw = self._data.get("captures", {}).get(self._detail_kind or self._view)
         return Capture.from_dict(raw) if raw else None
 
     def _render_tool(self, kind):
         tool = definition(kind)
-        status = self._data.get("statuses", {}).get(kind.value, {"available": False, "message": "Matériel indisponible"})
-        if kind is ToolKind.RFID and status.get("lf_available") is False:
-            self._band = "hf"
-        capture = self._capture()
-        card = Card(self._body, padding=(24, 16))
-        card.grid(row=0, column=0, sticky="ew")
-        card.columnconfigure(0, weight=1)
-        ttk.Label(card, text=tool.title, style="CardTitle.TLabel").grid(row=0, column=0, sticky="w")
-        ttk.Button(card, text="Captures", style="Touch.TButton", command=lambda: self.select("library")).grid(row=0, column=1, sticky="e")
-        ttk.Label(card, text=tool.purpose, style="Muted.TLabel", wraplength=770).grid(row=1, column=0, columnspan=2, sticky="w", pady=(6, 12))
-        ttk.Label(card, text=capture_summary(capture) if capture else status.get("message", "Indisponible"),
-                  style="Body.TLabel", font=("TkDefaultFont", 16), wraplength=810, justify="left").grid(row=2, column=0, columnspan=2, sticky="w", pady=(5, 18))
-        actions = ttk.Frame(card, style="Surface.TFrame")
-        actions.grid(row=3, column=0, columnspan=2, sticky="ew")
-        buttons = [(tool.action if not capture else "Nouvelle lecture" if kind in {ToolKind.RFID, ToolKind.LF, ToolKind.IBUTTON} else "Écouter à nouveau",
-                    lambda: self._call(lambda: self.actions.capture(kind, band=self._band)), not capture, status.get("available", False))]
-        if capture:
-            buttons.extend((("Enregistrer", self._save, True, True), ("Détails", self._details, False, True)))
-            if status.get("can_transmit") and self._replayable(capture):
-                buttons.append(("Envoyer", self._send, False, True))
-        else:
-            buttons.append(("Détails", self._hardware_details, False, True))
-            if kind not in {ToolKind.RFID, ToolKind.LF} and self.open_pico and not status.get("available"):
-                buttons.append(("Contrôleur Pico", self.open_pico, False, True))
-        for index, (label, callback, accent, supported) in enumerate(buttons):
-            self._button(actions, label, callback, accent=accent, supported=supported).grid(row=0, column=index, sticky="ew", padx=(0, 7))
-            actions.columnconfigure(index, weight=1, uniform="capture-actions")
-        extras = ttk.Frame(self._body, style="Root.TFrame")
-        extras.grid(row=1, column=0, sticky="ew", pady=(12, 0))
+        status = self._data.get("statuses", {}).get(kind.value, {})
         if kind is ToolKind.RFID:
-            if capture and capture.protocol == "MIFARE Classic" and status.get("available") and capture.hardware.get("backend") in {"proxmark3-rrg", "proxmark3-legacy"}:
-                self._button(extras, "Analyser / lire", lambda: self._read_classic(False), accent=True).pack(side="left", padx=(0, 8))
-            self._button(extras, "Dictionnaires…", lambda: self.select("dictionaries")).pack(side="left", padx=(0, 8))
-        if kind is ToolKind.IBUTTON and capture and capture.decoded.get("memory_supported") and status.get("can_read_memory"):
-            self._button(extras, "Lire la mémoire", lambda: self._call(self.actions.read_memory), accent=True).pack(side="left")
-        if kind is ToolKind.LF and status.get("available"):
-            self._button(extras,"Mémoire T55xx…",lambda: self._call(self.actions.read_lf_memory)).pack(side="left")
+            self._band = "auto"
+        header = Card(self._body, padding=(20, 14))
+        header.grid(row=0, column=0, sticky="ew", pady=(0, 12))
+        header.columnconfigure(0, weight=1)
+        ttk.Label(header, text=tool.title, style="CardTitle.TLabel").grid(row=0, column=0, sticky="w")
+        observer = self._data.get("observers", {}).get(kind.value, {})
+        message = observer.get("message") or status.get("message", "Matériel indisponible")
+        if kind is ToolKind.RFID:
+            message = "Présentez une carte ou un badge."
+        ttk.Label(header, text=message, style="Muted.TLabel", wraplength=690).grid(row=1, column=0, sticky="w", pady=6)
+        if kind in {ToolKind.RFID, ToolKind.IBUTTON}:
+            self._button(header, tool.action, lambda: self._call(lambda: self.actions.capture(kind)), accent=True,
+                         supported=status.get("available", False)).grid(row=0, column=1, rowspan=2, padx=8)
+        ttk.Button(header, text="Détails", style="Touch.TButton", command=self._hardware_details).grid(row=0, column=2, rowspan=2)
         if kind is ToolKind.SUBGHZ:
-            self._button(extras, "Vérifier le module", lambda: self._call(self.actions.check_radio), supported=status.get("can_check", False)).pack(side="left", padx=(0, 8))
-        if capture:
-            self._button(extras, "Exporter…", self._export).pack(side="right")
-            self._button(extras, "Notes…", self._notes).pack(side="right", padx=8)
-            restore_supported = (kind is ToolKind.RFID and "blocks" in capture.raw or
-                                 kind is ToolKind.LF and (capture.protocol == "EM410x" or capture.protocol == "T55x7" and "memory_blocks" in capture.raw) or
-                                 kind is ToolKind.IBUTTON and "pages" in capture.raw)
-            if restore_supported and status.get("can_restore"):
-                self._button(extras, "Restaurer…" if kind is not ToolKind.LF else "Copier…", self._prepare_restore).pack(side="left", padx=8)
-            self._render_restore(capture)
+            ttk.Label(header, text="433,92 MHz · OOK · un canal à la fois. E07 : non installé.", style="Muted.TLabel").grid(row=2, column=0, sticky="w")
+            self._button(header, "Revérifier", lambda: self._call(self.actions.check_radio), supported=status.get("can_check", False)).grid(row=2, column=1)
+        rows = self._data.get("recent", {}).get(kind.value, ())
+        if not rows:
+            EmptyState(self._body, "Aucune observation", "Les cartes et signaux reçus apparaîtront ici.").grid(row=1, column=0, sticky="ew")
+        for index, row in enumerate(rows):
+            from datetime import datetime
+            try:
+                stamp = datetime.fromisoformat(row["last_seen"]).astimezone().strftime("%d/%m  %H:%M")
+            except (ValueError, KeyError):
+                stamp = row.get("created_at", "")[:16]
+            identity = row.get("uid") or ("Adresse " + str(row["address"]) + " · commande " + str(row["command"]) if row.get("command") else "Capture brute")
+            text = row["title"] + "\n" + identity + "   ·   " + stamp
+            self._button(self._body, text, lambda identifier=row["id"]: self._call(lambda: self.actions.open(identifier))).grid(row=index+1, column=0, sticky="ew", pady=(0, 7))
+
+    def _open_dictionaries(self):
+        if self._popup is not None:
+            self._popup.close()
+        self.select("dictionaries")
 
     @staticmethod
     def _replayable(capture):
@@ -176,7 +187,7 @@ class ToolsScreen(ttk.Frame):
     def _render_dictionaries(self):
         bar = ttk.Frame(self._body, style="Root.TFrame")
         bar.grid(row=0,column=0,sticky="ew",pady=(0,10))
-        self._button(bar,"‹ RFID / NFC",lambda: self.select("rfid")).pack(side="left",padx=(0,8))
+        self._button(bar,"‹ RFID",lambda: self.select("rfid")).pack(side="left",padx=(0,8))
         self._button(bar,"Importer depuis Fichiers…",lambda: self._add_dictionary(True)).pack(side="left",padx=(0,8))
         self._button(bar,"Saisir des clés…",lambda: self._add_dictionary(False)).pack(side="left")
         for index, row in enumerate(self._data.get("dictionaries",())):
@@ -204,7 +215,7 @@ class ToolsScreen(ttk.Frame):
 
     def _prepare_restore(self):
         if messagebox.askokcancel("Présenter la cible", "Placez votre cible compatible sur le lecteur. OSYN va lire ses informations et préparer les changements, avant toute écriture.",parent=self):
-            self._call(lambda: self.actions.prepare_restore(self._view))
+            self._call(lambda: self.actions.prepare_restore(self._capture().kind))
 
     def _render_restore(self, capture):
         plan=self._data.get("restore_plan")
@@ -236,7 +247,7 @@ class ToolsScreen(ttk.Frame):
         self._button(toolbar, "Suivantes ›", lambda: self._page(offset + 30), supported=len(rows) == 30).pack(side="right")
         self._button(toolbar, "‹ Précédentes", lambda: self._page(max(0, offset - 30)), supported=offset > 0).pack(side="right", padx=8)
         if not rows:
-            EmptyState(self._body, "Vos captures apparaîtront ici", "Enregistrez une lecture ou importez une capture OSYN, un dump .bin ou .eml.").grid(row=1, column=0, sticky="ew")
+            EmptyState(self._body, "Vos captures apparaîtront ici", "Les observations sont conservées automatiquement. Vous pouvez aussi importer un dump.").grid(row=1, column=0, sticky="ew")
         for index, row in enumerate(rows):
             card = Card(self._body, padding=(16, 9))
             card.grid(row=index + 1, column=0, sticky="ew", pady=(0, 7))
@@ -273,7 +284,7 @@ class ToolsScreen(ttk.Frame):
         if capture:
             title = TouchInputDialog.ask(self, "Nom de la capture", initial=capture.title, max_length=100)
             if title is not None:
-                self._call(lambda: self.actions.save(self._view, title, capture.notes))
+                self._call(lambda: self.actions.save(self._capture().kind, title, capture.notes))
 
     def _details(self):
         capture = self._capture()
@@ -281,8 +292,20 @@ class ToolsScreen(ttk.Frame):
             def credentials():
                 DetailsDialog.show(self,"Clés récupérées","Données sensibles associées à cette capture",
                     tuple(("Secteur "+sector,tuple(("Clé "+slot.upper(),key) for slot,key in pair.items())) for sector,pair in capture.decoded["credentials"].items()))
-            DetailsDialog.show(self, capture.title, "Données et analyse · aucun envoi à l’ouverture", capture_sections(capture),
-                               actions=(("Afficher les clés récupérées", credentials),) if capture.decoded.get("credentials") else ())
+            actions = []
+            if capture.decoded.get("credentials"):
+                actions.append(("Afficher les clés récupérées", credentials))
+            status = self._data.get("statuses", {}).get("rfid" if capture.kind is ToolKind.LF else capture.kind.value, {})
+            restorable = (capture.kind is ToolKind.RFID and capture.state.value == "COMPLETE" or
+                          capture.kind is ToolKind.LF and capture.protocol in {"EM410x", "T55x7"} or
+                          capture.kind is ToolKind.IBUTTON and "pages" in capture.raw)
+            if restorable and status.get("can_restore"):
+                actions.append(("Copier / restaurer…", self._prepare_restore))
+            if capture.kind is ToolKind.LF and status.get("available"):
+                actions.append(("Lire mémoire T55xx…", lambda: self._call(self.actions.read_lf_memory)))
+            if capture.kind is ToolKind.IBUTTON and capture.decoded.get("memory_supported"):
+                actions.append(("Lire la mémoire", lambda: self._call(self.actions.read_memory)))
+            DetailsDialog.show(self, capture.title, "Données et analyse", capture_sections(capture), actions=tuple(actions))
 
     def _notes(self):
         capture = self._capture()
@@ -290,7 +313,7 @@ class ToolsScreen(ttk.Frame):
             notes = TouchInputDialog.ask(self, "Notes de la capture", initial=capture.notes, max_length=2000, allow_empty=True,
                                          prompt="Ces notes seront enregistrées dans la bibliothèque.")
             if notes is not None:
-                self._call(lambda: self.actions.save(self._view, capture.title, notes))
+                self._call(lambda: self.actions.save(self._capture().kind, capture.title, notes))
 
     def _hardware_details(self):
         status = self._data.get("statuses", {}).get(self._view, {})
@@ -325,11 +348,7 @@ class ToolsScreen(ttk.Frame):
         path = filedialog.askopenfilename(parent=self, title="Liste de clés MIFARE", filetypes=(("Liste de clés", "*.dic *.txt"),)) if custom else None
         if custom and not path:
             return
-        if messagebox.askyesno("Lire cette carte autorisée ?", "Utilisez uniquement une carte qui vous appartient ou dont le test est autorisé.\n"
-                               "Dictionnaire sélectionné" + (" remplacé par votre liste" if custom else "") +
-                               " · maximum 32 clés et 140 secondes.\n"
-                               "Stop reste disponible. Aucune écriture. Continuer ?", parent=self):
-            self._call(lambda: self.actions.read_classic(key_file=path, authorized=True))
+        self._call(lambda: self.actions.read_classic(key_file=path, authorized=True))
 
     def _import(self):
         path = filedialog.askopenfilename(parent=self, title="Importer une capture", filetypes=(("Captures", "*.osyn *.json *.bin *.eml"),))
@@ -338,15 +357,21 @@ class ToolsScreen(ttk.Frame):
 
     def _export(self):
         capture = self._capture()
+        if not capture or capture.kind is ToolKind.RFID and "blocks" in capture.raw and capture.state.value != "COMPLETE":
+            return
+        title = self._popup.name.get().strip() if self._popup else capture.title
+        if not title or len(title) > 100:
+            self._message.configure(text="Choisissez un nom de 1 à 100 caractères")
+            return
         formats = (("Capture OSYN", "*.osyn"),)
         if capture and capture.kind is ToolKind.RFID and "blocks" in capture.raw and capture.state.value == "COMPLETE":
             formats += (("Dump complet MIFARE", "*.bin"), ("Dump texte MIFARE", "*.eml"))
         path = filedialog.asksaveasfilename(parent=self, title="Exporter la capture", defaultextension=".osyn", confirmoverwrite=False,
-                                          filetypes=formats)
+                                          filetypes=formats, initialfile=title + ".osyn")
         if path:
             # The service uses exclusive creation. File existence is checked by
             # the worker, so Tk does not probe a slow/removable filesystem.
-            self._call(lambda: self.actions.export(self._view, path))
+            self._call(lambda: self.actions.export(capture.kind, path, title=title))
 
     def _cancel(self):
         if self.actions:

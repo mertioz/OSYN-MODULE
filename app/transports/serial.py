@@ -113,7 +113,7 @@ class SerialTransport(Transport):
                 raise TransportUnavailableError("pyserial n'est pas installe")
             factory = _serial.Serial
 
-        self._logger.info("Ouverture du transport serie sur %s", self.port)
+        self._logger.debug("Ouverture du transport serie sur %s", self.port)
         try:
             parameters = {
                 "port": self.port,
@@ -148,7 +148,7 @@ class SerialTransport(Transport):
         except Exception as exc:
             raise self._normalized_error(exc, "fermeture") from exc
         finally:
-            self._logger.info("Transport serie ferme sur %s", self.port)
+            self._logger.debug("Transport serie ferme sur %s", self.port)
 
     def read(self, size: int = 1) -> bytes:
         if isinstance(size, bool) or not isinstance(size, int) or size <= 0:

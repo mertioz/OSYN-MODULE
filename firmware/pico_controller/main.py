@@ -7,7 +7,12 @@
 def main():
     from osyn_controller.server import build_default_server
 
-    build_default_server().serve_forever()
+    server = build_default_server()
+    try:
+        server.serve_forever()
+    finally:
+        if server.controller.hardware._tools is not None:
+            server.controller.hardware._tools.stop()
 
 
 try:

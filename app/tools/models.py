@@ -21,14 +21,15 @@ class ToolDefinition:
 
 
 TOOLS = (
-    ToolDefinition(ToolKind.RFID, "RFID / NFC", "Lire une carte avec le Proxmark3.", "Détecter une carte"),
-    ToolDefinition(ToolKind.LF, "125 kHz / LF", "Identifier un badge basse fréquence avec le Proxmark3.", "Détecter un badge"),
+    ToolDefinition(ToolKind.RFID, "RFID", "Cartes et badges · détection automatique.", "Scan"),
     ToolDefinition(ToolKind.IBUTTON, "iButton", "Poser un bouton sur la sonde pour lire son identifiant.", "Lire un iButton"),
-    ToolDefinition(ToolKind.INFRARED, "Infrarouge", "Écouter puis renvoyer le bouton d’une télécommande.", "Écouter"),
-    ToolDefinition(ToolKind.SUBGHZ, "Sub-GHz", "Capturer un signal radio à 433,92 MHz.", "Écouter"),
+    ToolDefinition(ToolKind.INFRARED, "Infrarouge", "Les signaux de vos télécommandes, automatiquement.", ""),
+    ToolDefinition(ToolKind.SUBGHZ, "Sub-GHz", "Observer l’activité radio.", ""),
 )
 
 
 def definition(kind):
     selected = ToolKind(kind)
+    if selected is ToolKind.LF:
+        selected = ToolKind.RFID
     return next(tool for tool in TOOLS if tool.kind == selected)

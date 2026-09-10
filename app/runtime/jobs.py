@@ -152,6 +152,24 @@ class ResourceLockManager:
                 "locked": dict(sorted(self._owners.items())),
             }
 
+    @contextmanager
+    def try_reserve(self, owner, resources):
+        """Nonblocking background claim, shared with foreground job resources."""
+        with self._condition:
+            acquired = not any(resource in self._owners for resource in resources)
+            if acquired:
+                for resource in resources:
+                    self._owners[resource] = owner
+        try:
+            yield acquired
+        finally:
+            if acquired:
+                with self._condition:
+                    for resource in resources:
+                        if self._owners.get(resource) == owner:
+                            del self._owners[resource]
+                    self._condition.notify_all()
+
 
 class JobContext:
     def __init__(
@@ -193,6 +211,9 @@ class JobContext:
 
 class JobManager:
     """Bounded thread job runner with explicit lifecycle and resource locks."""
+
+    def background_resources(self, owner, resources):
+        return self._resources.try_reserve(owner, self._resources.normalize(resources))
 
     def __init__(
         self,

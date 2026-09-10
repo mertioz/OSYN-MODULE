@@ -100,6 +100,11 @@ class ControllerServer:
             input_stream = input_stream or sys.stdin
             output_stream = output_stream or sys.stdout
         reader = BoundedLineReader(input_stream)
+        # MicroPython USB input can be idle indefinitely. Polling leaves IRQ
+        # decoding outside the time-critical path, including without a host.
+        import sys
+        if getattr(sys.implementation, "name", "") == "micropython":
+            return self._serve_polling(input_stream, output_stream)
         while True:
             try:
                 line = reader.read_line()
@@ -127,6 +132,39 @@ class ControllerServer:
 
                     time.sleep(0.1)
                 post_action()
+
+    def _serve_polling(self, input_stream, output_stream):
+        import select
+        poller = select.poll()
+        poller.register(input_stream, select.POLLIN)
+        buffer = bytearray()
+        oversized = False
+        while True:
+            self.controller.hardware.service()
+            if not poller.poll(10):
+                continue
+            for _ in range(256):
+                if not poller.poll(0):
+                    break
+                char = input_stream.read(1)
+                if not char:
+                    break
+                if char == "\n":
+                    if oversized:
+                        encoded = encode_message(error_response("invalid-line", "protocol.error", "MESSAGE_TOO_LARGE", "message trop volumineux"))
+                        post_action = None
+                    else:
+                        encoded, post_action = self.process_line(buffer.decode("utf-8"))
+                    buffer = bytearray()
+                    oversized = False
+                    _write_response(output_stream, encoded)
+                    if post_action is not None:
+                        post_action()
+                elif not oversized:
+                    buffer.extend(char.encode("utf-8"))
+                    if len(buffer) > MAX_MESSAGE_BYTES:
+                        buffer = bytearray()
+                        oversized = True
 
 
 def build_default_server():

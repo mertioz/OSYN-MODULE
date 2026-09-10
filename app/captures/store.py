@@ -7,9 +7,10 @@ from contextlib import closing
 from pathlib import Path
 
 from app.captures.models import Capture, MAX_CAPTURE_BYTES
+from app.captures.history import HistoryMixin
 
 
-class CaptureStore:
+class CaptureStore(HistoryMixin):
     """Bounded indexed library; raw data never enters runtime logs or events.
 
     Open lazily on a worker. SQLite transactions preserve the previous capture

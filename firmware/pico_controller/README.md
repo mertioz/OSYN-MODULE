@@ -1,5 +1,6 @@
 # OSYN Pico Controller Firmware v1
 
+Évolution 1.5.0 : RFID unifié, historique automatique et observateurs passifs. Voir [le guide](../../docs/passive-observation-sprint.md).
 Firmware MicroPython minimal pour Raspberry Pi Pico 2 W. Il réutilise l'enveloppe JSONL `osyn-pico` version 1 du client Raspberry.
 
 Commandes v1 :

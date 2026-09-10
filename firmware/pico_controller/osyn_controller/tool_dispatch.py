@@ -39,6 +39,10 @@ class ToolHardware:
         return self.instances[name]
 
     def dispatch(self, command, payload):
+        if command in ("ir.observe", "subghz.observe"):
+            if payload:
+                raise ProtocolFailure("INVALID_ARGUMENT", "payload vide requis")
+            return self._get("ir" if command.startswith("ir.") else "radio").observe()
         if command in ("ir.capture", "subghz.capture"):
             if set(payload) != {"duration_ms"}:
                 raise ProtocolFailure("INVALID_ARGUMENT", "duration_ms requis")
@@ -80,12 +84,29 @@ class ToolHardware:
             if stop:
                 stop()
 
+    def start_passive(self):
+        # IR has no SPI dependency. Radio preflight is performed on host request.
+        try:
+            self._get("ir").observe()
+        except Exception:
+            pass  # Optional hardware must not prevent the controller handshake.
+
+    def service(self):
+        for name in ("ir", "radio"):
+            instance = self.instances.get(name)
+            if instance is not None:
+                try:
+                    instance.service()
+                except Exception:
+                    instance.stop()
+
     def status(self):
         values = {}
         ir = self.instances.get("ir")
         if ir is not None:
             values["infrared"] = {"initialized": True, "rx_gpio": 13, "tx_gpio": 14,
-                                  "receiving": ir.receiver.pin is not None, "pwm_active": ir.pwm is not None,
+                                  "receiving": ir.receiver.pin is not None or ir.observer.enabled,
+                                  "observer_dropped": ir.observer.dropped, "observer_queued": len(ir.observer.frames), "pwm_active": ir.pwm is not None,
                                   "tx_level": ir.tx.value()}
         ibutton = self.instances.get("ibutton")
         if ibutton is not None:
@@ -93,7 +114,7 @@ class ToolHardware:
         radio = self.instances.get("radio")
         if radio is not None:
             values["cc1101_433"] = dict(radio.last_health)
-            values["cc1101_433"].update({"receiving": radio.receiver.pin is not None,
+            values["cc1101_433"].update({"receiving": radio.receiver.pin is not None or radio.observer.enabled,
                                         "transmitting": radio.transmitting, "cs_high": bool(radio.cs.value())})
             if radio.verified:
                 try:

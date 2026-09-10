@@ -43,6 +43,8 @@ def decode_ibutton(rom: object) -> dict:
 def decode_nec(pulses: list[int]) -> dict:
     def near(value, target):
         return abs(value - target) <= target * 0.30
+    if len(pulses) == 3 and all(near(value, target) for value, target in zip(pulses, (9000, 2250, 560))):
+        return {"protocol": "NEC repeat", "repeat": True}
     if len(pulses) < 67 or not near(pulses[0], 9000) or not near(pulses[1], 4500):
         return {}
     bits = []
@@ -81,6 +83,9 @@ def validate_blocks(value: object) -> list[str | None]:
 
 
 def analyze(capture: Capture) -> Capture:
+    if capture.kind is ToolKind.SUBGHZ and capture.raw.get("activity") is True:
+        return replace(capture, analysis={"summary": f"Activité RF · {capture.raw['rssi_peak_dbm']:g} dBm · {capture.raw['duration_ms']} ms",
+                                        "state": "OBSERVED", "confidence": "RSSI · protocole inconnu"})
     result: dict = {}
     decoded = dict(capture.decoded)
     protocol = capture.protocol
@@ -109,7 +114,7 @@ def analyze(capture: Capture) -> Capture:
             if nec:
                 decoded.update(nec)
                 protocol = nec["protocol"]
-                result["summary"] = f"{protocol} · adresse {nec['address']} · commande {nec['command']}"
+                result["summary"] = "Répétition NEC" if nec.get("repeat") else f"{protocol} · adresse {nec['address']} · commande {nec['command']}"
         else:
             result["summary"] = "Impulsions OOK · protocole non identifié"
             result["frequency_hz"] = capture.raw.get("frequency_hz")
@@ -136,7 +141,7 @@ def analyze(capture: Capture) -> Capture:
         else:
             result = {"summary": "Identifiant lu · mémoire non lue"}
     elif capture.kind is ToolKind.LF:
-        result = {"summary": f"{protocol} · identifiant lu", "memory": "Un identifiant LF ne constitue pas un dump mémoire.",
+        result = {"summary": f"{protocol} · identifiant lu" if capture.raw.get("uid") else f"{protocol} · famille détectée", "memory": "Un identifiant LF ne constitue pas un dump mémoire.",
                   "authentication": "Aucun dictionnaire applicable à un identifiant seul."}
         if "memory_blocks" in capture.raw:
             result.update(readable_blocks=sum(b is not None for b in capture.raw["memory_blocks"]),

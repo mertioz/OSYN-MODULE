@@ -32,6 +32,49 @@ class CC1101:
         self.last_tx_ms = None
         self.transmitting = False
         self.last_health = {"verified": False, "status": "not_checked"}
+        from .observer import EdgeObserver, ActivityDetector
+        self.observer = EdgeObserver(machine, clock, self.gdo, active_level=1, gap_us=15000)
+        self.activity = ActivityDetector()
+        self.activity_events = []
+        self.last_sample = None
+
+    def observe(self):
+        if not self.observer.enabled:
+            self.configure()  # Only a real successful register preflight permits RX.
+            self.gdo.init(self.machine.Pin.IN)
+            self.strobe(0x34)
+            self.clock.sleep_ms(3)
+            if self.read_status(0x35) & 0x1F != 13:
+                self.stop()
+                raise ProtocolFailure("CC1101_RX_STATE", "La radio ne confirme pas RX")
+            self.observer.start()
+        self.service()
+        result = self.observer.poll()
+        result["activity"] = self.activity_events[:4]
+        self.activity_events = self.activity_events[4:]
+        result.update(frequency_hz=FREQUENCY_HZ, modulation="OOK", verified=self.verified)
+        return result
+
+    def service(self):
+        if not self.observer.enabled:
+            return
+        self.observer.service()
+        now = self.clock.ticks_ms()
+        if self.last_sample is not None and self.clock.ticks_diff(now, self.last_sample) < 50:
+            return
+        self.last_sample = now
+        try:
+            if self.read_status(0x35) & 0x1F != 13:
+                raise ProtocolFailure("CC1101_RX_STATE", "État RX radio perdu")
+            value = self.read_status(0x34)
+            rssi = (value - 256 if value >= 128 else value) / 2 - 74
+            event = self.activity.sample(rssi, now, self.clock.ticks_diff)
+            if event is not None:
+                self.activity_events = (self.activity_events + [event])[-8:]
+        except Exception:
+            self.stop()
+            self.verified = False
+            raise
 
     def _transfer(self, data):
         reply = bytearray(len(data))
@@ -57,6 +100,7 @@ class CC1101:
         self._transfer((address, value))
 
     def check(self):
+        self.observer.stop()
         self.verified = False
         readings = []
         try:
@@ -123,6 +167,8 @@ class CC1101:
         self._transfer((0x7E, 0x00, 0x34))
 
     def capture(self, duration_ms):
+        resume = self.observer.enabled
+        self.observer.stop()
         try:
             self.configure()
             self.gdo.init(self.machine.Pin.IN)
@@ -135,11 +181,15 @@ class CC1101:
             return result
         finally:
             self.stop()
+            if resume:
+                self.observe()
 
     def transmit(self, pulses):
         now = self.clock.ticks_ms()
         if self.last_tx_ms is not None and self.clock.ticks_diff(now, self.last_tx_ms) < 10000:
             raise ProtocolFailure("RADIO_COOLDOWN", "attendre dix secondes entre deux envois")
+        resume = self.observer.enabled
+        self.observer.stop()
         try:
             self.configure()
             # High impedance GDO before changing Pico input to output.
@@ -156,8 +206,11 @@ class CC1101:
                     "power_dbm": -10, "duration_us": sum(pulses)}
         finally:
             self.stop()
+            if resume:
+                self.observe()
 
     def stop(self):
+        self.observer.stop()
         self.receiver.stop()
         was_transmitting = self.transmitting
         if was_transmitting:

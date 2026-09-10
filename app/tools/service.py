@@ -38,6 +38,8 @@ class ToolsService:
         self._comparison_revision = 0
         self._revision = 0
         self._job_id = None
+        self._recent = {}
+        self.observers = None
 
     def snapshot(self):
         statuses = {tool.kind.value: (self.proxmark if tool.kind in {ToolKind.RFID, ToolKind.LF} else self.pico).status(tool.kind) for tool in TOOLS}
@@ -50,6 +52,8 @@ class ToolsService:
                     "captures": {key: value.to_dict() for key, value in self._captures.items()},
                     "library": copy.deepcopy(self._library), "library_offset": self._library_offset,
                     "library_loaded": self._library_loaded, "comparison": copy.deepcopy(self._comparison),
+                    "recent": copy.deepcopy(self._recent),
+                    "observers": self.observers.snapshot() if self.observers else {},
                     "opened": self._opened,
                     "open_revision": self._open_revision, "comparison_revision": self._comparison_revision,
                     "job": {"id": job.id, "state": job.state.value, "progress": job.progress.to_dict() if job.progress else None,
@@ -89,6 +93,26 @@ class ToolsService:
                 self._open_revision += 1
             self._revision += 1
 
+    def _remember(self, capture, *, sighting=False, opened=False, count=1):
+        capture = self.store.observe(capture, sighting=sighting, count=count)
+        self._publish(capture, opened=opened)
+        self._refresh_recent()
+        return capture
+
+    def _refresh_recent(self):
+        rows = {kind: self.store.recent(kind) for kind in ("rfid", "ibutton", "infrared", "subghz")}
+        with self._lock:
+            self._recent = rows
+            self._revision += 1
+
+    def history(self):
+        return self._submit("history", lambda context: self._refresh_recent())
+
+    def record_passive(self, capture, count=1):
+        self.store.observe(capture, count=count)
+        # A background event never replaces the source being inspected/sent.
+        self._refresh_recent()
+
     def current(self, kind):
         with self._lock:
             value = self._captures.get(ToolKind(kind).value)
@@ -96,12 +120,11 @@ class ToolsService:
                 raise ToolError("NO_CAPTURE", "Ouvrez ou réalisez une capture")
             return Capture.from_dict(value.to_dict())
 
-    def capture(self, kind, *, band="hf"):
+    def capture(self, kind, *, band="auto"):
         kind = ToolKind(kind)
         def operation(context):
             capture = self.proxmark.capture(kind, context, band=band) if kind in {ToolKind.RFID, ToolKind.LF} else self.pico.capture(kind, context)
-            context.check_cancelled()
-            self._publish(capture)
+            self._remember(capture, sighting=True, opened=True)
         return self._submit("capture", operation, ("proxmark", "usb") if kind in {ToolKind.RFID, ToolKind.LF} else ("pico", "usb", kind.value), kind=kind)
 
     def analyze(self, kind):
@@ -114,9 +137,18 @@ class ToolsService:
         capture = self.current(ToolKind.RFID)
         def operation(context):
             keys = load_keys(key_file) if key_file else self.dictionaries.load(self._dictionary_selected).entries
-            result = self.proxmark.read_classic(capture, context, keys, on_partial=self._publish)
+            known = [key for pair in capture.decoded.get("credentials", {}).values() for key in pair.values()]
+            try:
+                previous = self.store.load(capture.identifier)
+                known += [key for pair in previous.decoded.get("credentials", {}).values() for key in pair.values()]
+            except ValueError:
+                pass
+            keys = tuple(dict.fromkeys([*known, *keys, *COMMON_KEYS]))[:32]
+            fresh = replace(capture, raw={"uid": capture.raw["uid"], "blocks": [None] * capture.decoded["block_count"]},
+                            decoded={key: value for key, value in capture.decoded.items() if key not in {"keys", "credentials"}})
+            result = self.proxmark.read_classic(fresh, context, keys, on_partial=self._remember)
             context.check_cancelled()
-            self._publish(result)
+            self._remember(result)
         return self._submit("read_classic", operation, ("proxmark", "usb"))
 
     def dictionary_list(self):
@@ -159,12 +191,12 @@ class ToolsService:
     def read_memory(self):
         capture = self.current(ToolKind.IBUTTON)
         def operation(context):
-            result = self.pico.read_memory(capture, context, self._publish)
-            self._publish(result)
+            result = self.pico.read_memory(capture, context, self._remember)
+            self._remember(result)
         return self._submit("read_memory", operation, ("pico", "usb", "ibutton"))
 
     def read_lf_memory(self):
-        return self._submit("read_lf_memory", lambda context: self._publish(self.proxmark.read_lf_memory(context)), ("proxmark", "usb"))
+        return self._submit("read_lf_memory", lambda context: self._remember(self.proxmark.read_lf_memory(context), sighting=True, opened=True), ("proxmark", "usb"))
 
     def prepare_restore(self, kind):
         capture = self.current(kind)
@@ -238,10 +270,17 @@ class ToolsService:
             self._refresh_library(0)
         return self._submit("import", operation)
 
-    def export(self, kind, path, *, overwrite=False):
+    def export(self, kind, path, *, overwrite=False, title=None):
         capture = self.current(kind)
+        if capture.kind is ToolKind.RFID and "blocks" in capture.raw and capture.state.value != "COMPLETE":
+            raise ToolError("PARTIAL_DUMP", "Le dump reste dans l’historique. L’export nécessite une lecture complète.")
+        if title is not None:
+            capture = replace(capture, title=bounded_text(title, 100, "nom"))
         def operation(context):
             context.check_cancelled()
+            self.store.save(capture)
+            self._publish(capture)
+            self._refresh_recent()
             export_capture(capture, path, overwrite=overwrite)
         return self._submit("export", operation)
 

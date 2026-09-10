@@ -85,6 +85,13 @@ def run_preflight(micro, pico, proxmark, library_path, *, test_sound=True, test_
 
         def ir_rx():
             require(pico.status(ToolKind.INFRARED)["available"], "Capacité IR RX absente")
+            if "passive_observers" in connected["capabilities"]:
+                result = request("ir.observe")
+                require(result.get("receiving") is True, "Observateur IR non démarré")
+                state = request("system.get_health").get("modules", {}).get("infrared", {})
+                require(state.get("receiving") is True and state.get("pwm_active") is False and state.get("tx_level") == 0,
+                        "RX continu / repos TX non confirmé")
+                return {"receiving": True, "tx_off": True, "rx_gpio": 13, "queue": result.get("queued"), "dropped": result.get("dropped")}
             result = request("ir.capture", {"duration_ms": 50})
             require(result.get("status") in {"timeout", "partial", "captured"}, "Réponse IR invalide")
             state = request("system.get_health").get("modules", {}).get("infrared", {})
@@ -124,7 +131,7 @@ def run_preflight(micro, pico, proxmark, library_path, *, test_sound=True, test_
     report.check("proxmark.communication", lambda: proxmark.probe(context))
     def detection_boundary():
         try:
-            capture = proxmark.capture(ToolKind.RFID, context)
+            capture = proxmark.capture(ToolKind.RFID, context, band="hf_search")
             return {"command_completed": True, "technology": capture.protocol, "card_identifier_omitted": True}
         except Exception as error:
             if getattr(error, "code", None) == "NO_CARD":
@@ -150,6 +157,7 @@ def run_preflight(micro, pico, proxmark, library_path, *, test_sound=True, test_
         require(micro.transport_ownership.snapshot() == {}, "Un propriétaire de transport n’a pas libéré son port")
         return {"released": True}
     report.check("transports.ownership", ownership)
+    report.checks.append({"check": "subghz.e07", "status": "NOT INSTALLED", "details": {"message": "Aucun pilote ni module E07 installé"}})
     for name, message in (("infrared.remote_capture", "Télécommande réelle, décodage, sauvegarde et effet du renvoi."),
                           ("ibutton.token", "Token réel pour confirmer le contact et le ROM."),
                           ("rfid.card", "Carte autorisée pour confirmer lecture et secteurs."),

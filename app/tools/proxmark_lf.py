@@ -20,17 +20,28 @@ def parse_lf(output):
     for protocol, pattern, proof in candidates:
         match = re.search(pattern, output)
         if match and proof in output:
-            return {"uid": match.group(1).upper(), "technology": protocol, "block_count": None,
+            result = {"uid": match.group(1).upper(), "technology": protocol, "block_count": None,
                     "confidence": "decoder_match", "frequency_hz": 125000,
                     "memory_read": False}
+            if protocol == "HID Prox":
+                fields = re.search(r"Format Len:\s*(\d+)bit\s*-\s*FC:\s*(\d+)\s*-\s*Card:\s*(\d+)", output)
+                if fields:
+                    result.update(zip(("format_bits", "facility_code", "card_number"), map(int, fields.groups())))
+            return result
     if "No Known Tags Found!" in output or "No Data Found!" in output:
         raise ToolError("NO_CARD", "Aucun badge LF reconnu · placez-le sur l’antenne LF.")
-    if re.search(r"Valid .* ID Found", output):
-        raise ToolError("LF_UNSUPPORTED", "Famille LF détectée mais son format n’est pas encore intégré à OSYN.")
+    other = re.search(r"Valid ([A-Za-z0-9 /_-]{1,50}) ID Found", output)
+    if other:
+        return {"technology": other.group(1).strip(), "block_count": None,
+                "confidence": "decoder_match", "memory_read": False,
+                "decode_state": "Famille détectée · identifiant non interprété"}
     raise ToolError("LF_PROTOCOL", "La recherche LF n’a pas fourni de résultat complet.")
 
 
 def legacy_lf_path():
+    diagnostic = Path.home()/".local/share/osyn-proxmark3-observer/client/proxmark3"
+    if diagnostic.is_file():
+        return str(diagnostic)
     path = Path.home()/".local/share/osyn-proxmark3-legacy/client/proxmark3"
     return str(path) if path.is_file() else None
 
@@ -49,7 +60,7 @@ class LegacyLFClient:
                 raise ToolError("DEVICE_DISCONNECTED", "Le port Proxmark a changé.")
         if not self.executable:
             raise ToolError("LF_CLIENT_MISSING", "Client historique LF non installé.")
-        allowed = (r"lf search", r"lf t55xx detect(?: p [0-9A-F]{8})?",
+        allowed = (r"hf search", r"lf search", r"lf t55xx detect(?: p [0-9A-F]{8})?",
                    r"lf t55xx read b [0-7](?: p [0-9A-F]{8})?(?: 1)?",
                    r"lf t55xx write b [0-6] d [0-9A-F]{8}")
         if not commands or len(commands) > 14 or any(not any(re.fullmatch(pattern, c) for pattern in allowed) for c in commands):
@@ -63,7 +74,7 @@ class LegacyLFClient:
                                          cwd=directory, check=False)
             output = result.stdout + "\n" + result.stderr
             lower = output.casefold()
-            if result.returncode or any(word in lower for word in ("unknown command", "offline", "timeout", "cannot open", "permission denied")):
+            if result.returncode or any(word in lower for word in ("unknown command", "offline", "timeout", "timed out", "cannot open", "permission denied", "usb communication error", "failed to communicate")):
                 raise ToolError("LF_RUNTIME", "Le client LF n’a pas terminé correctement.", details={"returncode": result.returncode})
             return output
         except DeviceOperationError as error:
@@ -87,6 +98,13 @@ class LegacyLFClient:
 
     def detect(self, device, context):
         return parse_lf(self._run(device, ["lf search"], context))
+
+    def detect_hf(self, device, context):
+        from app.tools.rfid_search import parse_hf
+        output = self._run(device, ["hf search"], context)
+        if "OSYN_HF_SEARCH_OK" not in output:
+            raise ToolError("HF_DIAGNOSTIC_CLIENT", "Installez le client historique avec diagnostic HF pour activer le scan automatique.")
+        return parse_hf(output)
 
     def probe(self, device, context):
         try:

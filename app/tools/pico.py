@@ -120,6 +120,25 @@ class PicoToolAdapter:
             self.micro.record_module_health(device.identifier, "cc1101_433", dict(result))
         return dict(result)
 
+    def observe(self, kind):
+        """One short queue drain. Firmware owns continuous RX between requests."""
+        kind = ToolKind(kind)
+        device = self._require(kind, "passive_observers")
+        with self.micro.transport_ownership.reserve(device.identifier, "passive-observers", PicoTransportMode.CONTROLLER):
+            result = self._request(device, kind, "ir.observe" if kind is ToolKind.INFRARED else "subghz.observe")
+        if kind is ToolKind.SUBGHZ and result.get("verified") is not True:
+            raise ToolError("CC1101_UNVERIFIED", "La communication radio n’est pas validée")
+        self.micro.record_module_health(device.identifier, CAPABILITIES[kind],
+            {"status": "receiving" if result.get("receiving") else "paused", "receiving": result.get("receiving"),
+             "verified": result.get("verified", True), "dropped": result.get("dropped", 0)})
+        return result
+
+    def stop_observers(self):
+        device = self._device(ToolKind.INFRARED, "passive_observers")
+        if device is not None:
+            with self.micro.transport_ownership.reserve(device.identifier, "passive-observers", PicoTransportMode.CONTROLLER):
+                self._request(device, ToolKind.INFRARED, "tools.stop")
+
     def transmit(self, capture, context, *, confirmed=False):
         if not confirmed:
             raise ToolError("CONFIRM_REQUIRED", "Confirmez le signal à envoyer")

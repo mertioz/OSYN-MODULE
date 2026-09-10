@@ -1,5 +1,6 @@
 # OSYN MODULE
 
+Évolution 1.5.0 : RFID unifié, historique automatique et observateurs passifs. Voir [le guide](docs/passive-observation-sprint.md).
 Socle applicatif modulaire de la mallette OSYN. La cible principale est un Raspberry Pi 3 Model A+ sous Raspberry Pi OS Lite 32 bits / Debian 13 (`armv7l`) avec Python 3.13+. Le développement et les tests sans matériel fonctionnent aussi sous Windows.
 
 La découverte série/USB reste passive. Une politique appliance séparée reconnecte le Pico connu après handshake. Il fournit une console série générique explicite, un registre partagé d'appareils/capacités, un adaptateur de fichiers MicroPython via `mpremote` après validation explicite, le protocole JSONL Pico et un runtime léger. Outils unifie désormais les captures RFID/NFC, LF 125 kHz, iButton, infrarouges et Sub-GHz ; voir [le guide du workspace](docs/tools-workspace.md). Les déclarations Pico 2 W, Proxmark3, Sub-GHz, infrarouge et iButton n'exécutent aucune commande à la découverte.

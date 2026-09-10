@@ -3,6 +3,7 @@ from enum import Enum
 
 
 class CaptureState(str, Enum):
+    DETECTED = "DETECTED"
     COMPLETE = "COMPLETE"
     PARTIAL = "PARTIAL"
     RAW_ONLY = "RAW_ONLY"
@@ -14,6 +15,8 @@ class CaptureState(str, Enum):
 
 def capture_state(capture):
     kind, raw = capture.kind.value, capture.raw
+    if raw.get("detected") is True and not raw.get("uid"):
+        return CaptureState.DETECTED
     if kind == "rfid" and "blocks" in raw:
         read = sum(b is not None for b in raw["blocks"])
         if read == len(raw["blocks"]) and raw.get("keys_redacted"):
@@ -33,6 +36,8 @@ def capture_state(capture):
             return CaptureState.COMPLETE if all(x is not None for x in raw["memory_blocks"]) else CaptureState.PARTIAL
         return CaptureState.IDENTIFIER_ONLY
     if kind in {"infrared", "subghz"}:
+        if raw.get("activity") is True:
+            return CaptureState.RAW_ONLY
         if raw.get("truncated", True):
             return CaptureState.PARTIAL
         if kind == "infrared":
@@ -60,6 +65,8 @@ def radio_classification(capture):
 def replay_compatibility(capture):
     from app.captures.analysis import validate_pulses
     raw = capture.raw
+    if raw.get("activity") is True or capture.decoded.get("repeat") is True:
+        return {"supported": False, "reason": "Cette observation ne contient pas de trame autonome à envoyer."}
     if capture.kind.value not in {"infrared", "subghz"}:
         return {"supported": False, "reason": "Une restauration nécessite une cible compatible."}
     if raw.get("truncated", True) or len(raw["pulses_us"]) % 2 != 1:

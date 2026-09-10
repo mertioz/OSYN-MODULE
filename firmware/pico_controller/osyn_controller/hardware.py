@@ -36,7 +36,15 @@ class PicoHardware:
         import sys
         import time
 
-        return cls(machine, gc, os, sys, time, binascii)
+        hardware = cls(machine, gc, os, sys, time, binascii)
+        from .tool_dispatch import ToolHardware
+        hardware._tools = ToolHardware(machine, time)
+        hardware._tools.start_passive()
+        return hardware
+
+    def service(self):
+        if self._tools is not None:
+            self._tools.service()
 
     def get_info(self):
         uname = self.os.uname()

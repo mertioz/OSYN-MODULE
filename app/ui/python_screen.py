@@ -16,6 +16,7 @@ from app.python_runner.runner import (
     RunnerError,
 )
 from app.ui.components import StatusBadge
+from app.ui import file_dialogs
 from app.ui.design import ACCENT, MUTED, RED, SURFACE_ALT
 from app.ui.viewmodels import UISnapshot
 from app.ui.virtual_keyboard import KeyboardSpec, TouchInputDialog
@@ -179,30 +180,17 @@ class PythonScreen(ttk.Frame):
 
     def _build_toolbar(self) -> None:
         toolbar = ttk.Frame(self, style="Root.TFrame")
-        toolbar.grid(row=0, column=0, sticky="ew", pady=(0, 4))
+        toolbar.grid(row=0, column=0, sticky="ew", pady=(0, 6))
         toolbar.columnconfigure(6, weight=1)
-        ttk.Button(
-            toolbar, text="Enregistrer", style="Touch.TButton", command=self._save_document
-        ).grid(row=0, column=0, padx=(0, 5))
-        self._run_button = ttk.Button(
-            toolbar, text="▶ Exécuter", style="Accent.TButton", command=self._run_script
-        )
-        self._run_button.grid(row=0, column=1, padx=(0, 5))
-        self._stop_button = ttk.Button(
-            toolbar, text="■ Arrêter", style="Touch.TButton", command=self._stop_script
-        )
-        self._stop_button.grid(row=0, column=2, padx=(0, 12))
-        self._files_button = ttk.Button(
-            toolbar, text="Fichiers…", style="Touch.TButton", command=self._toggle_file_tools
-        )
-        self._files_button.grid(row=0, column=3, padx=(0, 5))
-        self._advanced_button = ttk.Button(
-            toolbar, text="Avancé", style="Touch.TButton", command=self._toggle_advanced
-        )
-        self._advanced_button.grid(row=0, column=4, padx=(0, 5))
-        ttk.Button(
-            toolbar, text="Effacer sortie", style="Touch.TButton", command=self._clear_console
-        ).grid(row=0, column=5)
+        for index, (label, command) in enumerate((("Nouveau", self._new_document), ("Ouvrir", self._open_document))):
+            ttk.Button(toolbar, text=label, style="Touch.TButton", command=command).grid(row=0, column=index, padx=(0, 6))
+        self._run_button = ttk.Button(toolbar, text="▶ Exécuter", style="Accent.TButton", command=self._run_script)
+        self._run_button.grid(row=0, column=2, padx=(8, 6))
+        self._stop_button = ttk.Button(toolbar, text="Stop", style="Touch.TButton", command=self._stop_script)
+        self._stop_button.grid(row=0, column=3, padx=(0, 12))
+        ttk.Button(toolbar, text="Enregistrer", style="Touch.TButton", command=self._save_document).grid(row=0, column=4, padx=(0, 6))
+        self._files_button = ttk.Button(toolbar, text="Plus…", style="Touch.TButton", command=self._toggle_file_tools)
+        self._files_button.grid(row=0, column=5)
 
     def _build_metadata(self) -> None:
         metadata = ttk.Frame(self, style="Root.TFrame")
@@ -223,8 +211,7 @@ class PythonScreen(ttk.Frame):
         self._file_options.grid(row=0, column=0, sticky="ew")
         for index, (label, command) in enumerate(
             (
-                ("Nouveau", self._new_document),
-                ("Ouvrir", self._open_document),
+                ("Effacer le résultat", self._clear_console),
                 ("Enregistrer sous…", self._save_as),
             )
         ):
@@ -234,6 +221,8 @@ class PythonScreen(ttk.Frame):
                 style="Touch.TButton",
                 command=command,
             ).pack(side="left", padx=(0, 5))
+        self._advanced_button = ttk.Button(self._file_options, text="Options avancées", style="Touch.TButton", command=self._toggle_advanced)
+        self._advanced_button.pack(side="left", padx=6)
         self._file_options.grid_remove()
         options = ttk.Frame(disclosure, style="Surface.TFrame", padding=(8, 5))
         self._advanced_options = options
@@ -277,7 +266,8 @@ class PythonScreen(ttk.Frame):
         workspace = ttk.Panedwindow(self, orient="horizontal", style="OSYN.TPanedwindow")
         workspace.grid(row=3, column=0, sticky="nsew")
         editor_panel = ttk.Frame(workspace, style="Code.TFrame", padding=(1, 1))
-        editor_panel.rowconfigure(0, weight=1)
+        editor_panel.rowconfigure(1, weight=1)
+        ttk.Label(editor_panel, text="Code", style="CardTitle.TLabel").grid(row=0, column=0, columnspan=2, sticky="w", padx=10, pady=5)
         editor_panel.columnconfigure(1, weight=1)
         self._editor = tk.Text(
             editor_panel,
@@ -295,8 +285,10 @@ class PythonScreen(ttk.Frame):
         self._line_numbers = _LineNumbers(editor_panel, self._editor)
         self._editor.configure(yscrollcommand=self._editor_scrolled)
         bind_scroll(self._editor)
-        self._line_numbers.grid(row=0, column=0, sticky="ns")
-        self._editor.grid(row=0, column=1, sticky="nsew")
+        self._line_numbers.grid(row=1, column=0, sticky="ns")
+        self._editor.grid(row=1, column=1, sticky="nsew")
+        self._placeholder = tk.Label(self._editor, text='Écrivez votre code ici…\n\nPar exemple : print("Bonjour !")', foreground=MUTED, background=SURFACE_ALT, justify="left", font=("TkFixedFont", 10))
+        self._placeholder.bind("<Button-1>", lambda event: self._editor.focus_set())
         self._editor.bind("<<Modified>>", self._editor_modified)
         self._editor.bind("<Configure>", self._schedule_line_numbers)
         self._editor.bind("<KeyRelease>", self._schedule_line_numbers)
@@ -350,9 +342,7 @@ class PythonScreen(ttk.Frame):
         self._console.tag_configure("meta", foreground=ACCENT)
         self._console.grid(row=0, column=0, sticky="nsew")
         bind_scroll(self._console)
-        ttk.Checkbutton(
-            console_panel, text="Défilement auto", variable=self._autoscroll
-        ).grid(row=3, column=0, sticky="w", pady=(3, 0))
+
         notebook.add(console_panel, text="Résultat")
 
         history_panel = ttk.Frame(notebook, style="Card.TFrame", padding=(3, 3))
@@ -381,6 +371,9 @@ class PythonScreen(ttk.Frame):
 
         workspace.add(editor_panel, weight=3)
         workspace.add(right, weight=2)
+        workspace.bind("<Configure>", lambda event: workspace.sashpos(0, int(event.width * 0.60)))
+        self._workspace = workspace
+        self.after_idle(lambda: self._placeholder.configure(background=self._editor.cget("background")))
 
     def _toggle_file_tools(self) -> None:
         self._ui_state = self._ui_state.toggle_files()
@@ -418,15 +411,7 @@ class PythonScreen(ttk.Frame):
         self._message.configure(text="Nouveau script")
 
     def _open_document(self) -> None:
-        initial = self.document.path or (Path.home() / "script.py")
-        selected = TouchInputDialog.ask(
-            self,
-            title="Ouvrir un script Python",
-            prompt="Chemin complet du fichier .py · Files permet aussi de parcourir les dossiers.",
-            initial=str(initial),
-            spec=KeyboardSpec.text(),
-            accept_label="Ouvrir",
-        )
+        selected = file_dialogs.askopenfilename(parent=self, title="Ouvrir un script", filetypes=(("Python", "*.py"),))
         if selected:
             self.open_path(selected)
 
@@ -445,15 +430,8 @@ class PythonScreen(ttk.Frame):
 
     def _save_as(self) -> bool:
         self._sync_document()
-        initial = self.document.path or (Path.home() / "script.py")
-        selected = TouchInputDialog.ask(
-            self,
-            title="Enregistrer le script Python",
-            prompt="Chemin complet du nouveau fichier .py.",
-            initial=str(initial),
-            spec=KeyboardSpec.text(),
-            accept_label="Enregistrer",
-        )
+        selected = file_dialogs.asksaveasfilename(parent=self, title="Enregistrer le script", defaultextension=".py",
+            initialfile=self.document.path.name if self.document.path else "script.py", filetypes=(("Python", "*.py"),), confirmoverwrite=False)
         if not selected:
             return False
         target = Path(selected)
@@ -494,7 +472,7 @@ class PythonScreen(ttk.Frame):
         self._last_execution_id = snapshot.execution_id
         self._clear_console()
         self._append_console(
-            f"[{snapshot.started_at}] RUNNING · {snapshot.script_path}\n",
+            "Exécution en cours…\n",
             "meta",
         )
         self._set_execution_state(snapshot)
@@ -531,10 +509,12 @@ class PythonScreen(ttk.Frame):
             self._run_button.state(("!disabled",))
             self._stop_button.state(("disabled",))
             return
-        self._state.set_status(snapshot.state.value)
+        labels = {"RUNNING": "En cours", "STOPPING": "Arrêt…", "SUCCEEDED": "Terminé", "FAILED": "Erreur", "CANCELLED": "Arrêté", "TIMED_OUT": "Temps écoulé", "READY": "Prêt"}
+        label = labels[snapshot.state.value]
+        self._state.set_status(snapshot.state.value, label)
         code = "—" if snapshot.exit_code is None else str(snapshot.exit_code)
         self._execution_meta.configure(
-            text=f"{snapshot.state.value} · {snapshot.duration_seconds:.1f} s · code {code}"
+            text=f"{label} · {snapshot.duration_seconds:.1f} s"
         )
         self._command.configure(text=f"$ {shlex.join(snapshot.command)}")
         controls = execution_controls(snapshot.state)
@@ -550,7 +530,7 @@ class PythonScreen(ttk.Frame):
     def _rebuild_terminal_console(self, snapshot: ExecutionSnapshot) -> None:
         self._console.configure(state="normal")
         content = self._console.get("1.0", "end-1c")
-        marker = f"\n[{snapshot.finished_at}] {snapshot.state.value}"
+        marker = "\n" + {"SUCCEEDED": "Terminé", "FAILED": "Erreur · consultez la ligne indiquée ci-dessus", "CANCELLED": "Arrêté", "TIMED_OUT": "Temps maximal écoulé"}.get(snapshot.state.value, snapshot.state.value)
         if marker.strip() not in content:
             if snapshot.stdout_dropped_bytes or snapshot.stderr_dropped_bytes:
                 self._console.insert(
@@ -658,7 +638,11 @@ class PythonScreen(ttk.Frame):
         self._schedule_line_numbers()
 
     def _refresh_document_status(self) -> None:
-        suffix = "  ● MODIFIÉ" if self.document.dirty else ""
+        if self.document.text:
+            self._placeholder.place_forget()
+        else:
+            self._placeholder.place(x=12, y=10)
+        suffix = "  · à enregistrer" if self.document.dirty else ""
         readonly = "  · LECTURE SEULE" if self.document.read_only else ""
         self._path.configure(text=f"{self.document.display_path}{suffix}{readonly}")
 

@@ -105,6 +105,12 @@ def launch_ui(
         PicoToolAdapter(microcontrol_service, allow_radio_transmit=config.tools.allow_subghz_transmit),
         ProxmarkAdapter(usb_service.devices, pico_transport, executable=config.tools.proxmark_executable),
         store=CaptureStore(config.tools.library_path))
+    from app.tools.observers import ObserverService
+    observers = ObserverService(runtime, tools_service.pico, tools_service.record_passive,
+        enabled=appliance and not (simulation or config.runtime.simulation_enabled),
+        paused=lambda: pico_reconnect.snapshot()["paused"])
+    tools_service.observers = observers
+    observers.start()
     usb_service.start()
     provider = OSYNUIDataProvider(
         application,
@@ -165,6 +171,7 @@ def launch_ui(
             ) from exc
         return 0
     finally:
+        observers.close()
         pico_reconnect.close()
         feedback.close()
         controller.close(wait=True)

@@ -1,5 +1,6 @@
 # Outils : captures, dictionnaires et restauration
 
+Évolution 1.5.0 : RFID unifié, historique automatique et observateurs passifs. Voir [le guide](passive-observation-sprint.md).
 Le workspace réutilise Capture, CaptureStore, ToolsService, les jobs runtime
 et le propriétaire de transport existants. La découverte reste passive ; la
 politique appliance reconnecte séparément le Pico connu. Le Proxmark reste un
