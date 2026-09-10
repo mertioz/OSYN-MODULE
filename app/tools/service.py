@@ -245,6 +245,7 @@ class ToolsService:
             self.store.save(capture)
             self._publish(capture)
             self._refresh_library(0)
+            self._refresh_recent()
         return self._submit("save", operation)
 
     def _refresh_library(self, offset):

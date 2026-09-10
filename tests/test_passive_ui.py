@@ -79,6 +79,17 @@ class PassiveUITests(unittest.TestCase):
         self.assertIn("Sources de clés…", self.labels(popup))
         self.assertNotIn("Exporter", self.labels(popup))
         self.assert_buttons_fit(popup)
+
+    def test_touch_rename_uses_keyboard_and_autosaves_without_export(self):
+        screen = self.screen()
+        source = card(blocks=["11" * 16] * 20)
+        popup = self.open(screen, source)
+        with patch("app.ui.observation_dialog.TouchInputDialog.ask", return_value="Office") as keyboard:
+            popup.rename()
+        keyboard.assert_called_once()
+        self.assertEqual(popup.name.get(), "Office")
+        screen.actions.save.assert_called_once_with(ToolKind.RFID, "Office", "")
+        screen.actions.export.assert_not_called()
         popup.close()
         self.assertEqual(screen._data["captures"]["rfid"]["id"], source.identifier)
         self.assertIsNone(screen._popup)

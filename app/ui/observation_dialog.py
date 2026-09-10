@@ -4,7 +4,7 @@ from tkinter import ttk
 
 from app.captures.models import ToolKind
 from app.ui.components import clear_children
-from app.ui.virtual_keyboard import _fit_dialog
+from app.ui.virtual_keyboard import _fit_dialog, TouchInputDialog
 
 
 class ObservationDialog(tk.Toplevel):
@@ -32,6 +32,13 @@ class ObservationDialog(tk.Toplevel):
         self.screen._popup = None
         self.destroy()
 
+    def rename(self):
+        title = TouchInputDialog.ask(self, "Nom du dump", initial=self.name.get(), max_length=100)
+        if title:
+            self.name.set(title)
+            capture = self.screen._capture()
+            self.screen._call(lambda: self.screen.actions.save(capture.kind, title, capture.notes))
+
     def render(self, capture, data):
         job = data.get("job") or {}
         busy = job.get("state") in {"RUNNING", "QUEUED"}
@@ -55,7 +62,7 @@ class ObservationDialog(tk.Toplevel):
         ttk.Label(self.body, text=status or capture.analysis.get("summary", "Conservé dans l’historique"), style="Muted.TLabel", wraplength=555).pack(anchor="w", pady=6)
         if complete:
             ttk.Label(self.body, text="Nom du dump", style="Muted.TLabel").pack(anchor="w")
-            ttk.Entry(self.body, textvariable=self.name, font=("TkDefaultFont", 14)).pack(fill="x", pady=(4, 10))
+            ttk.Button(self.body, textvariable=self.name, style="Touch.TButton", command=self.rename).pack(fill="x", pady=(4, 10))
         actions = ttk.Frame(self.body, style="Root.TFrame")
         actions.pack(side="bottom", fill="x", pady=(12, 0))
         def button(label, command, primary=False):
