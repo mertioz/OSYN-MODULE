@@ -32,6 +32,14 @@ class FirmwareFilesystem(MpremoteFilesystem):
     The appliance's normal Files adapter is untouched. Size and CRC guard the
     backup; deployment additionally compares every byte with the local source.
     """
+    def _command(self, device, *arguments):
+        # The explicit hardware reset must not first auto-soft-reset into the
+        # newly installed always-running server. Keep the established REPL
+        # session, issue one reset, then prove boot with the normal handshake.
+        if arguments == ("reset",):
+            arguments = ("resume", "reset")
+        return super()._command(device, *arguments)
+
     def verify_syntax(self, device, remote_path):
         marker = self._success_marker("COMPILE")
         code = (f"f=open({remote_path!r})\ns=f.read()\nf.close()\n"
