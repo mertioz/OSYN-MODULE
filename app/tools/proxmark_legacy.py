@@ -1,7 +1,8 @@
-"""Read-only 544-byte Proxmark protocol used by the observed 2016 appliance.
+"""Bounded 544-byte Proxmark protocol used by the observed 2016 appliance.
 
 Wire layout/command IDs: Proxmark/proxmark3 commit d1057e7, include/usb_cmd.h
-and include/mifare.h. No flash, write, simulation or generic raw command API.
+and include/mifare.h. Explicit data-block writes exclude UID and trailers.
+No flash, simulation or generic raw command API.
 """
 import re
 import struct
@@ -24,7 +25,7 @@ class LegacyProxmarkClient:
         self.device_resolver = device_resolver
 
     def _exchange(self, device, context, command, args=(0, 0, 0), data=b""):
-        if command not in {0x0107, 0x0385, 0x0620}:
+        if command not in {0x0107, 0x0385, 0x0620, 0x0622}:
             raise ToolError("UNSUPPORTED", "Commande historique non autorisée")
         if self.device_resolver is not None:
             current = self.device_resolver(device)
@@ -71,7 +72,7 @@ class LegacyProxmarkClient:
                 else:
                     raise ToolError("PROXMARK_PROTOCOL", "Firmware incompatible avec le protocole historique 2016")
             raise ToolError("PROXMARK_TIMEOUT", "Le Proxmark ne répond pas dans le délai prévu",
-                            details={"operation": {0x0107: "version", 0x0385: "hf_select", 0x0620: "read_block"}[command],
+                            details={"operation": {0x0107: "version", 0x0385: "hf_select", 0x0620: "read_block", 0x0622: "write_block"}[command],
                                      "received_bytes": received, "packets": packets, "timeout_s": 2.5})
         except TransportError as exc:
             permission = "permission" in str(exc).casefold() or "errno 13" in str(exc).casefold()
@@ -113,6 +114,35 @@ class LegacyProxmarkClient:
             raise ToolError("PROXMARK_PROTOCOL", "Réponse de lecture historique invalide")
         return payload[:16].hex().upper() if args[0] == 1 else None
 
+    def field_off(self, device):
+        if self.device_resolver is not None:
+            current = self.device_resolver(device)
+            if current is None or current.endpoints != device.endpoints:
+                return
+        transport = self.transport_factory(device)
+        try:
+            transport.open()
+            transport.write(HEADER.pack(0x0500, 0, 0, 0) + bytes(512))
+        finally:
+            transport.close()
+
+    def write_data_block(self, device, context, block, slot, key, value, *, confirmed=False):
+        from app.captures.mifare import block_sector
+        if not confirmed:
+            raise ToolError("CONFIRM_REQUIRED", "Plan d’écriture confirmé requis.")
+        if type(block) is not int or not 1 <= block < 256 or block == sector_blocks(block_sector(block)).stop - 1:
+            raise ToolError("PROTECTED_BLOCK", "UID, bloc fabricant et trailers ne sont pas écrits.")
+        if slot not in {"a", "b"} or not isinstance(key, str) or not re.fullmatch(r"[0-9A-Fa-f]{12}", key):
+            raise ToolError("INVALID_KEYS", "Authentification invalide.")
+        if not isinstance(value, str) or not re.fullmatch(r"[0-9A-Fa-f]{32}", value):
+            raise ToolError("INVALID_BLOCK", "Bloc de 16 octets requis.")
+        # Official legacy WRITEBL places the data at offset 10, after the key
+        # and four padding bytes. Detection/read paths never call this method.
+        args, _payload, _debug = self._exchange(device, context, 0x0622,
+            (block, 0 if slot == "a" else 1, 0), bytes.fromhex(key) + bytes(4) + bytes.fromhex(value))
+        if args[0] != 1:
+            raise ToolError("WRITE_FAILED", "Le Proxmark n’a pas acquitté l’écriture du bloc.")
+
 
 def read_classic_legacy(client, device, capture, context, keys, *, on_partial=None, monotonic=time.monotonic):
     count = capture.decoded["block_count"]
@@ -121,9 +151,10 @@ def read_classic_legacy(client, device, capture, context, keys, *, on_partial=No
     blocks = list(capture.raw["blocks"])
     statuses = [{"sector": sector, "a": None, "b": None} for sector in range(sectors)]
     bounded = False
+    credentials = dict(capture.decoded.get("credentials", {}))
     def partial():
         return analyze(replace(capture, raw={"uid": capture.raw["uid"], "blocks": blocks, "keys_redacted": True},
-                               decoded={**capture.decoded, "keys": statuses, "bounded_stop": bounded}))
+                               decoded={**capture.decoded, "keys": statuses, "bounded_stop": bounded, "credentials": credentials}))
     def check_uid():
         if client.detect(device, context)["uid"] != capture.decoded.get("uid"):
             raise ToolError("CARD_CHANGED", "La carte a changé · détectez-la à nouveau")
@@ -152,6 +183,7 @@ def read_classic_legacy(client, device, capture, context, keys, *, on_partial=No
                     value = client.read_block(device, context, indices.start, slot, key)
                     if value is not None:
                         known[slot] = key
+                        credentials.setdefault(str(sector), {})[slot] = key
                         pending[indices.start] = value
                         statuses[sector][slot] = True
                         break
@@ -170,6 +202,11 @@ def read_classic_legacy(client, device, capture, context, keys, *, on_partial=No
                         pending[block] = value
                         break
             check_uid()
+            trailer = pending.get(indices.stop-1)
+            if trailer is not None:
+                from app.captures.mifare import access_bits
+                if access_bits(trailer)["key_b_readable"]:
+                    credentials.setdefault(str(sector), {})["b"] = trailer[20:32]
             for block, value in pending.items():
                 blocks[block] = "0" * 12 + value[12:20] + "0" * 12 if block == indices.stop - 1 else value
             if on_partial:

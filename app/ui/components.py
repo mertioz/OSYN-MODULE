@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from app.ui.scrolling import bind_scroll
+
 import tkinter as tk
 from tkinter import ttk
 from collections.abc import Sequence
@@ -109,25 +111,15 @@ class ScrollableFrame(ttk.Frame):
             highlightthickness=0,
             borderwidth=0,
         )
-        self.scrollbar = ttk.Scrollbar(
-            self,
-            orient="vertical",
-            command=self.canvas.yview,
-            style="OSYN.Vertical.TScrollbar",
-        )
         self.content = ttk.Frame(self.canvas, style="Root.TFrame")
         self._window = self.canvas.create_window(
             (0, 0), window=self.content, anchor="nw"
         )
-        self.canvas.configure(yscrollcommand=self.scrollbar.set)
         self.canvas.grid(row=0, column=0, sticky="nsew")
-        self.scrollbar.grid(row=0, column=1, sticky="ns", padx=(6, 0))
         self.content.bind("<Configure>", self._sync_scrollregion)
         self.canvas.bind("<Configure>", self._sync_width)
-        self.canvas.bind("<MouseWheel>", self._mousewheel)
-        self.canvas.bind("<ButtonPress-1>", self._drag_start)
-        self.canvas.bind("<B1-Motion>", self._drag_move)
-        self._touch_y = 0
+        self.canvas.configure(yscrollincrement=12)
+        bind_scroll(self.canvas)
 
     def _sync_scrollregion(self, _event=None) -> None:
         self.canvas.configure(scrollregion=self.canvas.bbox("all"))
@@ -135,26 +127,11 @@ class ScrollableFrame(ttk.Frame):
     def _sync_width(self, event) -> None:
         self.canvas.itemconfigure(self._window, width=event.width)
 
-    def _mousewheel(self, event) -> None:
-        direction = -1 if event.delta > 0 else 1
-        self.canvas.yview_scroll(direction, "units")
-
-    def _drag_start(self, event) -> None:
-        self._touch_y = event.y_root
-
-    def _drag_move(self, event) -> None:
-        delta = self._touch_y - event.y_root
-        self._touch_y = event.y_root
-        if abs(delta) >= 3:
-            self.canvas.yview_scroll(int(delta / 3), "units")
-
     def refresh_input_bindings(self) -> None:
         stack = [self.content]
         while stack:
             widget = stack.pop()
-            widget.bind("<MouseWheel>", self._mousewheel)
-            widget.bind("<ButtonPress-1>", self._drag_start)
-            widget.bind("<B1-Motion>", self._drag_move)
+            bind_scroll(widget, self.canvas)
             stack.extend(widget.winfo_children())
 
 
@@ -182,6 +159,7 @@ class DetailsDialog:
         title: str,
         subtitle: str,
         sections: Sequence[tuple[str, Sequence[tuple[str, object]]]],
+        *, actions=(),
     ) -> None:
         dialog = tk.Toplevel(parent)
         dialog.title(title)
@@ -208,6 +186,12 @@ class DetailsDialog:
             style="Accent.TButton",
             command=dialog.destroy,
         ).pack(fill="x", padx=22, pady=(8, 14), side="bottom")
+        for label, callback in actions:
+            def invoke(action=callback):
+                action()
+                if dialog.winfo_exists():
+                    dialog.grab_set()
+            ttk.Button(dialog, text=label, command=invoke, style="Touch.TButton").pack(fill="x",padx=22,pady=4,side="bottom")
         body = ttk.Frame(dialog, style="Root.TFrame")
         body.pack(fill="both", expand=True, padx=(22, 18))
         text = tk.Text(
@@ -222,15 +206,8 @@ class DetailsDialog:
             padx=14,
             pady=10,
         )
-        scrollbar = ttk.Scrollbar(
-            body,
-            orient="vertical",
-            command=text.yview,
-            style="OSYN.Vertical.TScrollbar",
-        )
-        text.configure(yscrollcommand=scrollbar.set)
-        text.pack(fill="both", expand=True, padx=(0, 7), side="left")
-        scrollbar.pack(fill="y", side="left")
+        text.pack(fill="both", expand=True)
+        bind_scroll(text)
         lines: list[str] = []
         for section, rows in sections:
             if lines:
@@ -239,7 +216,7 @@ class DetailsDialog:
             lines.extend(f"{label}: {_detail_value(value)}" for label, value in rows)
         text.insert("1.0", "\n".join(lines))
         text.configure(state="disabled")
-        dialog.geometry("780x520")
+        dialog.geometry("900x540")
         dialog.wait_window()
 
 

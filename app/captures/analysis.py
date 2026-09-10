@@ -35,7 +35,9 @@ def decode_ibutton(rom: object) -> dict:
     family = {1: "DS1990A / identifiant", 2: "DS1991", 4: "DS1994", 6: "DS1993",
               8: "DS1992", 9: "DS1982", 0x14: "DS1971", 0x23: "DS1973"}.get(data[0], "Famille inconnue")
     return {"rom": rom.upper(), "family_code": f"{data[0]:02X}", "family": family,
-            "crc_valid": crc8(data) == 0, "memory_read": False}
+            "crc_valid": crc8(data) == 0, "memory_read": False,
+            "memory_size": {6: 512, 8: 128}.get(data[0]),
+            "memory_supported": data[0] in {6, 8}, "rom_writable": False}
 
 
 def decode_nec(pulses: list[int]) -> dict:
@@ -87,6 +89,14 @@ def analyze(capture: Capture) -> Capture:
         result = {"summary": "Identifiant valide" if decoded["crc_valid"] else "Identifiant corrompu · CRC invalide",
                   "memory": "La lecture ROM ne lit pas la mémoire du composant.",
                   "write": "Aucun pilote d’écriture de token compatible n’est intégré."}
+        if "pages" in capture.raw:
+            count = sum(page is not None for page in capture.raw["pages"])
+            decoded["memory_read"] = count > 0
+            result.update(summary=f"{count}/{len(capture.raw['pages'])} pages lues", readable_pages=count,
+                          total_pages=len(capture.raw["pages"]), write="Restauration mémoire sur DS1992/DS1993 compatible ; ROM immuable.")
+        elif decoded["family_code"] == "01":
+            result.update(memory="Famille identifiant seul : aucun secteur ni dictionnaire.",
+                          write="La ROM DS1990A est immuable ; aucun clone inscriptible identifié.")
     elif capture.kind in {ToolKind.INFRARED, ToolKind.SUBGHZ}:
         pulses = validate_pulses(capture.raw.get("pulses_us"))
         result = {"pulse_count": len(pulses), "duration_us": sum(pulses),
@@ -102,30 +112,60 @@ def analyze(capture: Capture) -> Capture:
             result["summary"] = "Impulsions OOK · protocole non identifié"
             result["frequency_hz"] = capture.raw.get("frequency_hz")
             result["modulation"] = "OOK"
+            from app.captures.semantics import radio_classification
+            result["classification"] = radio_classification(capture)
+            if result["classification"] == "FIXED_CODE":
+                from app.captures.radio import decode_fixed
+                decoded.update(decode_fixed(pulses))
+                protocol = decoded["protocol"]
+                result["summary"] = "Format PT2262 compatible · code fixe probable · trames répétées"
     elif capture.kind is ToolKind.RFID:
         if "blocks" in capture.raw:
             blocks = validate_blocks(capture.raw["blocks"])
             readable = sum(value is not None for value in blocks)
             result = {"readable_blocks": readable, "total_blocks": len(blocks),
-                      "summary": f"{readable}/{len(blocks)} blocs lus", "complete": readable == len(blocks)}
+                      "summary": f"{readable}/{len(blocks)} blocs lus", "complete": capture.state.value == "COMPLETE", "data_complete": readable == len(blocks)}
+            from app.captures.mifare import SECTORS, access_bits
+            sectors = SECTORS[len(blocks)]
+            complete_sectors = sum(all(blocks[b] is not None for b in sector_blocks(s)) for s in range(sectors))
+            result.update(sectors=sectors, readable_sectors=complete_sectors, locked_or_partial_sectors=sectors-complete_sectors,
+                          summary=f"{sectors} secteurs · {complete_sectors} lisibles · {sectors-complete_sectors} verrouillés ou incomplets",
+                          access=[{"sector": s, **access_bits(blocks[sector_blocks(s).stop-1])} for s in range(sectors) if blocks[sector_blocks(s).stop-1] is not None])
         else:
             result = {"summary": "Identifiant lu · mémoire non lue"}
+    elif capture.kind is ToolKind.LF:
+        result = {"summary": f"{protocol} · identifiant lu", "memory": "Un identifiant LF ne constitue pas un dump mémoire.",
+                  "authentication": "Aucun dictionnaire applicable à un identifiant seul."}
+        if "memory_blocks" in capture.raw:
+            result.update(readable_blocks=sum(b is not None for b in capture.raw["memory_blocks"]),
+                          total_blocks=8, memory="Blocs T55xx, distincts des secteurs MIFARE.")
+    result["state"] = capture.state.value
     return replace(capture, protocol=protocol, decoded=decoded, analysis=result)
 
 
 def compare(left: Capture, right: Capture) -> dict:
     if left.kind != right.kind:
         raise ValueError("choisissez deux captures du même outil")
+    if left.kind is ToolKind.RFID and ("blocks" in left.raw) != ("blocks" in right.raw):
+        raise ValueError("un dump mémoire ne se compare pas à un simple identifiant")
+    if left.kind is ToolKind.LF and left.protocol != right.protocol:
+        raise ValueError("les captures LF appartiennent à des protocoles différents")
     result = {"same_protocol": left.protocol == right.protocol, "same_raw": left.raw == right.raw,
               "left": left.title, "right": right.title}
     if left.kind is ToolKind.RFID and "blocks" in left.raw and "blocks" in right.raw:
         first, second = validate_blocks(left.raw["blocks"]), validate_blocks(right.raw["blocks"])
+        result["compatible_memory"] = len(first) == len(second)
         result["different_blocks"] = [i for i in range(max(len(first), len(second)))
                                       if i >= len(first) or i >= len(second) or first[i] != second[i]]
         result["unreadable_left"] = [i for i, block in enumerate(first) if block is None]
         result["unreadable_right"] = [i for i, block in enumerate(second) if block is None]
     elif left.kind is ToolKind.IBUTTON:
         result["same_identifier"] = left.raw.get("rom") == right.raw.get("rom")
+        if left.raw["rom"][:2] != right.raw["rom"][:2]:
+            result["compatible_memory"] = False
+        if "pages" in left.raw and "pages" in right.raw:
+            result["different_pages"] = [i for i in range(max(len(left.raw["pages"]), len(right.raw["pages"])))
+                                         if i >= len(left.raw["pages"]) or i >= len(right.raw["pages"]) or left.raw["pages"][i] != right.raw["pages"][i]]
     else:
         result["different_fields"] = [key for key in sorted(set(left.raw) | set(right.raw)) if left.raw.get(key) != right.raw.get(key)]
     return result

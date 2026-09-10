@@ -31,7 +31,7 @@ class ToolHardware:
                 instance = Infrared(self.machine, self.clock)
             elif name == "ibutton":
                 from .ibutton import IButton
-                instance = IButton(self.machine)
+                instance = IButton(self.machine, clock=self.clock)
             else:
                 from .cc1101 import CC1101
                 instance = CC1101(self.machine, self.clock)
@@ -53,6 +53,16 @@ class ToolHardware:
             if payload:
                 raise ProtocolFailure("INVALID_ARGUMENT", "payload vide requis")
             return self._get("ibutton").read()
+        if command in ("ibutton.read_page", "ibutton.write_page"):
+            expected = {"rom", "page"} if command.endswith("read_page") else {"rom", "page", "data", "confirmed"}
+            if set(payload) != expected or not isinstance(payload["rom"], str) or len(payload["rom"]) != 16:
+                raise ProtocolFailure("INVALID_ARGUMENT", "ROM et page requises")
+            integer(payload["page"], 0, 15)
+            if command.endswith("read_page"):
+                return self._get("ibutton").read_page(payload["rom"], payload["page"])
+            if payload["confirmed"] is not True:
+                raise ProtocolFailure("CONFIRM_REQUIRED", "Confirmation explicite requise")
+            return self._get("ibutton").write_page(payload["rom"], payload["page"], payload["data"])
         if command == "subghz.check":
             if payload:
                 raise ProtocolFailure("INVALID_ARGUMENT", "payload vide requis")

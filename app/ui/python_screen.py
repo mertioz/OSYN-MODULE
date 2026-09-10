@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from app.ui.scrolling import bind_scroll
+
 import shlex
 import tkinter as tk
 from dataclasses import dataclass
@@ -282,7 +284,7 @@ class PythonScreen(ttk.Frame):
             undo=True,
             maxundo=100,
             autoseparators=True,
-            wrap="none",
+            wrap="word",
             tabs=("2c",),
             relief="flat",
             highlightthickness=1,
@@ -291,28 +293,10 @@ class PythonScreen(ttk.Frame):
             pady=7,
         )
         self._line_numbers = _LineNumbers(editor_panel, self._editor)
-        editor_y = ttk.Scrollbar(
-            editor_panel,
-            orient="vertical",
-            command=self._editor.yview,
-            style="OSYN.Vertical.TScrollbar",
-        )
-        editor_x = ttk.Scrollbar(
-            editor_panel,
-            orient="horizontal",
-            command=self._editor.xview,
-            style="OSYN.Horizontal.TScrollbar",
-        )
-        self._editor.configure(
-            yscrollcommand=lambda first, last: self._editor_scrolled(
-                editor_y, first, last
-            ),
-            xscrollcommand=editor_x.set,
-        )
+        self._editor.configure(yscrollcommand=self._editor_scrolled)
+        bind_scroll(self._editor)
         self._line_numbers.grid(row=0, column=0, sticky="ns")
         self._editor.grid(row=0, column=1, sticky="nsew")
-        editor_y.grid(row=0, column=2, sticky="ns")
-        editor_x.grid(row=1, column=1, sticky="ew")
         self._editor.bind("<<Modified>>", self._editor_modified)
         self._editor.bind("<Configure>", self._schedule_line_numbers)
         self._editor.bind("<KeyRelease>", self._schedule_line_numbers)
@@ -364,15 +348,8 @@ class PythonScreen(ttk.Frame):
         )
         self._console.tag_configure("stderr", foreground=RED)
         self._console.tag_configure("meta", foreground=ACCENT)
-        console_y = ttk.Scrollbar(
-            console_frame,
-            orient="vertical",
-            command=self._console.yview,
-            style="OSYN.Vertical.TScrollbar",
-        )
-        self._console.configure(yscrollcommand=console_y.set)
         self._console.grid(row=0, column=0, sticky="nsew")
-        console_y.grid(row=0, column=1, sticky="ns")
+        bind_scroll(self._console)
         ttk.Checkbutton(
             console_panel, text="Défilement auto", variable=self._autoscroll
         ).grid(row=3, column=0, sticky="w", pady=(3, 0))
@@ -395,15 +372,8 @@ class PythonScreen(ttk.Frame):
         ):
             self._history.heading(name, text=label)
             self._history.column(name, width=width, minwidth=40, stretch=name == "script")
-        history_y = ttk.Scrollbar(
-            history_panel,
-            orient="vertical",
-            command=self._history.yview,
-            style="OSYN.Vertical.TScrollbar",
-        )
-        self._history.configure(yscrollcommand=history_y.set)
         self._history.grid(row=0, column=0, sticky="nsew")
-        history_y.grid(row=0, column=1, sticky="ns")
+        bind_scroll(self._history)
         notebook.add(history_panel, text="Historique")
         notebook.hide(history_panel)
         self._notebook = notebook
@@ -692,8 +662,7 @@ class PythonScreen(ttk.Frame):
         readonly = "  · LECTURE SEULE" if self.document.read_only else ""
         self._path.configure(text=f"{self.document.display_path}{suffix}{readonly}")
 
-    def _editor_scrolled(self, scrollbar: ttk.Scrollbar, first: str, last: str) -> None:
-        scrollbar.set(first, last)
+    def _editor_scrolled(self, first: str, last: str) -> None:
         self._schedule_line_numbers()
 
     def _schedule_line_numbers(self, _event=None) -> None:

@@ -94,6 +94,8 @@ class ProxmarkAdapter:
         self.monotonic = monotonic
         self.legacy = legacy or LegacyProxmarkClient(device_resolver=lambda device: self.devices.get(device.identifier, require_connected=True))
         self._legacy_available = legacy is not None or importlib.util.find_spec("serial") is not None
+        from app.tools.proxmark_lf import LegacyLFClient
+        self.lf = LegacyLFClient(cleanup=self.legacy.field_off, device_resolver=lambda device: self.devices.get(device.identifier, require_connected=True))
         self._legacy_identity = None
         self._diagnostics = {}
         self._diagnostics_identity = None
@@ -111,13 +113,14 @@ class ProxmarkAdapter:
         device = self._candidate()
         if not device:
             self._legacy_identity = None
+        is_lf = ToolKind(_kind) is ToolKind.LF
         historical = device is not None and self._identity(device) == self._legacy_identity
         diagnostics = self._diagnostics if self._identity(device) == self._diagnostics_identity else {}
-        available = bool(device and (self.executable or self._legacy_available))
+        available = bool(device and (self.lf.executable if is_lf else self.executable or self._legacy_available))
         return {"available": available, "state": "CANDIDATE" if available else "UNAVAILABLE",
                 "message": "Présentez une carte à l’antenne HF" if available else
                 "Client Proxmark3 non installé" if device else "Branchez le Proxmark3 en USB au Raspberry Pi",
-                "can_transmit": False, "device_id": device.identifier if device else None,
+                "can_transmit": False, "can_restore": bool(device and self._legacy_available), "device_id": device.identifier if device else None,
                 "lf_available": bool(device and diagnostics.get("lf_supported") is True),
                 "diagnostics": {"client": "Protocole historique 2016 vérifié" if historical else self.executable or "Protocole historique disponible",
                                 "connection": "USB du Pi · séparé du Pico", **diagnostics}}
@@ -165,7 +168,7 @@ class ProxmarkAdapter:
                 firmware = self.legacy.version(device, context)
                 self._legacy_identity = self._identity(device)
                 result = {"backend": "proxmark3-legacy", "firmware": firmware,
-                          "runtime_client": "OSYN / protocole historique", "hf_supported": True, "lf_supported": False}
+                          "runtime_client": "OSYN / protocole historique", "hf_supported": True, "lf_supported": bool(self.lf.executable)}
                 self._diagnostics = result
                 return result
             except ToolError as error:
@@ -195,9 +198,63 @@ class ProxmarkAdapter:
         with self.ownership.reserve(device.identifier, context.job_id, PicoTransportMode.CONTROLLER):
             return self._probe(device, context)
 
+    def probe_lf(self, context):
+        device = self._require()
+        with self.ownership.reserve(device.identifier, context.job_id, PicoTransportMode.CONTROLLER):
+            self.legacy.version(device, context)
+            return self.lf.probe(device, context)
+
+    def read_lf_memory(self, context):
+        from app.tools.lf_restore import T55Session
+        from app.tools.restore import DeadlineContext
+        context = DeadlineContext(context, 120)
+        device = self._require()
+        with self.ownership.reserve(device.identifier, context.job_id, PicoTransportMode.CONTROLLER):
+            self.legacy.version(device, context)
+            return T55Session(self.lf, device).capture_memory(context)
+
+    def prepare_restore(self, source, context, keys):
+        from app.tools.mifare_restore import MifareSession
+        from app.tools.lf_restore import T55Session
+        device = self._require()
+        with self.ownership.reserve(device.identifier, context.job_id, PicoTransportMode.CONTROLLER):
+            self.legacy.version(device, context)
+            if source.kind is ToolKind.LF:
+                return T55Session(self.lf, device).prepare(source, context)
+            return MifareSession(self.legacy, device).prepare(source, keys, context)
+
+    def execute_restore(self, plan, context, *, confirmed=False, publish=None):
+        from app.tools.mifare_restore import MifareSession
+        from app.tools.lf_restore import T55Session
+        from app.tools.restore import execute_plan
+        device = self._require()
+        if plan.target.get("device_id") != device.identifier:
+            raise ToolError("TARGET_CHANGED", "Le lecteur a changé depuis le plan.")
+        with self.ownership.reserve(device.identifier, context.job_id, PicoTransportMode.CONTROLLER):
+            self.legacy.version(device, context)
+            session = T55Session(self.lf, device) if plan.kind == "lf-em410x-copy" else MifareSession(self.legacy, device)
+            if plan.kind != "lf-em410x-copy":
+                return execute_plan(plan, session, context, confirmed=confirmed, publish=publish)
+            result = {}
+            try:
+                execute_plan(plan, session, context, confirmed=confirmed, publish=result.update)
+                if result.get("state") == "VERIFIED":
+                    if self.lf.detect(device, context)["uid"] != plan.target["expected_identifier"]:
+                        raise ToolError("VERIFY_FAILED", "Le badge ne restitue pas l’identifiant EM410x prévu.")
+                    result["protocol_verified"] = True
+                return result
+            except Exception:
+                result["state"] = "PARTIAL" if result.get("verified") else "FAILED"
+                raise
+            finally:
+                if publish:
+                    publish(result)
+
     def capture(self, kind, context, *, band="hf"):
-        if ToolKind(kind) is not ToolKind.RFID:
+        if ToolKind(kind) not in {ToolKind.RFID, ToolKind.LF}:
             raise ToolError("INVALID_TOOL", "Cet adaptateur est réservé aux cartes RFID")
+        if ToolKind(kind) is ToolKind.LF:
+            band = "lf"
         if band not in {"hf", "lf"}:
             raise ToolError("INVALID_BAND", "Choisissez HF/NFC ou LF 125 kHz")
         device = self._require()
@@ -206,16 +263,14 @@ class ProxmarkAdapter:
             historical = self._probe(device, context)["backend"] == "proxmark3-legacy"
             context.progress(2, 3, "Lecture de la carte…")
             if historical:
-                if band != "hf":
-                    raise ToolError("UNSUPPORTED", "Ce firmware historique est intégré pour HF / MIFARE uniquement")
-                card = self.legacy.detect(device, context)
+                card = self.lf.detect(device, context) if band == "lf" else self.legacy.detect(device, context)
             else:
                 card = parse_card(self._command(device, "hf 14a reader" if band == "hf" else "lf em 410x reader", context))
         raw = {"uid": card["uid"]}
         if card["block_count"]:
             raw["blocks"] = [None] * card["block_count"]
         protocol = "MIFARE Classic" if card["block_count"] else card["technology"]
-        return analyze(Capture(ToolKind.RFID, protocol, raw, title=card["technology"], decoded=card,
+        return analyze(Capture(ToolKind.LF if band == "lf" else ToolKind.RFID, protocol, raw, title=card["technology"], decoded=card,
                                hardware={"backend": "proxmark3-legacy" if historical else "proxmark3-rrg", "device": device.name, "band": band}))
 
     def read_classic(self, capture, context, keys=COMMON_KEYS, *, on_partial=None):
@@ -244,7 +299,8 @@ class ProxmarkAdapter:
             statuses = [{"sector": sector, "a": bool(known[sector][0]) if sector in known else None,
                          "b": bool(known[sector][1]) if sector in known else None} for sector in range(sectors)]
             return analyze(replace(capture, raw={"uid": capture.raw["uid"], "blocks": blocks, "keys_redacted": True},
-                                   decoded={**capture.decoded, "keys": statuses, "bounded_stop": bounded}))
+                                   decoded={**capture.decoded, "keys": statuses, "bounded_stop": bounded,
+                                            "credentials": {str(sector): {slot: key for slot,key in zip(("a","b"),pair) if key is not None} for sector,pair in known.items()}}))
         def check_uid():
             if parse_card(self._command(device, "hf 14a reader", context))["uid"] != capture.decoded.get("uid"):
                 raise ToolError("CARD_CHANGED", "La carte a changé · détectez-la à nouveau")

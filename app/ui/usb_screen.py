@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+from app.ui import file_dialogs as filedialog
+
+from app.ui.scrolling import bind_scroll
+
 import tkinter as tk
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import messagebox, ttk
 
 from app.devices.controller import DeviceActionController
 from app.microcontrol.controller import MicrocontrolActionController
@@ -351,15 +355,9 @@ class USBScreen(ttk.Frame):
             pady=8,
             takefocus=True,
         )
-        console_scroll = ttk.Scrollbar(
-            console_frame,
-            orient="vertical",
-            command=self._console.yview,
-            style="OSYN.Vertical.TScrollbar",
-        )
-        self._console.configure(yscrollcommand=console_scroll.set, state="disabled")
+        self._console.configure(state="disabled")
         self._console.grid(row=0, column=0, sticky="nsew")
-        console_scroll.grid(row=0, column=1, sticky="ns")
+        bind_scroll(self._console)
         return panel
 
     def _open_serial(self, device: DeviceView) -> None:

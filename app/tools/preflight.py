@@ -53,7 +53,9 @@ def run_preflight(micro, pico, proxmark, library_path, *, test_sound=True, test_
         require(done.state.value == "SUCCEEDED", done.error.message if done.error else "handshake non terminé")
         now = micro.snapshot()["current"]
         require(now["controller_ready"], "Pico non prêt")
-        return {"firmware": now["firmware"], "capabilities": [item["capability"] for item in now["modules"] if item.get("firmware_supported")]}
+        device = micro.devices.get(current["device_id"], require_connected=True)
+        capabilities = getattr(device, "metadata", {}).get("controller", {}).get("capabilities", ())
+        return {"firmware": now["firmware"], "capabilities": list(capabilities)}
     connected = report.check("pico.connection", connect)
 
     def request(command, payload=None):
@@ -63,6 +65,10 @@ def run_preflight(micro, pico, proxmark, library_path, *, test_sound=True, test_
             return micro.controller_client.request(device, command, payload or {})
 
     if connected:
+        def memory_capability():
+            require("ibutton_memory" in connected["capabilities"], "Capacité mémoire iButton absente du firmware")
+            return {"firmware_capability_available": True, "families": ["DS1992", "DS1993"], "physical_target_required": True}
+        report.check("pico.ibutton_memory_capability", memory_capability)
         def led():
             require(request("led.get").get("state") is True, "LED non allumée après démarrage du firmware")
             request("led.blink", {"count": 1, "interval_ms": 20})
@@ -125,6 +131,7 @@ def run_preflight(micro, pico, proxmark, library_path, *, test_sound=True, test_
                 return {"command_completed": True, "state": "no_card"}
             raise
     report.check("proxmark.hf_command", detection_boundary)
+    report.check("proxmark.lf_command", lambda: proxmark.probe_lf(context))
 
     def library():
         # Exercise a disposable database in the real library directory. Do not
@@ -146,6 +153,8 @@ def run_preflight(micro, pico, proxmark, library_path, *, test_sound=True, test_
     for name, message in (("infrared.remote_capture", "Télécommande réelle, décodage, sauvegarde et effet du renvoi."),
                           ("ibutton.token", "Token réel pour confirmer le contact et le ROM."),
                           ("rfid.card", "Carte autorisée pour confirmer lecture et secteurs."),
+                          ("lf.tag", "Badge LF pour confirmer protocole et identifiant."),
+                          ("restore.target", "Cible compatible et confirmation explicite pour écriture puis relecture ; aucune écriture durant le preflight."),
                           ("subghz.signal", "Signal radio réel compatible avec le profil 433,92 MHz OOK.")):
         report.stimulus(name, message)
     return report.to_dict()

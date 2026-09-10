@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+from app.ui import file_dialogs as filedialog
+
+from app.ui.scrolling import bind_scroll
+
 import math
 import queue
 import tkinter as tk
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
-from tkinter import filedialog, messagebox, ttk
+from tkinter import messagebox, ttk
 from typing import Callable
 
 from app.devices.controller import DeviceActionController
@@ -268,16 +272,9 @@ class FilesScreen(ttk.Frame):
         for identifier, label, width in headings:
             self._tree.heading(identifier, text=label)
             self._tree.column(identifier, width=width, minwidth=60, stretch=identifier == "name")
-        scrollbar = ttk.Scrollbar(
-            table,
-            orient="vertical",
-            command=self._tree.yview,
-            style="OSYN.Vertical.TScrollbar",
-        )
-        self._tree.configure(yscrollcommand=scrollbar.set)
         self._tree.configure(displaycolumns=("name", "kind", "size", "modified"))
         self._tree.grid(row=0, column=0, sticky="nsew")
-        scrollbar.grid(row=0, column=1, sticky="ns", padx=(6, 0))
+        bind_scroll(self._tree)
         self._tree.bind("<<TreeviewSelect>>", self._selection_changed)
         self._tree.bind("<Double-Button-1>", lambda _event: self._open_selected())
         actions = ttk.Frame(self, style="Root.TFrame")

@@ -22,6 +22,16 @@ def export_mifare(capture: Capture, extension: str) -> bytes:
     if capture.kind is not ToolKind.RFID or "blocks" not in capture.raw:
         raise ValueError("ce format nécessite un dump MIFARE Classic")
     blocks = validate_blocks(capture.raw["blocks"])
-    if any(block is None for block in blocks) or capture.raw.get("keys_redacted"):
+    if any(block is None for block in blocks):
         raise ValueError("dump partiel : exportez au format .osyn pour préserver les états non lus")
+    if capture.raw.get("keys_redacted"):
+        from app.captures.analysis import sector_blocks
+        from app.captures.mifare import SECTORS
+        credentials = capture.decoded.get("credentials", {})
+        for sector in range(SECTORS[len(blocks)]):
+            pair = credentials.get(str(sector), {})
+            if not pair.get("a") or not pair.get("b"):
+                raise ValueError("clés manquantes : exportez au format .osyn pour préserver les états non lus")
+            index = sector_blocks(sector).stop-1
+            blocks[index] = pair["a"] + blocks[index][12:20] + pair["b"]
     return bytes.fromhex("".join(blocks)) if extension == ".bin" else ("\n".join(blocks) + "\n").encode("ascii")

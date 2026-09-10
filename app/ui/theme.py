@@ -215,22 +215,6 @@ def configure_osyn_theme(root: Tk, theme_id: str = "osyn") -> ttk.Style:
         darkcolor=palette.accent, thickness=6,
     )
     style.configure(
-        "OSYN.Vertical.TScrollbar", background=palette.surface_alt,
-        troughcolor=palette.background, borderwidth=0, arrowcolor=palette.muted, width=12,
-    )
-    style.configure(
-        "OSYN.Horizontal.TScrollbar", background=palette.surface_alt,
-        troughcolor=palette.header, borderwidth=0, arrowcolor=palette.muted,
-    )
-    style.map(
-        "OSYN.Vertical.TScrollbar",
-        background=[("active", palette.accent_dark), ("pressed", palette.accent)],
-    )
-    style.map(
-        "OSYN.Horizontal.TScrollbar",
-        background=[("active", palette.accent_dark), ("pressed", palette.accent)],
-    )
-    style.configure(
         "TEntry",
         fieldbackground=palette.header,
         foreground=palette.text_soft,

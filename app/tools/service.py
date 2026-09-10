@@ -8,6 +8,7 @@ from app.captures.analysis import analyze, compare
 from app.captures.models import Capture, ToolKind, bounded_text
 from app.captures.store import CaptureStore, export_capture, read_capture_file
 from app.tools.keys import COMMON_KEYS, load_keys
+from app.tools.dictionaries import DictionaryStore, DEFAULT
 from app.tools.models import TOOLS, ToolError
 from app.runtime.jobs import JobNotFoundError
 
@@ -15,11 +16,17 @@ from app.runtime.jobs import JobNotFoundError
 class ToolsService:
     """One workspace, existing runtime workers, no data-bearing job results."""
 
-    def __init__(self, runtime, pico, proxmark, *, store=None):
+    def __init__(self, runtime, pico, proxmark, *, store=None, dictionaries=None):
         self.runtime = runtime
         self.pico = pico
         self.proxmark = proxmark
         self.store = store or CaptureStore()
+        self.dictionaries = dictionaries or DictionaryStore()
+        self._dictionary_rows = [DEFAULT.summary()]
+        self._dictionary_selected = DEFAULT.identifier
+        self._plan = None
+        self._plan_revision = 0
+        self._restore_result = None
         self._lock = threading.RLock()
         self._captures: dict[str, Capture] = {}
         self._library = ()
@@ -33,10 +40,13 @@ class ToolsService:
         self._job_id = None
 
     def snapshot(self):
-        statuses = {tool.kind.value: (self.proxmark if tool.kind is ToolKind.RFID else self.pico).status(tool.kind) for tool in TOOLS}
+        statuses = {tool.kind.value: (self.proxmark if tool.kind in {ToolKind.RFID, ToolKind.LF} else self.pico).status(tool.kind) for tool in TOOLS}
         with self._lock:
             job = self._job()
             return {"revision": self._revision, "statuses": statuses,
+                    "dictionaries": copy.deepcopy(self._dictionary_rows), "dictionary_selected": self._dictionary_selected,
+                    "restore_plan": self._plan.summary() if self._plan else None, "plan_revision": self._plan_revision,
+                    "restore_result": copy.deepcopy(self._restore_result),
                     "captures": {key: value.to_dict() for key, value in self._captures.items()},
                     "library": copy.deepcopy(self._library), "library_offset": self._library_offset,
                     "library_loaded": self._library_loaded, "comparison": copy.deepcopy(self._comparison),
@@ -89,10 +99,10 @@ class ToolsService:
     def capture(self, kind, *, band="hf"):
         kind = ToolKind(kind)
         def operation(context):
-            capture = self.proxmark.capture(kind, context, band=band) if kind is ToolKind.RFID else self.pico.capture(kind, context)
+            capture = self.proxmark.capture(kind, context, band=band) if kind in {ToolKind.RFID, ToolKind.LF} else self.pico.capture(kind, context)
             context.check_cancelled()
             self._publish(capture)
-        return self._submit("capture", operation, ("proxmark", "usb") if kind is ToolKind.RFID else ("pico", "usb", kind.value), kind=kind)
+        return self._submit("capture", operation, ("proxmark", "usb") if kind in {ToolKind.RFID, ToolKind.LF} else ("pico", "usb", kind.value), kind=kind)
 
     def analyze(self, kind):
         capture = self.current(kind)
@@ -103,11 +113,98 @@ class ToolsService:
             raise ToolError("AUTHORIZATION_REQUIRED", "Confirmez que cette carte vous appartient ou que son test est autorisé")
         capture = self.current(ToolKind.RFID)
         def operation(context):
-            keys = load_keys(key_file) if key_file else COMMON_KEYS
+            keys = load_keys(key_file) if key_file else self.dictionaries.load(self._dictionary_selected).entries
             result = self.proxmark.read_classic(capture, context, keys, on_partial=self._publish)
             context.check_cancelled()
             self._publish(result)
         return self._submit("read_classic", operation, ("proxmark", "usb"))
+
+    def dictionary_list(self):
+        def operation(context):
+            rows = self.dictionaries.list()
+            with self._lock:
+                self._dictionary_rows = rows
+                self._revision += 1
+        return self._submit("dictionaries", operation)
+
+    def dictionary_add(self, name, *, text=None, path=None):
+        def operation(context):
+            value = self.dictionaries.import_file(name, "mifare-classic", path) if path else self.dictionaries.save(name, "mifare-classic", text)
+            rows = self.dictionaries.list()
+            with self._lock:
+                self._dictionary_selected = value.identifier
+                self._dictionary_rows = rows
+                self._revision += 1
+        return self._submit("dictionary_import", operation)
+
+    def dictionary_select(self, identifier):
+        def operation(context):
+            value = self.dictionaries.load(identifier)
+            with self._lock:
+                self._dictionary_selected = value.identifier
+                self._revision += 1
+        return self._submit("dictionary_select", operation)
+
+    def dictionary_delete(self, identifier):
+        def operation(context):
+            self.dictionaries.delete(identifier)
+            rows = self.dictionaries.list()
+            with self._lock:
+                if self._dictionary_selected == identifier:
+                    self._dictionary_selected = DEFAULT.identifier
+                self._dictionary_rows = rows
+                self._revision += 1
+        return self._submit("dictionary_delete", operation)
+
+    def read_memory(self):
+        capture = self.current(ToolKind.IBUTTON)
+        def operation(context):
+            result = self.pico.read_memory(capture, context, self._publish)
+            self._publish(result)
+        return self._submit("read_memory", operation, ("pico", "usb", "ibutton"))
+
+    def read_lf_memory(self):
+        return self._submit("read_lf_memory", lambda context: self._publish(self.proxmark.read_lf_memory(context)), ("proxmark", "usb"))
+
+    def prepare_restore(self, kind):
+        capture = self.current(kind)
+        if capture.state.value in {"INCOMPATIBLE", "UNSUPPORTED"}:
+            raise ToolError("INCOMPATIBLE", "La capture source ne permet pas une restauration compatible.")
+        if capture.kind not in {ToolKind.RFID, ToolKind.LF, ToolKind.IBUTTON}:
+            raise ToolError("UNSUPPORTED", "Cet outil utilise un envoi, pas une restauration mémoire.")
+        adapter = self.proxmark if capture.kind in {ToolKind.RFID, ToolKind.LF} else self.pico
+        def operation(context):
+            keys = self.dictionaries.load(self._dictionary_selected).entries if capture.kind is ToolKind.RFID else ()
+            plan = adapter.prepare_restore(capture, context, keys)
+            context.check_cancelled()
+            with self._lock:
+                self._plan = plan
+                self._restore_result = None
+                self._plan_revision += 1
+                self._revision += 1
+        return self._submit("prepare_restore", operation, ("usb", "proxmark" if capture.kind in {ToolKind.RFID, ToolKind.LF} else "pico"))
+
+    def execute_restore(self, identifier, *, confirmed=False):
+        if not confirmed:
+            raise ToolError("CONFIRM_REQUIRED", "Confirmez le plan avant l’écriture.")
+        from app.tools.restore import fingerprint
+        with self._lock:
+            plan = self._plan
+            if plan is None or plan.identifier != identifier:
+                raise ToolError("PLAN_MISSING", "Préparez un nouveau plan de restauration.")
+            capture = next((c for c in self._captures.values() if c.identifier == plan.source_id), None)
+            if capture is None or fingerprint(capture) != plan.source_digest:
+                raise ToolError("SOURCE_CHANGED", "La capture source a changé ; préparez un nouveau plan.")
+            adapter = self.proxmark if capture.kind in {ToolKind.RFID, ToolKind.LF} else self.pico
+            def publish(result):
+                with self._lock:
+                    self._restore_result = {**result, "source_id": plan.source_id}
+                    self._revision += 1
+            record = self._submit("restore", lambda context: adapter.execute_restore(plan, context, confirmed=True, publish=publish),
+                                  ("usb", "proxmark" if capture.kind in {ToolKind.RFID, ToolKind.LF} else "pico"))
+            self._plan = None  # A confirmation cannot be replayed.
+            self._revision += 1
+            return record
 
     def save(self, kind, title, notes=""):
         capture = replace(self.current(kind), title=bounded_text(title, 100, "nom"), notes=bounded_text(notes, 2000, "notes"))

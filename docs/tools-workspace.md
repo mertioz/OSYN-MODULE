@@ -1,189 +1,186 @@
-# Outils et captures OSYN V1
+# Outils : captures, dictionnaires et restauration
 
-Les changements de reconnexion, de son et de LED du firmware 1.3.0 sont décrits
-dans [la consolidation appliance](appliance-consolidation.md). Ce document
-conserve la description du protocole et des outils introduits en 1.2.0.
+Le workspace réutilise Capture, CaptureStore, ToolsService, les jobs runtime
+et le propriétaire de transport existants. La découverte reste passive ; la
+politique appliance reconnecte séparément le Pico connu. Le Proxmark reste un
+périphérique USB du Pi. DWC2, les profils sonores et les préférences ne changent pas.
 
-## Architecture et navigation
+## Parcours
 
-`Outils` remplace intégralement la destination `Appareils` dans le dock.
-Les routes `devices` et `wireless` sont supprimées, sans alias. `Plus` contient
-Contrôleur Pico, USB et Réglages. USB conserve inventaire passif, détails,
-console série, fichiers et transferts MicroPython ; les notifications ouvrent
-cette destination. Files, Python, Network et les réglages sonores sont conservés.
+RFID / NFC, 125 kHz / LF, iButton, Infrarouge, Sub-GHz et Captures enregistrées
+forment les six entrées. Lecture → analyse → sauvegarde → inspection/comparaison
+est commun ; authentification, mémoire, restauration et émission dépendent du
+protocole. Ouvrir, analyser, comparer ou inspecter une capture ne déclenche aucune
+écriture ni émission. Une action de capture reste nécessaire pour utiliser le matériel.
 
-Le parcours commun est **Lire / écouter → analyse → enregistrer → rouvrir**.
-La bibliothèque ajoute import, export, notes, pagination et comparaison de deux
-captures. Les secteurs MIFARE et les timings se trouvent dans Détails. Aucun
-écran ne lance automatiquement une lecture, une écriture ou une émission.
-Le bip tactile existant reste un retour de bouton explicite.
+Capture conserve le format `osyn.capture` version 1, UUID, date avec fuseau,
+protocole, brut, décodage, origine, notes et analyse, avec une limite totale de
+128 Kio. Les anciens fichiers restent lisibles. La catégorie `lf` distingue
+les identifiants basse fréquence des secteurs MIFARE. Les états sont calculés
+depuis les données : COMPLETE, PARTIAL, RAW_ONLY, IDENTIFIER_ONLY,
+AUTHENTICATION_REQUIRED ou INCOMPATIBLE. Une affirmation importée ne débloque
+jamais un pilote. Les formats non pris en charge échouent explicitement.
 
-```text
-Tk ToolsScreen → ToolsService → jobs runtime existants
-                       ├── PicoToolAdapter → lease exclusif → osyn-pico JSONL
-                       ├── ProxmarkAdapter → protocole historique / client RRG
-                       └── Capture / analyse → CaptureStore SQLite local
-```
+La bibliothèque SQLite privée, paginée, permet renommer, modifier les notes,
+importer/exporter et comparer. Les différences de blocs/pages, les données
+absentes et les géométries incompatibles sont distinguées. `.osyn` préserve les
+captures partielles ; `.bin`/`.eml` nécessitent tous les blocs et les clés nécessaires
+à la reconstruction des trailers. Aucune clé inconnue n’est remplacée par une
+valeur prétendument récupérée.
 
-Les anciens backends Wireless déclaratifs ont été retirés. Les capacités et
-diagnostics radio ont leur place dans le module Pico et l’outil Sub-GHz.
-Un Proxmark est un périphérique USB du Pi, jamais un module du Pico.
+## MIFARE Classic
 
-## Carte matérielle validée par l’utilisateur le 9 septembre 2026
+HF utilise le chemin natif historique du Proxmark 2016 présent, ou le client RRG
+compatible lorsque ce dernier est confirmé. Mini, 1K et 4K sont reconnus par le
+chemin historique ; les dumps 2K restent représentables sans prétendre identifier
+une variante que le lecteur n’a pas confirmée. La lecture est limitée à 32 clés,
+120 s plus la commande courante, annulable entre les opérations. L’UID est revérifié
+et les secteurs complètement acquis sont conservés après Stop.
 
-Cette carte remplace les anciennes hypothèses de câblage. Les numéros entre
-parenthèses sont les broches physiques du Pico 2 W.
+Les dictionnaires ont un nom, un protocole, une validation/déduplication et un
+stockage SQLite privé. Six clés communes sont intégrées ; imports depuis Fichiers
+et saisie manuelle sont disponibles. Maximum 32 dictionnaires personnels,
+32 entrées/4 Kio par dictionnaire. Le gestionnaire connaît aussi le format de mot
+de passe T55xx, mais l’UI ne propose pas d’essai sur les identifiants LF, IR ou
+DS1990A. Aucun moteur exhaustif universel n’est fourni.
 
-| Module configuré | Connexion |
-| --- | --- |
-| IR RX, récepteur 38 kHz HALJIA | VCC 5 V, GND commun, OUT → 1 kΩ → GP13 (17), sans diviseur |
-| IR TX, module 3 broches | VCC 5 V, GND commun, DAT → GP14 (19), sans diviseur |
-| iButton DS1990A/TM1990, sonde 2 fils | DATA GP15 (20), pull-up 4,7 kΩ vers 3,3 V, GND commun |
-| CC1101 433, SPI0, cristal 26 MHz | 3,3 V uniquement ; MISO GP16 (21), CS GP17 (22), SCK GP18 (24), MOSI GP19 (25), GDO0 GP20 (26), GDO2 GP21 (27) |
-| Buzzer | GP22 (29) → 1 kΩ → base 2N2222 ; émetteur GND ; collecteur buzzer − ; 3,3 V → 100 Ω → buzzer + |
+Les associations A/B récupérées sont conservées dans la capture privée et ne
+figurent pas dans les jobs/logs. Les trailers bruts restent masqués ; l’export
+complet peut les reconstituer seulement avec des clés connues. Les droits d’accès
+et leurs bits complémentaires sont décodés ; une clé B lisible dans le trailer
+n’est pas présentée comme une authentification B réussie. Afficher les valeurs
+récupérées exige une action dans Détails.
 
-L’UI sépare **configuré**, **support du firmware** et **mesure effectuée**.
-IR, buzzer, LED et sonde ne s’auto-identifient pas. Un signal reçu ou un ROM à
-CRC valide constitue une observation, pas une détection physique permanente.
-Le CC1101 expose une vérification SPI explicite de PARTNUM/VERSION. Un firmware
-ancien continue de fonctionner pour système, LED et buzzer ; les outils absents
-restent indisponibles jusqu’à une mise à jour puis un handshake explicite.
-Le futur 868/915 MHz n’est pas déclaré comme module installé ou utilisable.
+La restauration livrée copie les **blocs de données** accessibles vers une carte
+de même capacité. Le lecteur historique et la cible sont revérifiés ; les clés
+et permissions de la cible sont testées sans écriture. Bloc fabricant 0, UID,
+clés A/B et paramètres d’accès sont préservés. Aucun pilote de carte « magic »
+positivement identifiable n’est livré : l’UI ne propose donc pas d’écriture UID.
+Une restauration de données ne constitue pas un clone universel.
 
-## Firmware Pico 1.2.0
+## LF 125 kHz
 
-L’enveloppe `osyn-pico` reste en version 1, limitée à 16 384 octets. Les commandes
-1.1.0 ne changent pas. Les pilotes optionnels sont importés lors de leur première
-opération, isolant leurs erreurs des commandes système et du buzzer GP22.
+L’environnement réel possède le client Proxmark historique construit depuis
+`d1057e7a2105d5e2696df185482176f22a5bd669`, installé sous
+`~/.local/share/osyn-proxmark3-legacy/client/proxmark3`. Il est utilisé pour les
+démodulateurs LF, sans modifier le firmware. Les commandes constantes passent
+par argv et un fichier privé temporaire ; sorties limitées à 64 Kio, délai de
+20 s, arrêt du champ et fermeture. Le même lease USB protège HF et LF.
 
-| Commande | Comportement et bornes |
-| --- | --- |
-| `ir.capture` | GP13, IRQ dure, tampon préalloué 1024 durées ; fenêtre 50–700 ms, fin de trame après 20 ms inactifs |
-| `ir.transmit` | GP14 PWM 38 kHz, rapport 1/3, un seul signal ≤200 ms ; PWM détruit et sortie basse dans finally |
-| `ibutton.read` | READ ROM 0x33, un token sur la sonde ; 8 octets, CRC Dallas ; aucune écriture mémoire |
-| `subghz.check` | PARTNUM/VERSION SPI, CS libéré, attente CHIP_RDYn ≤10 ms ; aucune émission |
-| `subghz.capture` | Profil 433,92 MHz OOK asynchrone, fenêtre ≤700 ms, RSSI ponctuel, retour IDLE dans finally |
-| `subghz.transmit` | Profil fixe, −10 dBm nominal, un signal ≤100 ms, intervalle ≥10 s ; données basses et retour IDLE |
-| `tools.stop` | Arrêt des instances déjà ouvertes ; n’initialise pas les modules |
+`lf search` identifie automatiquement les familles ; OSYN interprète les
+résultats confirmés EM410x, HID Prox et Indala. Les autres formats sont annoncés
+non pris en charge, sans inventer d’identifiant ou de secteurs. Une action
+Mémoire T55xx permet la lecture des huit blocs d’une cible non protégée dont
+configuration et traçabilité ont été relues. Les mots de passe protégés,
+T5555/Q5 et configurations ambiguës ne disposent pas ici d’un parcours d’écriture.
 
-La réception est synchrone seulement sur le Pico : l’hôte exécute les fenêtres
-sur les workers existants et vérifie Stop entre les requêtes. Écoute totale
-10 s / 16 tentatives maximum ; une requête en cours reste bornée par le transport.
-Perdre le client ne prolonge donc jamais l’écoute ou l’émission. Un signal tronqué
-ou trop volumineux ne devient pas une capture rejouable.
+La copie EM410x prépare les blocs 1/2 et la configuration RF/64 Manchester d’une
+cible T55x7 compatible. La traçabilité de page 1 et le bloc de mot de passe sont
+préservés. Les données précèdent la configuration. La vérification compare les
+blocs puis relit l’identifiant par le démodulateur EM410x. HID/Indala restent en
+lecture : aucun bouton ne promet leur restauration.
 
-L’analyse IR reconnaît NEC / NEC extended avec contrôle des octets inverses ;
-les autres signaux gardent leurs timings bruts. Sub-GHz conserve les impulsions
-OOK, sans prétendre identifier un protocole, un code tournant ou un chiffrement.
-La lecture iButton identifie certaines familles mais ne lit pas leur mémoire.
-Aucun pilote de token réinscriptible ou d’écriture de carte n’est livré.
+## iButton et firmware Pico 1.4.0
 
-L’envoi Sub-GHz est désactivé par défaut dans `[tools]`. Il doit être activé
-explicitement pour une installation autorisée et conforme à la réglementation
-locale. Le seul profil livré est 433,92 MHz OOK ; la limite logicielle ne constitue
-pas une certification radio. L’IR et la radio exigent une confirmation présentant
-le signal, sa durée et sa porteuse/fréquence. Aucun envoi continu n’est proposé.
+Le ROM de huit octets et son CRC restent la base. DS1990A/TM1990 est un identifiant
+seul, sans secteurs ni dictionnaire ; aucun clone de ROM inscriptible n’est supposé.
+La capacité supplémentaire `ibutton_memory` enrichit la sonde GP15 existante,
+sans inventer un nouveau module physique.
 
-## Proxmark
+Les DS1992 (famille 08, quatre pages) et DS1993 (06, seize pages) disposent d’un
+pilote mémoire spécifique. Chaque page fait 32 octets. `ibutton.read_page` relit
+les octets deux fois et vérifie le ROM. `ibutton.write_page` exige confirmation,
+vérifie adresse, flags et données du scratchpad avant copie, puis relit la page.
+Leur SRAM est alimentée par leur batterie interne ; ce pilote n’est pas appliqué
+aux familles EEPROM nécessitant d’autres conditions électriques. La restauration
+mémoire conserve le ROM. Les autres familles restent identifiables, sans faux
+pilote universel de mémoire, authentification ou écriture.
 
-Le client officiel [RRG/Iceman](https://github.com/RfidResearchGroup/proxmark3)
-est optionnel et s’exécute uniquement après une action. Le chemin peut être
-défini par `tools.proxmark_executable`, résolu dans PATH ou trouvé dans
-`~/.local/share/osyn-proxmark3/client/proxmark3`. Son absence n’empêche pas OSYN
-de démarrer. Le candidat USB ne devient pas une carte détectée sans réponse
-valide ; le firmware RRG compatible est vérifié par `hw version`.
+## IR et Sub-GHz
 
-L’inspection réelle a révélé un firmware modifié de novembre 2016, incompatible
-avec le protocole NG du client RRG. OSYN utilise aussi le protocole historique de
-cet appareil, sans modifier son firmware : paquets fixes 544 octets, version,
-sélection ISO 14443-A et lecture MIFARE de bloc uniquement. Transport OSYN
-remplaçable par un fake, réinitialisation explicite du tampon, 2,5 s et 16 paquets
-maximum par requête, fermeture dans finally. Aucun port n’est ouvert pour choisir
-le backend avant une action utilisateur. Une version 2016 est exigée. Ce chemin
-ne nécessite aucun exécutable supplémentaire. LF/EM410x reste réservé au chemin
-RRG, car son analyse historique n’est pas intégrée.
+IR conserve NEC/NEC extended, adresse/commande et timings bruts. Une trame brute
+valide reste rejouable à 38 kHz, même sans décodage ; aucune porteuse n’est mesurée
+par le récepteur démodulé. RX utilise des fenêtres de 700 ms maximum, TX 200 ms,
+avec arrêt de l’IRQ/PWM et sortie basse. La bibliothèque ne déclenche pas le TX.
 
-Commandes internes autorisées : `hw version`, `hf 14a reader`,
-`lf em 410x reader`, `hf mf chk` avec taille et clé validées, `hf mf rdbl` avec
-bloc/type/clé validés. Aucun champ ne reçoit du shell ou une commande libre.
-`--incognito` empêche historique, préférences et logs du client ; les commandes
-avec clés passent par stdin, jamais dans argv. Sorties ≤64 Kio, commande ≤20 s,
-arrêt/kill borné et répertoire temporaire isolé. La console USB partage le même
-lease d’identité pour empêcher deux propriétaires du port.
+Sub-GHz conserve le profil 433,92 MHz OOK. Des trames tri-state PT2262 compatibles,
+répétées à l’identique avec synchronisation, permettent une classification de
+format à code fixe probable. Cette reconnaissance est une inférence depuis les
+timings, pas une identification du circuit physique. Les signaux inconnus,
+roulants/stateful ou authentifiés ne sont pas proposés comme clones réutilisables.
+L’émission exige aussi une communication CC1101 vérifiée, la politique TX activée,
+une confirmation, au plus 100 ms et dix secondes entre envois. TX reste désactivé
+par défaut. Le défaut SPI réel CHANNR attendu 85/observé 239 reste visible et
+bloque la radio ; ce sprint ne change ni le GPIO ni l’alimentation.
 
-HF identifie ISO 14443-A et les SAK usuels Classic Mini/1K/4K ; SAK n’est qu’une
-indication de technologie. LF lit l’identifiant EM410x. La mémoire n’est lue
-activement que pour Classic. Le test explicite emploie six clés communes ou une
-liste utilisateur de 32 clés maximum / 4 Kio. Budget 120 s plus la commande
-courante (≤20 s). L’UID est revérifié avant et après chaque secteur. Stop conserve
-les secteurs complètement vérifiés ; une nouvelle lecture peut compléter les
-blocs restés non lus. Aucun moteur exhaustif, autopwn, écriture ou clonage.
+## Plan d’écriture commun
 
-Le chemin historique vérifie les clés par des lectures authentifiées bornées.
-Une absence de succès ne distingue pas une mauvaise clé d’un droit de lecture
-refusé ; l’UI dit donc « non confirmée ». Les clés restent en mémoire seulement.
+Le plan en mémoire porte un identifiant aléatoire, l’empreinte de la source,
+l’identité de la cible, chaque avant/après, les zones exclues, les éléments
+préservés et la méthode de vérification. Il expire en cinq minutes et sa
+confirmation est consommée une seule fois. Changer la source impose un nouveau
+plan. La cible et les octets avant écriture sont revérifiés avant chaque zone.
 
-## Format et stockage
+L’UI montre le plan puis exige **Confirmer l’écriture**. Exécution sur les workers,
+limite 120 s avec fin de relecture immédiate bornée à dix secondes. Stop termine
+la vérification de la zone déjà tentée puis arrête les suivantes. Les résultats
+VERIFIED/PARTIAL/FAILED distinguent zones vérifiées, échouées, non écrites et
+exclues. Les clés privées des plans ne sont pas incluses dans leur aperçu.
 
-`app/captures` fournit `osyn.capture` version 1 : outil, date avec fuseau, protocole,
-données brutes, décodage, matériel utilisé, nom, notes et analyse. L’identifiant
-est un UUID hexadécimal. Validation du schéma, des types et des tailles à l’import.
-La taille totale est limitée à 128 Kio. Les captures ne sont jamais sérialisées
-dans les événements ou résultats des jobs ; ces derniers conservent seulement
-le nom de l’opération.
+## Interface sans barres de défilement
 
-SQLite, transactions et index local ; fichier à permissions 0600 sous Linux,
-créé à la première opération de bibliothèque sur un worker. Les pages ont 30
-entrées, sans lecture disque périodique. Par défaut :
-`~/.local/share/osyn/captures.sqlite`, configurable avec `tools.library_path`.
+Aucun widget Scrollbar ni style de barre OSYN ne subsiste. Canvas, Text et Treeview
+conservent molette Windows/trackpad, événements Linux Button-4/5 et glissement.
+Un glissement consomme le relâchement et ne déclenche pas le bouton survolé.
+Shift-glisser conserve la sélection native du texte. Le code Python revient
+à la ligne visuellement sans modifier le fichier ni supprimer les numéros.
 
-Export/import `.osyn` JSON pour les quatre outils ; `.bin` et `.eml` pour des
-dumps Classic complets. Un bloc non lu vaut `null`, pas une fausse suite de zéros.
-Les clés des trailers lus par OSYN sont masquées et le champ `keys_redacted`
-l’indique : ces captures doivent rester en `.osyn`, car un export brut perdrait
-cette distinction. Les dumps complets importés sont conservés comme fournis.
-Une nouvelle importation reçoit un nouvel UUID et ne remplace pas une capture.
-Un export refuse d’écraser un fichier existant sans autorisation explicite.
+Les sélecteurs de fichiers natifs sont remplacés par un sélecteur OSYN à six
+entrées par page, avec filtre/type, chemin direct et clavier tactile existant.
+Il réutilise FileExplorer sur un worker, avec sa limite de liste ; un chemin
+précis reste accessible lorsque la liste est tronquée. Aucun espace de barre
+n’est réservé. Détails, dictionnaires et plans restent défilables et copiables.
 
-## Validation et déploiement
+## Validation reproductible
 
 ```console
-python -m unittest discover -q
+python -m unittest discover -s tests -q
 python -m compileall -q app tests modules provisioning scripts firmware
 git diff --check
-python -m app.main doctor --json
-python -m app.main hardware --json
-python scripts/smoke_appliance_ui.py
+python scripts/smoke_appliance_ui.py --details
 ```
 
-Les fixtures de tests sont synthétiques et ne constituent pas une preuve de
-réception réelle. Elles couvrent formats, CRC, NEC, secteurs, clés, sorties
-Proxmark, propriété du transport, timeout/Stop et nettoyage des IRQ/PWM/radios.
-Le smoke parcourt le dock, Plus, six surfaces Outils et les trois onglets réseau.
+Le smoke parcourt 31 étapes et 13 dialogues et recherche les Scrollbar dans
+l’arbre des widgets. Les nouveaux tests couvrent états/imports, accès MIFARE,
+dictionnaires, plans sans écriture, cible remplacée, confirmation unique,
+annulation avec relecture, vérification échouée, LF/EM410x, pages iButton et
+accessibilité des contenus sans barre. Les fixtures ne sont jamais enregistrées
+dans la bibliothèque réelle et ne constituent pas une validation physique.
 
-Après commit/push depuis Windows, sur le Pi :
+Après push Windows et pull fast-forward sur le Pi, arrêter l’UI, utiliser
+`scripts/deploy_pico_controller.py --apply`, puis `scripts/preflight_appliance.py`.
+Le déploiement sauvegarde les fichiers gérés, relit taille/CRC/octets et compile
+chaque fichier avec MicroPython avant le handshake final. Relancer ensuite le
+service et vérifier la reconnexion automatique ; aucune connexion manuelle n’est
+requise dans l’usage appliance normal. Le préflight n’écrit aucun token/badge.
+Les cibles de lecture/écriture, la télécommande et le toucher restent des essais
+physiques distincts des preuves de transport. Voir aussi la
+[validation DWC2](usb-host-validation.md).
 
-```console
-cd /home/osyn/osyn
-git pull --ff-only origin main
-systemctl --user stop osyn-ui.service
-.venv/bin/python scripts/deploy_pico_controller.py --apply
-.venv/bin/python scripts/smoke_tools_hardware.py --buzzer
-DISPLAY=:0 .venv/bin/python scripts/smoke_appliance_ui.py --appliance
-systemctl --user start osyn-ui.service
-```
+## Carte V1 conservée
 
-Le déploiement refuse un `main.py` étranger, sauvegarde les fichiers gérés sous
-`data/pico-backup-*`, relit chaque copie et conserve `boot.py` et les fichiers
-inconnus. Ne pas exécuter la maintenance en parallèle de l’UI. La validation
-humaine nécessite une télécommande 38 kHz, un iButton et une carte autorisée.
-Le feedback tactile demande à nouveau « Connecter le Pico » dans l’instance UI
-après son redémarrage, conformément à la découverte passive existante.
+| Fonction | GPIO Pico 2 W (broche physique) |
+| --- | --- |
+| IR RX / TX | GP13 (17) / GP14 (19), modules 5 V, RX via 1 kΩ |
+| iButton | GP15 (20), pull-up 4,7 kΩ vers 3,3 V |
+| CC1101 SPI0 | MISO GP16 (21), CS GP17 (22), SCK GP18 (24), MOSI GP19 (25) |
+| CC1101 signaux | GDO0 GP20 (26), GDO2 GP21 (27), alimentation 3,3 V uniquement |
+| Buzzer | GP22 (29), étage 2N2222 validé, alimentation 3,3 V |
 
-Références d’implémentation : [TI CC1101 SWRS061I](https://www.ti.com/lit/ds/symlink/cc1101.pdf),
-[IRQ MicroPython](https://docs.micropython.org/en/latest/reference/isr_rules.html),
-[RP2 MicroPython](https://docs.micropython.org/en/latest/rp2/quickref.html),
-[commandes Classic du client RRG](https://github.com/RfidResearchGroup/proxmark3/blob/v4.21611/client/src/cmdhfmf.c).
+## Références
 
-Le protocole historique suit les [définitions de novembre 2016](https://github.com/Proxmark/proxmark3/blob/d1057e7a2105d5e2696df185482176f22a5bd669/include/usb_cmd.h)
-et la [structure de sélection HF](https://github.com/Proxmark/proxmark3/blob/d1057e7a2105d5e2696df185482176f22a5bd669/include/mifare.h).
+- [NXP MIFARE Classic EV1, accès et mémoire](https://cache.nxp.com/docs/en/data-sheet/MF1S50YYX_V1.pdf).
+- [DS1992/DS1993, ROM, mémoire et scratchpad](https://www.analog.com/media/en/technical-documentation/data-sheets/ds1992-ds1993.pdf).
+- [Proxmark historique : commandes](https://github.com/Proxmark/proxmark3/blob/d1057e7a2105d5e2696df185482176f22a5bd669/include/usb_cmd.h), [MIFARE](https://github.com/Proxmark/proxmark3/blob/d1057e7a2105d5e2696df185482176f22a5bd669/client/cmdhfmf.c), [LF et EM410x](https://github.com/Proxmark/proxmark3/blob/d1057e7a2105d5e2696df185482176f22a5bd669/armsrc/lfops.c).
+- [PT2262 et formes tri-state, rc-switch](https://github.com/sui77/rc-switch/blob/master/RCSwitch.cpp).
+- [TI CC1101](https://www.ti.com/lit/ds/symlink/cc1101.pdf).

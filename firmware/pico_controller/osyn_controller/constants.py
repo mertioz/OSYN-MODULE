@@ -1,6 +1,6 @@
 PROTOCOL_NAME = "osyn-pico"
 PROTOCOL_VERSION = 1
-FIRMWARE_VERSION = "1.3.0"
+FIRMWARE_VERSION = "1.4.0"
 MAX_MESSAGE_BYTES = 16_384
 MAX_IDENTIFIER_CHARS = 128
 MAX_COMMAND_CHARS = 128
@@ -30,11 +30,12 @@ COMMANDS = (
     LED_SET,
     LED_BLINK,
     BUZZER_TONE,
-    "ir.capture", "ir.transmit", "ibutton.read", "subghz.check",
+    "ir.capture", "ir.transmit", "ibutton.read",
+    "ibutton.read_page", "ibutton.write_page", "subghz.check",
     "subghz.capture", "subghz.transmit", "tools.stop",
 )
 
-CAPABILITIES = ("system", "status_led", "buzzer", "ir_rx", "ir_tx", "ibutton", "cc1101_433")
+CAPABILITIES = ("system", "status_led", "buzzer", "ir_rx", "ir_tx", "ibutton", "cc1101_433", "ibutton_memory")
 
 MESSAGE_FIELDS = frozenset(
     ("protocol", "version", "id", "type", "command", "payload", "ok", "error")

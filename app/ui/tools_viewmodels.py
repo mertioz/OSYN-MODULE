@@ -12,9 +12,9 @@ def module_sections(module):
 
 
 def capture_summary(capture: Capture) -> str:
-    if capture.kind is ToolKind.RFID:
+    if capture.kind in {ToolKind.RFID, ToolKind.LF}:
         identifier = capture.decoded.get("uid") or capture.raw.get("uid") or "Dump importé"
-        return f"{identifier}\n{capture.analysis.get('summary', capture.protocol)}"
+        return f"{capture.protocol} · {identifier}\n{capture.analysis.get('summary', capture.protocol)}"
     if capture.kind is ToolKind.IBUTTON:
         return f"{capture.decoded.get('family', 'iButton')}\n{capture.raw.get('rom', '—')} · {capture.analysis.get('summary', '')}"
     return f"Signal capturé\n{capture.analysis.get('summary', capture.protocol)}"
@@ -22,9 +22,9 @@ def capture_summary(capture: Capture) -> str:
 
 def capture_sections(capture: Capture):
     sections = [("Capture", (("Nom", capture.title), ("Protocole", capture.protocol), ("Date", capture.created_at),
-                             ("Notes", capture.notes), ("Matériel", capture.hardware))),
+                             ("État des données", capture.state.value), ("Notes", capture.notes), ("Matériel", capture.hardware))),
                 ("Analyse", tuple((str(key), value) for key, value in capture.analysis.items())),
-                ("Décodage", tuple((str(key), value) for key, value in capture.decoded.items() if key != "keys"))]
+                ("Décodage", tuple((str(key), value) for key, value in capture.decoded.items() if key not in {"keys", "credentials"}))]
     if capture.kind is ToolKind.RFID and "blocks" in capture.raw:
         blocks = capture.raw["blocks"]
         key_status = {item["sector"]: item for item in capture.decoded.get("keys", ()) if isinstance(item, dict) and "sector" in item}
@@ -32,6 +32,14 @@ def capture_sections(capture: Capture):
         for sector in range(count):
             auth = key_status.get(sector, {})
             rows = [("Clé A / Clé B", " / ".join("Authentifiée" if auth.get(key) is True else "Non confirmée" if auth.get(key) is False else "Non testée" for key in ("a", "b")))]
+            trailer = blocks[sector_blocks(sector).stop-1]
+            if trailer is not None:
+                from app.captures.mifare import access_bits
+                rights=access_bits(trailer)
+                rows.append(("Intégrité des bits d’accès", rights["valid"]))
+                rows.append(("Groupes C1/C2/C3", rights["groups"]))
+                if rights["valid"]:
+                    rows.extend((f"Groupe {i} · lecture / écriture", f"{access['read'].upper() or 'jamais'} / {access['write'].upper() or 'jamais'}") for i,access in enumerate(rights["data"]))
             for number in sector_blocks(sector):
                 value = blocks[number]
                 if value is None:

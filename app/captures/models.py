@@ -14,6 +14,7 @@ SCHEMA = "osyn.capture"
 
 class ToolKind(str, Enum):
     RFID = "rfid"
+    LF = "lf"
     IBUTTON = "ibutton"
     INFRARED = "infrared"
     SUBGHZ = "subghz"
@@ -87,6 +88,22 @@ class Capture:
                     raise ValueError("fréquence radio invalide")
         elif self.kind is ToolKind.IBUTTON:
             decode_ibutton(self.raw.get("rom"))
+            if "pages" in self.raw:
+                family = int(self.raw["rom"][:2], 16)
+                count = {6: 16, 8: 4}.get(family)
+                pages = self.raw["pages"]
+                if count is None or self.raw.get("page_size") != 32 or not isinstance(pages, list) or len(pages) != count:
+                    raise ValueError("mémoire incompatible avec la famille iButton")
+                if any(p is not None and (not isinstance(p, str) or not re.fullmatch(r"[0-9A-Fa-f]{64}", p)) for p in pages):
+                    raise ValueError("page iButton invalide")
+        elif self.kind is ToolKind.LF:
+            uid = self.raw.get("uid")
+            if not isinstance(uid, str) or not re.fullmatch(r"[0-9A-Fa-f]{1,64}", uid):
+                raise ValueError("identifiant LF hexadécimal invalide")
+            if "memory_blocks" in self.raw:
+                blocks = self.raw["memory_blocks"]
+                if not isinstance(blocks, list) or len(blocks) != 8 or any(b is not None and (not isinstance(b, str) or not re.fullmatch(r"[0-9A-Fa-f]{8}", b)) for b in blocks):
+                    raise ValueError("mémoire T55xx invalide")
         elif self.kind is ToolKind.RFID:
             if "blocks" in self.raw:
                 validate_blocks(self.raw["blocks"])
@@ -98,6 +115,19 @@ class Capture:
                     raise ValueError("état de secteur invalide")
                 if any(row[key] is not None and type(row[key]) is not bool for key in ("a", "b")):
                     raise ValueError("un état de clé doit être booléen ou inconnu")
+            credentials = self.decoded.get("credentials", {})
+            if not isinstance(credentials, dict) or len(credentials) > 40:
+                raise ValueError("associations de clés invalides")
+            for sector, pair in credentials.items():
+                if not re.fullmatch(r"[0-9]{1,2}", sector) or int(sector) >= 40 or not isinstance(pair, dict) or set(pair) - {"a", "b"}:
+                    raise ValueError("association de secteur invalide")
+                if any(not isinstance(k, str) or not re.fullmatch(r"[0-9A-Fa-f]{12}", k) for k in pair.values()):
+                    raise ValueError("clé MIFARE invalide")
+
+    @property
+    def state(self):
+        from app.captures.semantics import capture_state
+        return capture_state(self)
 
     def to_dict(self) -> dict[str, Any]:
         return json_object({

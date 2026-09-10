@@ -23,7 +23,7 @@ class PreflightTests(unittest.TestCase):
         micro.snapshot.return_value = {"current": {"device_id": "fixture", "controller_ready": True, "firmware": "test", "modules": []}}
         micro.runtime.jobs_manager.wait.return_value = SimpleNamespace(state=SimpleNamespace(value="SUCCEEDED"), error=None)
         micro.transport_ownership = PicoTransportCoordinator()
-        micro.devices.get.return_value = SimpleNamespace(identifier="fixture")
+        micro.devices.get.return_value = SimpleNamespace(identifier="fixture", metadata={"controller":{"capabilities":["system","ibutton_memory"]}})
         def request(device, command, payload):
             return {"led.get": {"state": True}, "led.blink": {"state": True}, "buzzer.tone": {"active": False},
                     "ir.capture": {"status": "timeout"}, "ibutton.read": {"status": "idle"},
@@ -36,12 +36,13 @@ class PreflightTests(unittest.TestCase):
         pico.status.return_value = {"available": True}
         pico.check_radio.return_value = {"verified": True}
         proxmark.probe.return_value = {"backend": "fixture"}
+        proxmark.probe_lf.return_value = {"backend": "fixture", "communication_verified": True}
         proxmark.capture.side_effect = ToolError("NO_CARD", "no card")
         with tempfile.TemporaryDirectory() as folder:
             target = Path(folder) / "actual-library.sqlite"
             report = run_preflight(micro, pico, proxmark, target)
             self.assertEqual(report["status"], "PASS")
-            self.assertEqual(sum(row["status"] == "NEEDS PHYSICAL STIMULUS" for row in report["checks"]), 4)
+            self.assertEqual(sum(row["status"] == "NEEDS PHYSICAL STIMULUS" for row in report["checks"]), 6)
             self.assertFalse(target.exists())
             self.assertEqual(list(Path(folder).iterdir()), [])
         self.assertEqual(pico.transmit.call_count, 1)

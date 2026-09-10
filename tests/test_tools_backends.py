@@ -81,7 +81,8 @@ class ProxmarkTests(unittest.TestCase):
         self.assertTrue(all(row["a"] and row["b"] for row in result.decoded["keys"]))
         self.assertEqual(result.raw["blocks"][3][:12], "0" * 12)
         self.assertEqual(result.raw["blocks"][3][20:], "0" * 12)
-        self.assertNotIn("FFFFFFFFFFFF", result.encode().decode())
+        self.assertNotIn("FFFFFFFFFFFF", str(result.raw))
+        self.assertEqual(result.decoded["credentials"]["0"]["a"], "FFFFFFFFFFFF")
         self.assertEqual(sum(command.startswith("hf mf chk") for command in commands), 1)
         self.assertFalse(any("wr" in command or "autopwn" in command for command in commands))
 
@@ -97,7 +98,8 @@ class ProxmarkTests(unittest.TestCase):
         with self.assertRaises(JobCancelled):
             adapter.read_classic(capture, context, ("FFFFFFFFFFFF",), on_partial=publish)
         self.assertEqual(partial[-1].analysis["readable_blocks"], 4)
-        self.assertNotIn("FFFFFFFFFFFF", partial[-1].encode().decode())
+        self.assertNotIn("FFFFFFFFFFFF", str(partial[-1].raw))
+        self.assertIn("credentials", partial[-1].decoded)
         self.assertEqual(adapter.ownership.snapshot(), {})
 
     def test_card_change_is_rejected_before_reading_blocks(self):

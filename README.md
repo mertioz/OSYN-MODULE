@@ -2,7 +2,7 @@
 
 Socle applicatif modulaire de la mallette OSYN. La cible principale est un Raspberry Pi 3 Model A+ sous Raspberry Pi OS Lite 32 bits / Debian 13 (`armv7l`) avec Python 3.13+. Le développement et les tests sans matériel fonctionnent aussi sous Windows.
 
-Le socle conserve une découverte série/USB passive et n'ouvre jamais automatiquement un périphérique. Il fournit une console série générique explicite, un registre partagé d'appareils/capacités, un adaptateur de fichiers MicroPython via `mpremote` après validation explicite, le protocole JSONL Pico et un runtime léger. Outils unifie désormais les captures RFID, iButton, infrarouges et Sub-GHz ; voir [le guide du workspace](docs/tools-workspace.md). Les déclarations Pico 2 W, Proxmark3, Sub-GHz, infrarouge et iButton n'exécutent aucune commande à la découverte.
+La découverte série/USB reste passive. Une politique appliance séparée reconnecte le Pico connu après handshake. Il fournit une console série générique explicite, un registre partagé d'appareils/capacités, un adaptateur de fichiers MicroPython via `mpremote` après validation explicite, le protocole JSONL Pico et un runtime léger. Outils unifie désormais les captures RFID/NFC, LF 125 kHz, iButton, infrarouges et Sub-GHz ; voir [le guide du workspace](docs/tools-workspace.md). Les déclarations Pico 2 W, Proxmark3, Sub-GHz, infrarouge et iButton n'exécutent aucune commande à la découverte.
 
 ## Architecture
 
@@ -237,9 +237,9 @@ résultats de validation et les points matériels encore à confirmer.
 
 La page Pico expose les modules V1 configurés sous forme de lignes tactiles avec Détails : LED, buzzer GP22, IR RX GP13, IR TX GP14, iButton GP15 et CC1101 SPI0 GP16–21. La configuration, le support du firmware et la santé mesurée sont distincts. Les modules passifs ne sont jamais déclarés physiquement détectés par leur seule configuration.
 
-Le firmware 1.2.0 conserve les commandes système, LED et buzzer 1.1.0 et ajoute les lectures/émissions bornées du matériel V1. Les opérations sont exécutées par des jobs avec propriété exclusive du transport. Un firmware plus ancien ou du matériel manquant produit un état indisponible sans bloquer la navigation.
+Le firmware 1.4.0 conserve système, LED, buzzer et captures V1, et ajoute la mémoire des familles iButton DS1992/DS1993. Les opérations sont exécutées par des jobs avec propriété exclusive du transport. Un firmware plus ancien ou du matériel manquant produit un état indisponible sans bloquer la navigation.
 
-Outils contient RFID/NFC, iButton, Infrarouge, Sub-GHz et Captures enregistrées. Les captures utilisent un schéma commun, une bibliothèque SQLite locale, l’import/export, la comparaison et des analyses propres à chaque technologie. Les données techniques restent dans Détails. Le Proxmark est distinct du Pico. Aucun outil n’écrit automatiquement une carte ou un token ; tout envoi pris en charge est explicitement confirmé.
+Outils contient RFID/NFC, LF 125 kHz, iButton, Infrarouge, Sub-GHz et Captures enregistrées. Les captures utilisent un schéma commun, une bibliothèque SQLite locale, l’import/export, la comparaison et des analyses propres à chaque technologie. Les dictionnaires MIFARE et les restaurations compatibles utilisent des plans confirmés avec relecture. Les données techniques restent dans Détails. Toutes les surfaces, y compris les sélecteurs de fichiers et les plans, fonctionnent sans barre de défilement visible. Le Proxmark est distinct du Pico. Aucun outil n’écrit automatiquement une carte ou un token ; tout envoi pris en charge est explicitement confirmé.
 
 Les commandes, limites, dépendances facultatives, formats et étapes de validation physique sont décrits dans [docs/tools-workspace.md](docs/tools-workspace.md). La page Signaux radio et ses routes sont supprimées ; les diagnostics utiles sont accessibles dans les outils et les modules Pico.
 

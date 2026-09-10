@@ -14,6 +14,8 @@ class PicoCommand(str, Enum):
     IR_CAPTURE = "ir.capture"
     IR_TRANSMIT = "ir.transmit"
     IBUTTON_READ = "ibutton.read"
+    IBUTTON_READ_PAGE = "ibutton.read_page"
+    IBUTTON_WRITE_PAGE = "ibutton.write_page"
     SUBGHZ_CHECK = "subghz.check"
     SUBGHZ_CAPTURE = "subghz.capture"
     SUBGHZ_TRANSMIT = "subghz.transmit"
@@ -21,7 +23,7 @@ class PicoCommand(str, Enum):
 
 
 PICO_V1_COMMANDS = tuple(command.value for command in PicoCommand)
-PICO_V1_CAPABILITIES = ("system", "status_led", "buzzer", "ir_rx", "ir_tx", "ibutton", "cc1101_433")
+PICO_V1_CAPABILITIES = ("system", "status_led", "buzzer", "ir_rx", "ir_tx", "ibutton", "cc1101_433", "ibutton_memory")
 
 
 def validate_buzzer_tone(frequency_hz: int, duration_ms: int) -> dict[str, int]:

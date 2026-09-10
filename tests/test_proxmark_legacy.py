@@ -71,7 +71,8 @@ class LegacyTests(unittest.TestCase):
         result = read_classic_legacy(client, self.device, capture, self.context, ("000000000000", "FFFFFFFFFFFF"))
         self.assertEqual(result.analysis["readable_blocks"], 20)
         self.assertTrue(result.raw["keys_redacted"])
-        self.assertNotIn("FFFFFFFFFFFF", result.encode().decode())
+        self.assertNotIn("FFFFFFFFFFFF", str(result.raw))
+        self.assertEqual(result.decoded["credentials"]["0"]["a"], "FFFFFFFFFFFF")
         self.assertTrue(all(row["a"] and row["b"] for row in result.decoded["keys"]))
 
     def test_version_noise_and_finite_packet_limit(self):

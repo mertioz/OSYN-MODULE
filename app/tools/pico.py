@@ -39,7 +39,9 @@ class PicoToolAdapter:
                     "message": "Prêt à écouter" if verified else "Communication radio à vérifier" if health else "Vérifiez le module radio avant d’écouter",
                     "device_id": device.identifier, "can_check": True,
                     "can_transmit": self.allow_radio_transmit and verified, "diagnostics": health}
-        return {"available": True, "state": "READY", "message": "Prêt à écouter" if kind is not ToolKind.IBUTTON else "Posez un iButton sur la sonde",
+        return {"available": True, "state": "READY", "can_read_memory": bool(self._device(kind, "ibutton_memory")) if kind is ToolKind.IBUTTON else False,
+                "can_restore": bool(self._device(kind, "ibutton_memory")) if kind is ToolKind.IBUTTON else False,
+                "message": "Prêt à écouter" if kind is not ToolKind.IBUTTON else "Posez un iButton sur la sonde",
                 "device_id": device.identifier, "can_transmit": bool(self._device(kind, "ir_tx")) if kind is ToolKind.INFRARED else
                 self.allow_radio_transmit and health.get("verified") is True if kind is ToolKind.SUBGHZ else False,
                 "diagnostics": health}
@@ -126,6 +128,11 @@ class PicoToolAdapter:
             raise ToolError("UNSUPPORTED", "Cet outil ne propose pas d’écriture ou d’envoi")
         if kind is ToolKind.SUBGHZ and not self.allow_radio_transmit:
             raise ToolError("RADIO_POLICY", "L’envoi radio n’est pas activé dans la configuration")
+        if kind is ToolKind.SUBGHZ:
+            from app.captures.semantics import replay_compatibility
+            compatibility = replay_compatibility(capture)
+            if not compatibility["supported"]:
+                raise ToolError("RADIO_PROTOCOL", compatibility["reason"])
         if capture.raw.get("truncated", True):
             raise ToolError("PARTIAL_CAPTURE", "Un signal incomplet ne peut pas être envoyé")
         pulses = validate_pulses(capture.raw.get("pulses_us"), max_duration_us=200000 if kind is ToolKind.INFRARED else 100000)
@@ -142,3 +149,25 @@ class PicoToolAdapter:
         if result.get("sent") is not True or result.get("active") is not False:
             raise ToolError("SEND_FAILED", "L’arrêt de l’émetteur n’a pas été confirmé")
         return {"sent": True, "active": False}
+
+    def read_memory(self, capture, context, publish=None):
+        from app.tools.ibutton_memory import IButtonSession
+        device = self._require(ToolKind.IBUTTON, "ibutton_memory")
+        with self.micro.transport_ownership.reserve(device.identifier, context.job_id, PicoTransportMode.CONTROLLER):
+            return IButtonSession(self, device).read_capture(capture, context, publish)
+
+    def prepare_restore(self, source, context, keys=()):
+        from app.tools.ibutton_memory import IButtonSession
+        device = self._require(ToolKind.IBUTTON, "ibutton_memory")
+        with self.micro.transport_ownership.reserve(device.identifier, context.job_id, PicoTransportMode.CONTROLLER):
+            return IButtonSession(self, device).prepare(source, context)
+
+    def execute_restore(self, plan, context, *, confirmed=False, publish=None):
+        from app.tools.ibutton_memory import IButtonSession
+        from app.tools.restore import execute_plan
+        device = self._require(ToolKind.IBUTTON, "ibutton_memory")
+        if plan.target.get("device_id") != device.identifier:
+            raise ToolError("TARGET_CHANGED", "Le Pico a changé depuis le plan.")
+        with self.micro.transport_ownership.reserve(device.identifier, context.job_id, PicoTransportMode.CONTROLLER):
+            session = IButtonSession(self, device, plan.target["rom"])
+            return execute_plan(plan, session, context, confirmed=confirmed, publish=publish)

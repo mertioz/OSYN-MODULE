@@ -28,6 +28,8 @@ from app.ui.window import OSYNWindow
 from app.tools.service import ToolsService
 from app.tools.pico import PicoToolAdapter
 from app.tools.proxmark import ProxmarkAdapter
+from app.ui.file_dialogs import askopenfilename
+from app.ui.tools_dialogs import confirm_restore
 from app.captures.store import CaptureStore
 
 
@@ -64,21 +66,30 @@ def main():
             window.root.attributes('-topmost', True)
         window.root.report_callback_exception = lambda *exc: errors.append(str(exc[1]))
         destinations = [(screen, section) for screen in ScreenId
-                        for section in (('wifi', 'bluetooth', 'lan') if screen is ScreenId.NETWORK else ('home', 'rfid', 'ibutton', 'infrared', 'subghz', 'library') if screen is ScreenId.TOOLS else (None,))]
+                        for section in (('wifi', 'bluetooth', 'lan') if screen is ScreenId.NETWORK else ('home', 'rfid', 'lf', 'ibutton', 'infrared', 'subghz', 'library', 'dictionaries') if screen is ScreenId.TOOLS else (None,))]
         if args.details:
             destinations += [(ScreenId.MICROCONTROL, 'module:' + identifier) for identifier in ('status_led', 'buzzer', 'ir_rx', 'ir_tx', 'ibutton', 'cc1101_433')]
-            destinations += [(ScreenId.TOOLS, 'details:' + kind) for kind in ('rfid', 'ibutton', 'infrared', 'subghz')]
+            destinations += [(ScreenId.TOOLS, 'details:' + kind) for kind in ('rfid', 'lf', 'ibutton', 'infrared', 'subghz')]
+            destinations += [(ScreenId.TOOLS, 'dialog:' + kind) for kind in ('filepicker', 'restore')]
         screens = iter(destinations)
+        def audit_widgets(root):
+            stack = [root]
+            while stack:
+                widget = stack.pop()
+                if 'scrollbar' in widget.winfo_class().casefold():
+                    errors.append('Scrollbar widget remains: ' + str(widget))
+                stack.extend(widget.winfo_children())
         def close_details():
             stack = list(window.root.winfo_children())
             found = False
             while stack:
                 widget = stack.pop()
                 if isinstance(widget, tk.Toplevel) and widget.winfo_viewable():
+                    audit_widgets(widget)
                     found = True
                     results.append({'surface': 'details', 'title': widget.title(),
                                     'size': [widget.winfo_width(), widget.winfo_height()]})
-                    widget.destroy()
+                    getattr(widget, '_osyn_on_close', widget.destroy)()
                 else:
                     stack.extend(widget.winfo_children())
             if not found:
@@ -86,6 +97,7 @@ def main():
         def check():
             screen = window.navigation.current
             window.root.update_idletasks()
+            audit_widgets(window.root)
             panel = window._screens[screen]
             width, height = window.root.winfo_width(), window.root.winfo_height()
             if (width, height) != (1024, 600):
@@ -115,6 +127,16 @@ def main():
                 module = next(value for value in panel._current['modules'] if value['id'] == section.split(':', 1)[1])
                 window.root.after(180, close_details)
                 panel._show_module(module)
+                window._select_screen(ScreenId.HOME)
+            elif section and section.startswith('dialog:'):
+                window.root.after(250, close_details)
+                if section == 'dialog:filepicker':
+                    askopenfilename(parent=window.root, initialdir=directory, title='Fichiers OSYN')
+                else:
+                    confirm_restore(window.root, {'source':'Fixture UI', 'target':{'protocol':'MIFARE Classic','uid':'Fixture'},
+                        'compatibility':'Fixture sans matériel', 'verification':'Aucune écriture pendant ce test',
+                        'preserved':['UID et trailers'], 'changes':[{'address':1,'before':'00'*16,'after':'11'*16}],
+                        'unchanged':0,'skipped':[]})
                 window._select_screen(ScreenId.HOME)
             elif section and section.startswith('details:'):
                 panel = window._screens[screen]

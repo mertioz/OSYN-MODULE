@@ -23,14 +23,13 @@ class ThemeStyleRegressionTests(unittest.TestCase):
         if self.root is None:
             self.skipTest("affichage Tk indisponible")
 
-    def test_entry_combobox_scrollbars_and_panes_use_osyn_dark_palette(self):
+    def test_entry_combobox_and_panes_use_osyn_dark_palette(self):
         palette = theme_palette("osyn")
         style = configure_osyn_theme(self.root, "osyn")
 
         self.assertEqual(style.lookup("TEntry", "fieldbackground"), palette.header)
         self.assertEqual(style.lookup("TCombobox", "fieldbackground"), palette.header)
         self.assertEqual(style.lookup("OSYN.TPanedwindow", "background"), palette.background)
-        self.assertEqual(style.lookup("OSYN.Horizontal.TScrollbar", "troughcolor"), palette.header)
 
     def test_focus_indicators_use_accent_instead_of_disappearing(self):
         palette = theme_palette("osyn")
