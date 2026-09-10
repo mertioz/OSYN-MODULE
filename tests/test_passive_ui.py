@@ -110,8 +110,11 @@ class PassiveUITests(unittest.TestCase):
             children = [w for w in popup.winfo_children() if isinstance(w, tk.Toplevel)]
             self.assertEqual(len(children), 1)
             details = children[0]
-            self.assertTrue(details.attributes("-topmost"))
-            details.destroy()
+            try:
+                self.assertEqual(str(details.transient()), str(popup))
+                self.assertIs(screen.grab_current(), details)
+            finally:
+                details.destroy()
         self.root.after(150, close_details)
         screen._details()
         self.assertIs(screen.grab_current(), popup)
