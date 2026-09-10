@@ -135,6 +135,10 @@ class ToolsService:
         if not authorized:
             raise ToolError("AUTHORIZATION_REQUIRED", "Confirmez que cette carte vous appartient ou que son test est autorisé")
         capture = self.current(ToolKind.RFID)
+        uid = capture.raw.get("uid") or capture.decoded.get("uid")
+        if (capture.hardware.get("backend") not in {"proxmark3-legacy", "proxmark3-rrg"}
+                or not uid or capture.decoded.get("block_count") not in {20, 64, 128, 256}):
+            raise ToolError("SCAN_REQUIRED", "Utilisez Scan avec la carte présente avant de lancer son analyse.")
         def operation(context):
             keys = load_keys(key_file) if key_file else self.dictionaries.load(self._dictionary_selected).entries
             known = [key for pair in capture.decoded.get("credentials", {}).values() for key in pair.values()]
@@ -144,7 +148,7 @@ class ToolsService:
             except ValueError:
                 pass
             keys = tuple(dict.fromkeys([*known, *keys, *COMMON_KEYS]))[:32]
-            fresh = replace(capture, raw={"uid": capture.raw["uid"], "blocks": [None] * capture.decoded["block_count"]},
+            fresh = replace(capture, raw={"uid": uid, "blocks": [None] * capture.decoded["block_count"]},
                             decoded={key: value for key, value in capture.decoded.items() if key not in {"keys", "credentials"}})
             result = self.proxmark.read_classic(fresh, context, keys, on_partial=self._remember)
             context.check_cancelled()

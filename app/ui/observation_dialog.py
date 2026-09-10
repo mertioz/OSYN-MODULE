@@ -48,6 +48,8 @@ class ObservationDialog(tk.Toplevel):
         self._key = key
         clear_children(self.body)
         classic = capture.kind is ToolKind.RFID and capture.protocol == "MIFARE Classic"
+        can_analyze = (classic and capture.hardware.get("backend") in {"proxmark3-legacy", "proxmark3-rrg"}
+                       and bool(capture.raw.get("uid") or capture.decoded.get("uid")))
         complete = classic and capture.state.value == "COMPLETE"
         title = "Analyse complète" if complete else "Lecture partielle" if classic and capture.state.value == "PARTIAL" else "Carte détectée" if classic else capture.title
         ttk.Label(self.body, text=title, style="ScreenTitle.TLabel").pack(anchor="w")
@@ -76,7 +78,7 @@ class ObservationDialog(tk.Toplevel):
             button("Stop", self.screen._cancel, True)
         elif complete:
             button("Exporter", self.screen._export, True)
-        elif classic:
+        elif can_analyze:
             button("Analyser", lambda: self.screen._read_classic(False), True)
         elif self.screen._replayable(capture):
             button("Envoyer", self.screen._send, True)
