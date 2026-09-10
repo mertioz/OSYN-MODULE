@@ -100,6 +100,18 @@ class ReconnectTests(unittest.TestCase):
         self.assertEqual(self.client.handshake.call_count, 2)
         self.assertEqual(self.manager._next, 7)
 
+    def test_known_ready_loss_does_not_wait_for_idle_health_deadline(self):
+        identifier = self.appear()
+        self.manager.tick()
+        self.finish()
+        self.assertEqual(self.manager._next, 30)
+        self.now = 1
+        self.micro.invalidate_controller(identifier)
+        self.manager.tick()
+        self.finish()
+        self.assertEqual(self.client.handshake.call_count, 2)
+        self.assertTrue(self.micro.snapshot()["current"]["controller_ready"])
+
     def test_maintenance_manual_disconnect_and_restart_keep_auto_paused(self):
         identifier = self.appear()
         self.manager.tick()

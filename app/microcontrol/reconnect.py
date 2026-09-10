@@ -77,6 +77,7 @@ class PicoReconnectManager:
         self.micro.on_connected = self.remember
         self._stop = threading.Event()
         self._thread = None
+        self._was_ready = False
 
     def start(self):
         if self.enabled and self._thread is None:
@@ -150,6 +151,13 @@ class PicoReconnectManager:
                 self._present = present
                 self._next = now
                 self._failures = 0
+            ready = device is not None and DeviceCapability.OSYN_CONTROLLER in device.capabilities
+            if self._was_ready and device is not None and not ready:
+                # A known loss/reset deserves one immediate attempt. Subsequent
+                # failed handshakes still follow the normal bounded backoff.
+                self._next = now
+                self._failures = 0
+            self._was_ready = ready
             if device is None or now < self._next:
                 return
             if self.micro.transport_ownership.snapshot().get(device.identifier):
