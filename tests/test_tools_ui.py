@@ -47,6 +47,16 @@ class ToolNavigationTests(unittest.TestCase):
 
 
 class ToolsWidgetTests(unittest.TestCase):
+    def test_export_formats_follow_the_artifact_technology_and_completeness(self):
+        actions=Mock();screen=ToolsScreen(self.root,actions)
+        for capture in synthetic_captures():
+            screen._view=capture.kind.value
+            screen._data={"captures":{capture.kind.value:capture.to_dict()}}
+            with patch("app.ui.tools_screen.filedialog.asksaveasfilename",return_value="") as choose:
+                screen._export()
+                self.assertEqual(choose.call_args.kwargs["filetypes"],(("Capture OSYN","*.osyn"),))
+        actions.export.assert_not_called()
+
     def test_home_footer_uses_tools_instead_of_obsolete_devices_category(self):
         from app.ui.appliance_screens import HomeScreen
         from app.ui.preferences import UISettings

@@ -47,12 +47,16 @@ class FilePicker:
         self.body.columnconfigure(0, weight=1)
         controls = ttk.Frame(self.dialog, style="Root.TFrame")
         controls.grid(row=3, column=0, sticky="ew", padx=22, pady=6)
+        self._page_buttons = {}
         for label, command in (("Dossier parent", lambda: self.load(self.current.parent)),
                                ("Emplacement…", self.location), ("‹", lambda: self.page(-1)),
                                ("›", lambda: self.page(1)), ("Annuler", self.close)):
-            ttk.Button(controls, text=label, command=command, style="Touch.TButton").pack(side="left", padx=(0, 7))
+            button = ttk.Button(controls, text=label, command=command, style="Touch.TButton")
+            button.pack(side="left", padx=(0, 7))
+            if label in {"‹", "›"}:
+                self._page_buttons[label] = button
         if save:
-            ttk.Button(controls, text="Nom et enregistrer…", command=self.save_name, style="Accent.TButton").pack(side="right")
+            ttk.Button(controls, text="Enregistrer…", command=self.save_name, style="Accent.TButton").pack(side="right")
         if self.filetypes:
             self.type_button = ttk.Button(self.dialog, text="Type : " + self.filetypes[0][0] + "  ›",
                                            command=self.next_type, style="Touch.TButton")
@@ -112,6 +116,8 @@ class FilePicker:
         for child in self.body.winfo_children():
             child.destroy()
         self.message.configure(text=str(self.current) + (" · Liste limitée : utilisez Emplacement pour un chemin précis." if self.truncated else ""))
+        self._page_buttons["‹"].state(("!disabled",) if self.offset else ("disabled",))
+        self._page_buttons["›"].state(("!disabled",) if self.offset+self.PAGE_SIZE < len(self.rows) else ("disabled",))
         for index, row in enumerate(self.rows[self.offset:self.offset + self.PAGE_SIZE]):
             label = ("Dossier · " if row.can_open_directory else "") + row.name
             button = ttk.Button(self.body, text=label[:105], style="Touch.TButton",

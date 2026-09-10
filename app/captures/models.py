@@ -67,6 +67,10 @@ class Capture:
             raise ValueError("date de capture invalide") from exc
         for name in ("raw", "decoded", "hardware", "analysis"):
             object.__setattr__(self, name, json_object(getattr(self, name)))
+        # Earlier v1 files stored LF captures under RFID with an explicit band.
+        # Normalize that category without dropping raw data, identity or notes.
+        if self.kind is ToolKind.RFID and self.hardware.get("band") == "lf" and "blocks" not in self.raw:
+            object.__setattr__(self, "kind", ToolKind.LF)
         self._validate_content()
         self.encode()  # The total, not just each individual field, is bounded.
 

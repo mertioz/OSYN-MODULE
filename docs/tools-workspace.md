@@ -15,7 +15,8 @@ protocole. Ouvrir, analyser, comparer ou inspecter une capture ne déclenche auc
 
 Capture conserve le format `osyn.capture` version 1, UUID, date avec fuseau,
 protocole, brut, décodage, origine, notes et analyse, avec une limite totale de
-128 Kio. Les anciens fichiers restent lisibles. La catégorie `lf` distingue
+128 Kio. Les anciens fichiers restent lisibles ; les captures LF autrefois classées RFID
+avec `band=lf` sont normalisées sans perdre leurs données. La catégorie `lf` distingue
 les identifiants basse fréquence des secteurs MIFARE. Les états sont calculés
 depuis les données : COMPLETE, PARTIAL, RAW_ONLY, IDENTIFIER_ONLY,
 AUTHENTICATION_REQUIRED ou INCOMPATIBLE. Une affirmation importée ne débloque
@@ -89,6 +90,12 @@ préservés. Les données précèdent la configuration. La vérification compare
 blocs puis relit l’identifiant par le démodulateur EM410x. HID/Indala restent en
 lecture : aucun bouton ne promet leur restauration.
 
+Un dump mémoire T55x7 peut aussi restaurer les blocs 1 à 6 sur une cible dont
+la configuration est identique. La configuration, le bloc 7 réservé et la
+traçabilité usine sont conservés. Les zones source non lues ou réservées qui
+diffèrent sont explicitement exclues et produisent un résultat partiel ; aucun
+changement implicite de protocole ou de mot de passe n’est proposé.
+
 ## iButton et firmware Pico 1.4.0
 
 Le ROM de huit octets et son CRC restent la base. DS1990A/TM1990 est un identifiant
@@ -149,6 +156,9 @@ entrées par page, avec filtre/type, chemin direct et clavier tactile existant.
 Il réutilise FileExplorer sur un worker, avec sa limite de liste ; un chemin
 précis reste accessible lorsque la liste est tronquée. Aucun espace de barre
 n’est réservé. Détails, dictionnaires et plans restent défilables et copiables.
+En plein écran appliance, les dialogues gèrent leur position sans décoration
+système ; leurs dimensions et leurs coordonnées sont contrôlées sur 1024×600
+pour garder toutes les commandes accessibles.
 
 ## Validation reproductible
 

@@ -70,6 +70,7 @@ class IButtonSession:
             if value is None:
                 skipped.append({"address": page, "reason": "Page source non lue"})
                 continue
+            value = value.upper()
             before = self.read(Change(page, "", ""), context)
             if before == value:
                 unchanged += 1

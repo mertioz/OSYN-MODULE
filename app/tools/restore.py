@@ -1,6 +1,7 @@
 """Reviewed, single-use plans and bounded write/read-back execution."""
 from dataclasses import dataclass, field
 import hashlib
+import re
 import threading
 import time
 import uuid
@@ -40,6 +41,15 @@ class Change:
     before: str
     after: str
     credential: tuple = field(default=(), repr=False)
+
+    def __post_init__(self):
+        if type(self.address) is not int or not 0 <= self.address < 256:
+            raise ValueError("adresse de zone invalide")
+        for name in ("before", "after"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not re.fullmatch(r"(?:[0-9A-Fa-f]{2})*", value):
+                raise ValueError("données de zone hexadécimales invalides")
+            object.__setattr__(self, name, value.upper())
 
 
 @dataclass(frozen=True)

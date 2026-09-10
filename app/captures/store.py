@@ -36,7 +36,7 @@ class CaptureStore:
         payload = capture.encode()
         with self._lock, closing(self._connect()) as db:
             try:
-                db.execute("INSERT INTO captures VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET title=excluded.title, protocol=excluded.protocol, payload=excluded.payload",
+                db.execute("INSERT INTO captures VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET title=excluded.title, kind=excluded.kind, protocol=excluded.protocol, payload=excluded.payload",
                            (capture.identifier, capture.created_at, capture.title, capture.kind.value, capture.protocol, payload))
                 db.commit()
             finally:

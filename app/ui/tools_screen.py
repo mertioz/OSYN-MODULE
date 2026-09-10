@@ -163,7 +163,7 @@ class ToolsScreen(ttk.Frame):
             self._button(extras, "Exporter…", self._export).pack(side="right")
             self._button(extras, "Notes…", self._notes).pack(side="right", padx=8)
             restore_supported = (kind is ToolKind.RFID and "blocks" in capture.raw or
-                                 kind is ToolKind.LF and capture.protocol == "EM410x" or
+                                 kind is ToolKind.LF and (capture.protocol == "EM410x" or capture.protocol == "T55x7" and "memory_blocks" in capture.raw) or
                                  kind is ToolKind.IBUTTON and "pages" in capture.raw)
             if restore_supported and status.get("can_restore"):
                 self._button(extras, "Restaurer…" if kind is not ToolKind.LF else "Copier…", self._prepare_restore).pack(side="left", padx=8)
@@ -324,8 +324,12 @@ class ToolsScreen(ttk.Frame):
             self._call(lambda: self.actions.import_file(path))
 
     def _export(self):
+        capture = self._capture()
+        formats = (("Capture OSYN", "*.osyn"),)
+        if capture and capture.kind is ToolKind.RFID and "blocks" in capture.raw and capture.state.value == "COMPLETE":
+            formats += (("Dump complet MIFARE", "*.bin"), ("Dump texte MIFARE", "*.eml"))
         path = filedialog.asksaveasfilename(parent=self, title="Exporter la capture", defaultextension=".osyn", confirmoverwrite=False,
-                                          filetypes=(("Capture OSYN", "*.osyn"), ("Dump complet MIFARE", "*.bin"), ("Dump texte MIFARE", "*.eml")))
+                                          filetypes=formats)
         if path:
             # The service uses exclusive creation. File existence is checked by
             # the worker, so Tk does not probe a slow/removable filesystem.

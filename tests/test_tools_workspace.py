@@ -38,6 +38,15 @@ def fixed_pulses(word="01F01F01F01F", unit=200):
 
 
 class ArtifactSemanticsTests(unittest.TestCase):
+    def test_legacy_lf_version_one_files_keep_data_and_reopen_in_the_lf_category(self):
+        original=Capture(ToolKind.LF,"EM410x",{"uid":"0102030405"},hardware={"band":"lf"},notes="fixture note")
+        wire=original.to_dict();wire["kind"]="rfid"
+        restored=Capture.from_dict(wire)
+        self.assertEqual(restored.kind,ToolKind.LF)
+        self.assertEqual(restored.identifier,original.identifier)
+        self.assertEqual(restored.raw,original.raw)
+        self.assertEqual(restored.notes,original.notes)
+
     def test_states_are_derived_from_data_and_old_version_one_roundtrips(self):
         source=Capture(ToolKind.RFID,"MIFARE Classic",{"blocks":[None]*20})
         self.assertEqual(source.state.value,"AUTHENTICATION_REQUIRED")
@@ -128,6 +137,11 @@ class MemoryClient:
 
 
 class RestoreTests(unittest.TestCase):
+    def test_plan_bytes_are_case_independent_and_addresses_are_typed(self):
+        self.assertEqual(Change(1,"aabb","ccdd").after,"CCDD")
+        with self.assertRaises(ValueError):Change(True,"00","11")
+        with self.assertRaises(ValueError):Change(1,"00","g1")
+
     def setUp(self):
         self.client=MemoryClient()
         self.session=MifareSession(self.client,SimpleNamespace(identifier="fixture"))
@@ -194,6 +208,21 @@ class RestoreTests(unittest.TestCase):
 
 
 class LFTests(unittest.TestCase):
+    def test_t55_memory_restore_keeps_configuration_and_password_zone(self):
+        session=T55Session(Mock(),SimpleNamespace(identifier="fixture"))
+        target={"protocol":"T55x7","trace":"0102030405060708","configuration":"000880E0","device_id":"fixture"}
+        session.inspect=Mock(return_value=target)
+        session.read=Mock(return_value="00000000")
+        source=Capture(ToolKind.LF,"T55x7",{"uid":"0102030405060708","memory_blocks":["000880E0"]+["11111111"]*7})
+        plan=session.prepare(source,JobContext("x",threading.Event(),lambda *args:None))
+        self.assertEqual(plan.kind,"lf-t55-data")
+        self.assertEqual([c.address for c in plan.changes],list(range(1,7)))
+        self.assertEqual(plan.skipped[0]["address"],7)
+        self.assertEqual(plan.checks[0].address,0)
+        with self.assertRaises(ToolError):session.write(Change(0,"000880E0",EM_CONFIG),Mock())
+        with self.assertRaises(ToolError):session.write(Change(7,"00000000","11111111"),Mock())
+        with self.assertRaises(ToolError):session.prepare(replace(source,raw={**source.raw,"memory_blocks":[EM_CONFIG]+["11111111"]*7}),Mock())
+
     def test_lf_status_names_the_correct_antenna_and_gates_missing_client(self):
         from tests.test_tools_backends import ProxmarkTests
         adapter, _capture, _commands=ProxmarkTests().classic_setup()
@@ -246,6 +275,16 @@ class LFTests(unittest.TestCase):
 
 
 class IButtonMemoryFirmwareTests(unittest.TestCase):
+    def test_lowercase_import_does_not_schedule_rewriting_identical_pages(self):
+        from app.tools.ibutton_memory import IButtonSession
+        session=IButtonSession(Mock(),SimpleNamespace(identifier="fixture"))
+        session.request=Mock(return_value={"status":"read","rom":rom()})
+        session.read=Mock(return_value="AA"*32)
+        source=Capture(ToolKind.IBUTTON,"DS1992",{"rom":rom(),"pages":["aa"*32]*4,"page_size":32})
+        plan=session.prepare(source,JobContext("fixture",threading.Event(),lambda *args:None))
+        self.assertEqual(plan.changes,())
+        self.assertEqual(len(plan.checks),4)
+
     def driver(self, data):
         bus=Mock();bus.reset.return_value=True;bus.readbyte.side_effect=data
         return IButton(SimpleNamespace(Pin=Pin),lambda pin:bus,Clock()),bus

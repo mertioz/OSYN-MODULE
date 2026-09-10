@@ -25,6 +25,17 @@ class SourceAuditTests(unittest.TestCase):
 
 
 class TouchScrollTests(unittest.TestCase):
+    def test_fullscreen_dialog_owns_its_position_and_has_no_window_chrome(self):
+        from app.ui.virtual_keyboard import _fit_dialog
+        self.root.attributes("-fullscreen",True)
+        dialog=tk.Toplevel(self.root)
+        _fit_dialog(dialog,940,570)
+        self.root.update()
+        self.assertTrue(dialog.overrideredirect())
+        self.assertGreaterEqual(dialog.winfo_rooty(),0)
+        self.assertLessEqual(dialog.winfo_rooty()+dialog.winfo_height(),dialog.winfo_screenheight())
+        dialog.destroy()
+
     def setUp(self):
         try:self.root=tk.Tk()
         except tk.TclError:self.skipTest("affichage absent")

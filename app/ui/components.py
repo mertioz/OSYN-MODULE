@@ -171,7 +171,7 @@ class DetailsDialog:
         foreground = style.lookup("TLabel", "foreground") or "#F4F7FA"
         muted = style.lookup("ScreenMeta.TLabel", "foreground") or "#8392A3"
         dialog.configure(background=background)
-        ttk.Label(dialog, text=title, style="ScreenTitle.TLabel").pack(
+        ttk.Label(dialog, text=title, style="ScreenTitle.TLabel", wraplength=840).pack(
             anchor="w", padx=22, pady=(16, 2)
         )
         ttk.Label(
@@ -216,7 +216,8 @@ class DetailsDialog:
             lines.extend(f"{label}: {_detail_value(value)}" for label, value in rows)
         text.insert("1.0", "\n".join(lines))
         text.configure(state="disabled")
-        dialog.geometry("900x540")
+        from app.ui.virtual_keyboard import _fit_dialog
+        _fit_dialog(dialog, 900, 540)
         dialog.wait_window()
 
 

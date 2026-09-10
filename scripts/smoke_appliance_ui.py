@@ -86,6 +86,9 @@ def main():
                 widget = stack.pop()
                 if isinstance(widget, tk.Toplevel) and widget.winfo_viewable():
                     audit_widgets(widget)
+                    x, y = widget.winfo_rootx(), widget.winfo_rooty()
+                    if x < 0 or y < 0 or x + widget.winfo_width() > widget.winfo_screenwidth() or y + widget.winfo_height() > widget.winfo_screenheight():
+                        errors.append('Dialog extends beyond the screen: ' + widget.title())
                     found = True
                     results.append({'surface': 'details', 'title': widget.title(),
                                     'size': [widget.winfo_width(), widget.winfo_height()]})

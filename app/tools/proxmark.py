@@ -216,6 +216,8 @@ class ProxmarkAdapter:
     def prepare_restore(self, source, context, keys):
         from app.tools.mifare_restore import MifareSession
         from app.tools.lf_restore import T55Session
+        from app.tools.restore import DeadlineContext
+        context = DeadlineContext(context, 120)
         device = self._require()
         with self.ownership.reserve(device.identifier, context.job_id, PicoTransportMode.CONTROLLER):
             self.legacy.version(device, context)
@@ -232,7 +234,7 @@ class ProxmarkAdapter:
             raise ToolError("TARGET_CHANGED", "Le lecteur a changé depuis le plan.")
         with self.ownership.reserve(device.identifier, context.job_id, PicoTransportMode.CONTROLLER):
             self.legacy.version(device, context)
-            session = T55Session(self.lf, device) if plan.kind == "lf-em410x-copy" else MifareSession(self.legacy, device)
+            session = T55Session(self.lf, device, plan.kind) if plan.kind in {"lf-em410x-copy", "lf-t55-data"} else MifareSession(self.legacy, device)
             if plan.kind != "lf-em410x-copy":
                 return execute_plan(plan, session, context, confirmed=confirmed, publish=publish)
             result = {}

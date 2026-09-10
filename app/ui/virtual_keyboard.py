@@ -860,6 +860,14 @@ def _character(label: str, value: str | None = None, *, weight: int = 1) -> Virt
 
 
 def _fit_dialog(dialog: tk.Toplevel, width: int, height: int) -> None:
+    owner = dialog.master
+    while owner is not None and not isinstance(owner, tk.Tk):
+        owner = getattr(owner, "master", None)
+    # labwc may retain the initial small transient's position while its client
+    # area grows. Appliance dialogs own their close controls and must fit the
+    # physical screen without decorations or window-manager repositioning.
+    if owner is not None and bool(owner.attributes("-fullscreen")):
+        dialog.overrideredirect(True)
     dialog.update_idletasks()
     screen_width = dialog.winfo_screenwidth()
     screen_height = dialog.winfo_screenheight()
@@ -868,3 +876,4 @@ def _fit_dialog(dialog: tk.Toplevel, width: int, height: int) -> None:
     x = max(0, (screen_width - actual_width) // 2)
     y = max(0, (screen_height - actual_height) // 2)
     dialog.geometry(f"{actual_width}x{actual_height}+{x}+{y}")
+    dialog.lift()
