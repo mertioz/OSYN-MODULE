@@ -17,7 +17,8 @@ Les secteurs acquis sont conservés pendant la progression et après Stop.
 
 Les captures sont enregistrées automatiquement dans la bibliothèque privée.
 Chaque identité possède compte, première/dernière observation et 32 dates
-récentes. Les données mémoire contradictoires créent une version distincte ;
+récentes. Les données mémoire contradictoires, y compris une clé récupérée différente,
+créent une version distincte ;
 une simple redétection ne remplace pas un ancien dump par un identifiant vide.
 Un dump Classic incomplet ne peut pas être exporté depuis le service ni l’UI.
 Un dump complet propose nom et Exporter (.osyn, .bin, .eml). Toucher le nom ouvre
@@ -104,8 +105,8 @@ Aucune barre de défilement visible n’est ajoutée.
 
 Validation finale du code, 10 septembre 2026 :
 
-- Windows Python 3.12 : 673 tests, PASS, deux ignorés pour la plateforme.
-- Pi Linux armv7l / Python 3.13 : 673 tests avec affichage, PASS sans tests ignorés.
+- Windows Python 3.12 : 674 tests, PASS, deux ignorés pour la plateforme.
+- Pi Linux armv7l / Python 3.13 : 674 tests avec affichage, PASS sans tests ignorés.
   La suite sans affichage a également passé ; ses tests graphiques sont ignorés.
 - `compileall`, `git diff --check`, CLI doctor et préflight : exécutés. Windows
   signale proprement le matériel absent ; ce n’est pas une preuve matérielle.
