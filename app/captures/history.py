@@ -96,7 +96,7 @@ class HistoryMixin:
         for payload, last in rows:
             capture = Capture.decode(bytes(payload))
             result.append({**capture.summary(), "last_seen": last, "state": capture.state.value,
-                           "uid": capture.raw.get("uid") or capture.raw.get("rom"),
+                           "uid": str(capture.raw.get("uid") or capture.raw.get("rom") or "")[:64] or None,
                            "address": capture.decoded.get("address"), "command": capture.decoded.get("command"),
                            "count": capture.decoded.get("observation", {}).get("count", 1)})
         return tuple(result)

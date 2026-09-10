@@ -54,7 +54,7 @@ class ObservationDialog(tk.Toplevel):
         complete = classic and capture.state.value == "COMPLETE"
         title = "Analyse complète" if complete else "Lecture partielle" if classic and capture.state.value == "PARTIAL" else "Carte détectée" if classic else capture.title
         ttk.Label(self.body, text=title, style="ScreenTitle.TLabel").pack(anchor="w")
-        identity = capture.raw.get("uid") or capture.raw.get("rom")
+        identity = str(capture.raw.get("uid") or capture.raw.get("rom") or "")[:64]
         text = capture.title + ("\nID : " + identity if identity else "")
         if capture.kind in {ToolKind.RFID, ToolKind.LF}:
             frequency = capture.decoded.get("frequency_hz")
