@@ -53,7 +53,9 @@ résultats de capture. Une invalidation en cours de lecture se regroupe en une
 seule relecture. Les erreurs de provider disposent d’un backoff borné.
 
 La politique Pico est indépendante de l’écran : examen local chaque seconde,
-health check à 30 s et backoff existant 2–60 s. Le transport de l’observateur IR
+health check à 30 s et backoff existant 2–60 s. La perte d’un lien déjà prêt
+déclenche une première tentative immédiate ; un handshake réussi réveille
+l’IR sans raccourcir le backoff du CC1101 en défaut. Le transport de l’observateur IR
 reste à environ une lecture de file par seconde. RFID reste exclusivement
 sur Scan ; le CC1101 en échec n’est pas accéléré. Les répétitions IR s’affichent
 immédiatement en cache, alors que leur persistance reste groupée à 30 s.
@@ -72,8 +74,59 @@ logs +2 040 octets. Comptes : IR observe 169, ping Pico 5, radio observe 3,
 ouvertures série 177, nmcli 98, bluetoothctl 29, rfkill 15, vcgencmd 28.
 Les compteurs de diagnostic ne conservent aucun argument ou contenu reçu.
 
-Windows : 686 tests passent (deux ignorés pour la plateforme). Les nouveaux
-tests couvrent focus, frappe/édition/raccourcis, silence des insertions internes,
-profil sonore sans backlog, notifications sans persistance, isolation d’un
-réseau lent, cadences, coalescence et répétitions visibles avant écriture.
-La validation et les mesures finales sur Pi sont consignées après déploiement.
+Résultats après modification, même fenêtre de 180 s après 30 s de chauffe :
+
+| Mesure | Avant | Après |
+| --- | ---: | ---: |
+| CPU, % d’un cœur | 6,80 | 6,52 |
+| RSS fin, octets | 39 227 392 | 39 485 440 |
+| Température début → fin | 44,5 → 42,9 °C | 43,5 → 43,5 °C |
+| Throttling | 0x0 | 0x0 |
+| Croissance logs, octets | 2 040 | 2 448 |
+| Lectures IR | 169 | 170 |
+| Contrôles Pico | 5 | 6 |
+| Tentatives CC1101 | 3 | 3 |
+| Ouvertures série | 177 | 179 |
+| Commandes nmcli | 98 | 35 |
+| Commandes bluetoothctl | 29 | 10 |
+| Commandes rfkill | 15 | 5 |
+| Commandes vcgencmd | 28 | 22 |
+
+La hausse de 408 octets de logs correspond au contrôle Pico supplémentaire.
+La cadence de réception n’est pas accélérée par le rafraîchissement graphique.
+Les mesures ne montrent pas de hausse CPU significative ; elles ne constituent
+pas une mesure électrique de consommation en watts. Le profilage emploie le
+même lancement appliance dans les deux cas et ne conserve ni arguments de
+commande, ni contenu de capture, ni frappes réelles.
+
+Validation finale du code :
+
+- Windows : 689 tests PASS, deux ignorés pour la plateforme.
+- Pi armv7l / Python 3.13 : 689 tests graphiques PASS, aucun ignoré.
+- `compileall`, `git diff --check`, CLI doctor : PASS.
+- 1024×600 : 53 étapes/surfaces, aucun échec ni scrollbar visible ; la
+  traversée utilise la projection cache/notifications de production.
+- Pico Controller 1.6.0 : treize fichiers vérifiés, handshake réel ; LED,
+  profils 4 000/25, 2 000/35 et 1 600/12, IR RX et nettoyage TX PASS.
+- Session `osyn-ui.service` : clics natifs X11 dans titre, marge, indication et
+  texte suivis de frappes, tous fonctionnels. 208 caractères injectés par le
+  chemin clavier natif en 2,45 s, correspondance exacte. Lettres, majuscules,
+  chiffres, espaces, ponctuation, Return, Backspace, Delete, flèches et
+  Ctrl+A/C/X/V/Z vérifiés. Même résultat avec Touch sound OFF, puis préférence
+  initiale restaurée. Les événements logiciels Tk et insertions directes sont
+  testés séparément comme silencieux.
+- IR réel : ouverture d’une capture enregistrée puis Envoyer ; exactement un
+  nouveau job de transmission SUCCEEDED, retour de l’action en 88 ms, aucun
+  second dialogue. Le job a duré 261 ms. Aucune nouvelle observation IR n’a été
+  enregistrée après ce replay local. Les confirmations d’écriture restent
+  couvertes par les suites de restauration.
+- Historique : résultat affiché en 386 ms lors du test du service réel. Une
+  requête réseau artificiellement bloquée ne bloque pas la projection locale.
+- Reset explicite du Pico : état transitoire visible, reconnexion automatique
+  et affichage prêt en 1,33 s (premier essai avant anticipation : 8,47 s).
+- Le service reste actif, sans redémarrage inattendu. CC1101 demeure en FAIL
+  SPI/register ; E07 reste non installé. Aucun essai ne les classe disponibles.
+
+Les confirmations subjectives restantes portent sur le toucher, la sensation
+sonore et l’effet du replay sur l’équipement. Elles constituent une seule courte
+séance utilisateur après ces validations.

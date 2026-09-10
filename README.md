@@ -1,5 +1,6 @@
 # OSYN MODULE
 
+Interaction et firmware 1.6.0 : [saisie, sons et actualisation réactive](docs/interaction-responsiveness.md).
 Évolution 1.5.0 : RFID unifié, historique automatique et observateurs passifs. Voir [le guide](docs/passive-observation-sprint.md).
 Socle applicatif modulaire de la mallette OSYN. La cible principale est un Raspberry Pi 3 Model A+ sous Raspberry Pi OS Lite 32 bits / Debian 13 (`armv7l`) avec Python 3.13+. Le développement et les tests sans matériel fonctionnent aussi sous Windows.
 

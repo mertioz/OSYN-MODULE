@@ -56,11 +56,14 @@ def main():
                          store=CaptureStore(Path(temporary.name) / "captures.sqlite"))
     provider = OSYNUIDataProvider(OSYNApplication(config), runtime,
                                  microcontrol_provider=micro.snapshot,
-                                 tools_provider=tools.snapshot)
-    controller = RefreshController(provider.load)
+                                 tools_provider=tools.snapshot,
+                                 activity_provider=runtime.ui_activity)
+    provider.start_cached()
+    controller = RefreshController(provider.load_cached, revision=provider.revision,
+                                   event_handler=provider.on_event)
     results, errors = [], []
     with tempfile.TemporaryDirectory() as directory:
-        window = OSYNWindow(controller, appliance=args.appliance, tools_actions=tools,
+        window = OSYNWindow(controller, appliance=args.appliance, tools_actions=tools, event_bus=runtime.events_bus,
                             settings_store=UISettingsStore(Path(directory) / 'settings.json'))
         if capture:
             window.root.attributes('-topmost', True)
@@ -176,6 +179,7 @@ def main():
             window.run()
         finally:
             controller.close()
+            provider.close()
             window.python_runner.close()
             runtime.close()
             temporary.cleanup()
