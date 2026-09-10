@@ -33,6 +33,12 @@ class PicoToolAdapter:
                       "Le firmware Pico installé ne prend pas encore en charge cet outil.")
             return {"available": False, "state": "UNAVAILABLE", "message": reason, "can_transmit": False}
         health = self.micro.module_health(device.identifier).get(CAPABILITIES[kind], {})
+        if kind is ToolKind.SUBGHZ:
+            verified = health.get("verified") is True
+            return {"available": verified, "state": "READY" if verified else "ERROR" if health else "UNKNOWN",
+                    "message": "Prêt à écouter" if verified else "Communication radio à vérifier" if health else "Vérifiez le module radio avant d’écouter",
+                    "device_id": device.identifier, "can_check": True,
+                    "can_transmit": self.allow_radio_transmit and verified, "diagnostics": health}
         return {"available": True, "state": "READY", "message": "Prêt à écouter" if kind is not ToolKind.IBUTTON else "Posez un iButton sur la sonde",
                 "device_id": device.identifier, "can_transmit": bool(self._device(kind, "ir_tx")) if kind is ToolKind.INFRARED else
                 self.allow_radio_transmit and health.get("verified") is True if kind is ToolKind.SUBGHZ else False,

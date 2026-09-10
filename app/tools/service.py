@@ -45,7 +45,7 @@ class ToolsService:
                     "job": {"id": job.id, "state": job.state.value, "progress": job.progress.to_dict() if job.progress else None,
                             "message": str(job.error.message) if job.error else ""} if job else None}
 
-    def _submit(self, name, function, resources=()):
+    def _submit(self, name, function, resources=(), *, kind=None):
         with self._lock:
             previous = self._job()
             if previous and not previous.state.terminal:
@@ -56,7 +56,8 @@ class ToolsService:
                 # The runtime records only the operation name, never UID, keys,
                 # capture bytes, filenames supplied by the user or comparisons.
                 return {"operation": name}
-            record = self.runtime.submit_job("tools." + name, job, resources=resources)
+            label = "tools." + name + ("." + ToolKind(kind).value if kind is not None else "")
+            record = self.runtime.submit_job(label, job, resources=resources)
             self._job_id = record.id
             return record
 
@@ -91,7 +92,7 @@ class ToolsService:
             capture = self.proxmark.capture(kind, context, band=band) if kind is ToolKind.RFID else self.pico.capture(kind, context)
             context.check_cancelled()
             self._publish(capture)
-        return self._submit("capture", operation, ("proxmark", "usb") if kind is ToolKind.RFID else ("pico", "usb", kind.value))
+        return self._submit("capture", operation, ("proxmark", "usb") if kind is ToolKind.RFID else ("pico", "usb", kind.value), kind=kind)
 
     def analyze(self, kind):
         capture = self.current(kind)

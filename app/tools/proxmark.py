@@ -96,6 +96,7 @@ class ProxmarkAdapter:
         self._legacy_available = legacy is not None or importlib.util.find_spec("serial") is not None
         self._legacy_identity = None
         self._diagnostics = {}
+        self._diagnostics_identity = None
 
     @staticmethod
     def _identity(device):
@@ -111,13 +112,15 @@ class ProxmarkAdapter:
         if not device:
             self._legacy_identity = None
         historical = device is not None and self._identity(device) == self._legacy_identity
+        diagnostics = self._diagnostics if self._identity(device) == self._diagnostics_identity else {}
         available = bool(device and (self.executable or self._legacy_available))
         return {"available": available, "state": "CANDIDATE" if available else "UNAVAILABLE",
                 "message": "Présentez une carte à l’antenne HF" if available else
                 "Client Proxmark3 non installé" if device else "Branchez le Proxmark3 en USB au Raspberry Pi",
-                "can_transmit": False, "device_id": device.identifier if device else None, "lf_available": not historical,
+                "can_transmit": False, "device_id": device.identifier if device else None,
+                "lf_available": bool(device and diagnostics.get("lf_supported") is True),
                 "diagnostics": {"client": "Protocole historique 2016 vérifié" if historical else self.executable or "Protocole historique disponible",
-                                "connection": "USB du Pi · séparé du Pico", **self._diagnostics}}
+                                "connection": "USB du Pi · séparé du Pico", **diagnostics}}
 
     def _require(self):
         device = self._candidate()
@@ -155,6 +158,7 @@ class ProxmarkAdapter:
         return text
 
     def _probe(self, device, context):
+        self._diagnostics_identity = self._identity(device)
         failures = {}
         if self._legacy_available:
             try:
@@ -192,6 +196,8 @@ class ProxmarkAdapter:
             return self._probe(device, context)
 
     def capture(self, kind, context, *, band="hf"):
+        if ToolKind(kind) is not ToolKind.RFID:
+            raise ToolError("INVALID_TOOL", "Cet adaptateur est réservé aux cartes RFID")
         if band not in {"hf", "lf"}:
             raise ToolError("INVALID_BAND", "Choisissez HF/NFC ou LF 125 kHz")
         device = self._require()
@@ -219,6 +225,8 @@ class ProxmarkAdapter:
         count = capture.decoded.get("block_count")
         if type(count) is not int or count not in {20, 64, 128, 256}:
             raise ToolError("INVALID_CARD", "Taille de carte non prise en charge")
+        if len(capture.raw.get("blocks", ())) != count:
+            raise ToolError("INVALID_CARD", "Taille du dump incohérente avec la carte détectée")
         sectors = {20: 5, 64: 16, 128: 32, 256: 40}[count]
         size_option = {20: "--mini", 64: "--1k", 128: "--2k", 256: "--4k"}[count]
         device = self._require()

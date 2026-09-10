@@ -135,7 +135,7 @@ class HomeScreen(ttk.Frame):
 
         self.canvas.create_text(
             width - 54, height - 30,
-            text="FICHIERS  ·  PYTHON  ·  RÉSEAU  ·  APPAREILS",
+            text="FICHIERS  ·  PYTHON  ·  RÉSEAU  ·  OUTILS",
             anchor="se", fill=palette.muted, font=("TkDefaultFont", 8, "bold"),
         )
 

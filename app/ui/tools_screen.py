@@ -113,6 +113,8 @@ class ToolsScreen(ttk.Frame):
     def _render_tool(self, kind):
         tool = definition(kind)
         status = self._data.get("statuses", {}).get(kind.value, {"available": False, "message": "Matériel indisponible"})
+        if kind is ToolKind.RFID and status.get("lf_available") is False:
+            self._band = "hf"
         capture = self._capture()
         card = Card(self._body, padding=(24, 16))
         card.grid(row=0, column=0, sticky="ew")
@@ -147,7 +149,7 @@ class ToolsScreen(ttk.Frame):
                 self._button(extras, "HF / NFC" if self._band == "lf" else "LF 125 kHz (EM410x)", self._change_band).pack(side="left", padx=(0, 8))
                 ttk.Label(extras, text="Lecture HF / NFC" if self._band == "hf" else "Lecture LF EM410x", style="Muted.TLabel").pack(side="left", padx=8)
         if kind is ToolKind.SUBGHZ:
-            self._button(extras, "Vérifier le module", lambda: self._call(self.actions.check_radio), supported=status.get("available", False)).pack(side="left", padx=(0, 8))
+            self._button(extras, "Vérifier le module", lambda: self._call(self.actions.check_radio), supported=status.get("can_check", False)).pack(side="left", padx=(0, 8))
         if capture:
             self._button(extras, "Exporter…", self._export).pack(side="right")
             self._button(extras, "Notes…", self._notes).pack(side="right", padx=8)

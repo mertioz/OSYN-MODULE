@@ -35,6 +35,23 @@ def fixture(name):
 
 
 class ProxmarkTests(unittest.TestCase):
+    def test_lf_is_not_offered_before_a_compatible_client_proves_support(self):
+        adapter, capture, commands = self.classic_setup()
+        self.assertFalse(adapter.status()["lf_available"])
+        adapter._diagnostics_identity = adapter._identity(adapter._candidate())
+        adapter._diagnostics = {"lf_supported": True}
+        self.assertTrue(adapter.status()["lf_available"])
+        adapter._diagnostics = {"lf_supported": False}
+        self.assertFalse(adapter.status()["lf_available"])
+
+    def test_mismatched_dump_size_fails_before_device_access(self):
+        adapter, capture, commands = self.classic_setup()
+        capture = replace(capture, decoded={**capture.decoded, "block_count": 64})
+        with self.assertRaises(ToolError) as caught:
+            adapter.read_classic(capture, Mock())
+        self.assertEqual(caught.exception.code, "INVALID_CARD")
+        self.assertEqual(commands, [])
+
     def classic_setup(self):
         registry = SharedDeviceRegistry()
         registry.replace_usb((replace(usb_device(), product="Proxmark3", manufacturer="proxmark.org"),))
@@ -161,6 +178,18 @@ class ProxmarkTests(unittest.TestCase):
 
 
 class PicoAdapterTests(unittest.TestCase):
+    def test_radio_is_not_ready_until_spi_is_verified_and_failure_allows_retry(self):
+        self.ready()
+        before = self.adapter.status(ToolKind.SUBGHZ)
+        self.assertFalse(before["available"])
+        self.assertTrue(before["can_check"])
+        self.micro.record_module_health(self.device.identifier, "cc1101_433", {"verified": False, "status": "unavailable"})
+        failed = self.adapter.status(ToolKind.SUBGHZ)
+        self.assertFalse(failed["available"])
+        self.assertTrue(failed["can_check"])
+        self.micro.record_module_health(self.device.identifier, "cc1101_433", {"verified": True, "status": "spi_ok"})
+        self.assertTrue(self.adapter.status(ToolKind.SUBGHZ)["available"])
+
     def setUp(self):
         self.runtime = RuntimeService(RuntimeSettings(), store=MemoryStore())
         self.addCleanup(self.runtime.close)
@@ -266,6 +295,7 @@ class ToolsServiceTests(unittest.TestCase):
         capture = synthetic_captures()[1]
         self.pico.capture.return_value = capture
         result = self.wait(self.service.capture(ToolKind.IBUTTON))
+        self.assertEqual(result.name, "tools.capture.ibutton")
         text = json.dumps(result.to_dict())
         self.assertNotIn(capture.raw["rom"], text)
         self.assertNotIn(capture.identifier, text)
