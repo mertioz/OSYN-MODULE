@@ -231,7 +231,7 @@ class ToolsScreen(ttk.Frame):
             label={"VERIFIED":"Vérifié", "PARTIAL":"Partiel", "FAILED":"Échec"}.get(result.get("state"),"Non vérifié")
             ttk.Label(self._body,text=f"Restauration : {label} · {len(result.get('verified',()))}/{result.get('planned',0)} zones vérifiées",style="Body.TLabel",wraplength=800).grid(row=3,column=0,sticky="w",pady=10)
 
-    def _confirm_restore(self._dialog_parent(), plan):
+    def _confirm_restore(self, plan):
         if confirm_restore(self._dialog_parent(),plan):
             self._call(lambda: self.actions.execute_restore(plan["id"],confirmed=True))
 
