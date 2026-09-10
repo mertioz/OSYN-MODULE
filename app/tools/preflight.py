@@ -11,7 +11,7 @@ from app.captures.models import Capture, ToolKind
 from app.captures.store import CaptureStore
 from app.microcontrol.ownership import PicoTransportMode
 from app.runtime.jobs import JobContext
-from app.ui.sound import NORMAL_TOUCH, TOOLS_TOUCH
+from app.ui.sound import NORMAL_TOUCH, TOOLS_TOUCH, KEYBOARD_TOUCH
 
 
 class PreflightReport:
@@ -76,7 +76,7 @@ def run_preflight(micro, pico, proxmark, library_path, *, test_sound=True, test_
             return {"solid_on": True, "restored_after_blink": True}
         report.check("pico.led", led)
         if test_sound:
-            for name, profile in (("normal", NORMAL_TOUCH), ("tools", TOOLS_TOUCH)):
+            for name, profile in (("normal", NORMAL_TOUCH), ("tools", TOOLS_TOUCH), ("keyboard", KEYBOARD_TOUCH)):
                 def tone(selected=profile):
                     result = request("buzzer.tone", {"frequency_hz": selected.frequency_hz, "duration_ms": selected.duration_ms})
                     require(result.get("active") is False, "Buzzer non arrêté")

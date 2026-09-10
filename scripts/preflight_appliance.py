@@ -1,6 +1,6 @@
 """Explicit real-hardware preflight. Stop osyn-ui.service before running.
 
-Emits two short buzzer tones and a 0.6 ms IR diagnostic unless disabled.
+Emits three short buzzer tones and a 0.6 ms IR diagnostic unless disabled.
 Never writes a card/token or transmits Sub-GHz. Prints PASS/FAIL/STIMULUS.
 """
 import argparse
