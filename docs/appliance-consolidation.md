@@ -1,11 +1,13 @@
 # Consolidation appliance : état de préparation
 
 Base inspectée : `8aa243d` après le sprint Outils / Pico 1.2.0 ; préparation
-Windows en `b2bfd31`. L’accès Pi a été rétabli le 10 septembre. La validation
-réelle a depuis révélé un blocage du pilote USB Linux ; son remplacement
-réversible par DWC2 attend une application privilégiée, décrite dans
-[usb-host-validation.md](usb-host-validation.md). Ne pas interpréter les
-résultats des fixtures comme une réparation matérielle.
+Windows en `b2bfd31`. L’accès Pi a été rétabli le 10 septembre. Après les
+blocages USB, l’utilisateur a appliqué le remplacement réversible par DWC2
+et redémarré le Pi. Le pilote actif et les échanges réels sont maintenant
+vérifiés, voir [usb-host-validation.md](usb-host-validation.md). Le CC1101
+reste en échec de lecture/écriture SPI ; la validation physique finale reste
+suspendue à ce diagnostic. Ne pas interpréter les résultats des fixtures
+comme une réparation matérielle.
 
 ## Connexion Pico et persistance
 
@@ -48,18 +50,24 @@ sont distinguées. Les détails de transport conservent opération, délai, nomb
 de paquets et cause système, sans enregistrer les clés ou les dumps. Les échecs
 du protocole historique ne sont plus perdus derrière l’échec du client externe.
 
-La cause précise de l’échec RFID signalé par l’utilisateur reste à établir sur
-le Pi. La session précédente avait observé un firmware Proxmark modifié de 2016
-et un client RRG incompatible ; le protocole historique avait répondu à la
-requête de version. Aucun firmware Proxmark n’a été changé.
+Le firmware Proxmark modifié de 2016 est incompatible avec le client RRG moderne
+installé. L’application utilise le protocole historique confirmé par handshake.
+Après passage à DWC2, les requêtes de version et de sélection HF réussissent
+sans erreur de transport ; la sélection retourne NO_CARD. Le client historique
+de référence confirme lui aussi l’absence de sélection de carte. La cause de
+l’échec avec la carte présentée par l’utilisateur reste donc à établir avec
+ce stimulus, sans confondre absence de carte sélectionnée et erreur USB.
+Aucun firmware Proxmark n’a été changé.
 
 Le diagnostic CC1101 conserve les lectures PARTNUM/VERSION avant et après une
 réinitialisation TI lorsque la première identité est invalide. Il exige des
 lectures stables, un état IDLE et un aller-retour de registre CHANNR, restauré
 ensuite. Une réponse nulle, une identité non prise en charge, une instabilité
 SPI ou une incohérence des registres restent des erreurs ; aucun RX/TX n’est
-activé par ce test. Il faut encore relever ces valeurs sur le CC1101 réel pour
-conclure à une cause logicielle ou matérielle.
+activé par ce test. Sur le module réel, PARTNUM=0 et VERSION=20 sont stables,
+mais CHANNR renvoie 239 après écriture de 85. Le même défaut persiste après
+réparation USB. Le brochage est confirmé par l’utilisateur ; une mesure de
+tension au module reste nécessaire pour poursuivre le diagnostic électrique.
 
 `system.get_health` expose les états des pilotes déjà initialisés : IRQ de
 réception, PWM IR, niveau de sortie, sonde et état radio. Les modules optionnels
@@ -96,6 +104,41 @@ La validation humaine finale n’est à demander qu’après réparation, préfl
 réel sans FAIL, tests Windows/Pi, contrôle graphique et synchronisation Git.
 
 ## État des vérifications de cette préparation
+
+### Après application DWC2 et redémarrage, 10 septembre
+
+- Le contrôleur USB utilise réellement `dwc2`. Pico, Proxmark et contrôleur
+  tactile sont énumérés. Aucun avertissement FSM NP, EPIPE ou EPROTO nouveau
+  pendant les contrôles. Les reconnexions Proxmark et deux alertes de
+  sous-tension présentes dans ce boot précèdent cette reprise ; un troisième
+  épisode de quatre secondes apparaît pendant les validations graphiques.
+  La tension s’est normalisée sans rupture du service ou des contrôles Pico.
+  Ne pas attribuer le défaut SPI à ces épisodes sans preuve.
+- Préflight `data/preflight-dwc2-20260910.json` : 11 PASS, deux FAIL CC1101
+  (identité/registres, puis écoute refusée), quatre stimuli physiques en attente.
+  Firmware 1.3.0 et sept capacités confirmés ; LED, deux tons, IR RX/TX,
+  iButton au repos, Proxmark, stockage et libération des transports passent.
+- Séquence supplémentaire : 30 pings Pico, dix probes Proxmark et dix commandes
+  HF sans erreur de transport. Trois contrôles CC1101 retournent le même échec
+  CHANNR. Sorties arrêtées, IRQ IR détachée, CS radio haut et leases libérés.
+- Client Proxmark historique de référence, commit `d1057e7`, exécuté avec
+  `hw version`, `hf 14a reader`, `hw fpgaoff`, `quit` : sortie 0 en 0,34 s,
+  version reçue, sélection HF sans carte. Il reste un outil de diagnostic ;
+  l’UI conserve le chemin natif historique déjà validé, limité à HF/Classic.
+- Politique de reconnexion normale rétablie avec identité mémorisée préservée.
+  Après démarrage de `osyn-ui.service`, job de connexion automatique SUCCEEDED
+  puis contrôle périodique SUCCEEDED, sans connexion manuelle. Son global ON
+  conservé après redémarrage ; firmware LED ON, buzzer inactif après les tons.
+- Suite Pi complète : 594 tests, 14 exclusions en environnement sans affichage.
+  Compilation de l’ensemble des sources réussie ; 17 tests graphiques réussis,
+  26 étapes de navigation et dix dialogues, aucun échec et plein écran confirmé.
+  La suite Windows inchangée reste au dernier résultat de 601 tests, deux
+  exclusions.
+- Accueil réel capturé en 1024×600 sans cadre. Service actif, NRestarts=0 ;
+  journaux système du service et log applicatif sans nouvelle erreur de
+  transport. Mesure de 30 s au repos : UI 4,3 % d’un cœur, RSS 31 668 Kio,
+  système 3,54 % sur l’ensemble des cœurs, 35,9 °C. Throttling `0x50000` :
+  historique présent, bits d’état courant nuls. Aucune sollicitation RF radio.
 
 ### Reprise sur le matériel, 10 septembre
 
