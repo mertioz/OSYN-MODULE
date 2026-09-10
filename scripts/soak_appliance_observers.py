@@ -102,7 +102,12 @@ def main(seconds, reset):
                 errors.append("IR did not resume")
             if reset and not reset_done:
                 errors.append("Reset test did not execute")
-            final = request("system.get_health")
+            final = None
+            for _ in range(10):
+                final = request("system.get_health")
+                if final is not None:
+                    break
+                time.sleep(0.2)
             if not final or final.get("modules", {}).get("infrared", {}).get("receiving") is not True:
                 errors.append("Final hardware RX state not confirmed")
             return {"status": "PASS" if not errors else "FAIL", "seconds": seconds, "errors": errors, "states": state,

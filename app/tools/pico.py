@@ -123,14 +123,18 @@ class PicoToolAdapter:
     def observe(self, kind):
         """One short queue drain. Firmware owns continuous RX between requests."""
         kind = ToolKind(kind)
-        device = self._require(kind, "passive_observers")
+        device = self._require(kind)
+        if "passive_observers" not in device.metadata.get("controller", {}).get("capabilities", ()):
+            raise ToolError("PASSIVE_FIRMWARE", "Le firmware Pico doit prendre en charge l’observation passive")
         with self.micro.transport_ownership.reserve(device.identifier, "passive-observers", PicoTransportMode.CONTROLLER):
             result = self._request(device, kind, "ir.observe" if kind is ToolKind.INFRARED else "subghz.observe")
         if kind is ToolKind.SUBGHZ and result.get("verified") is not True:
             raise ToolError("CC1101_UNVERIFIED", "La communication radio n’est pas validée")
-        self.micro.record_module_health(device.identifier, CAPABILITIES[kind],
-            {"status": "receiving" if result.get("receiving") else "paused", "receiving": result.get("receiving"),
-             "verified": result.get("verified", True), "dropped": result.get("dropped", 0)})
+        health = {"status": "receiving" if result.get("receiving") else "paused", "receiving": result.get("receiving"),
+                  "dropped": result.get("dropped", 0)}
+        if kind is ToolKind.SUBGHZ:
+            health["verified"] = True
+        self.micro.record_module_health(device.identifier, CAPABILITIES[kind], health)
         return result
 
     def stop_observers(self):

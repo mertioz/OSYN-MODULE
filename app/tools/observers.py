@@ -146,13 +146,18 @@ class ObserverService:
                 # Storage/ownership errors are surfaced, not printed in a loop.
                 for name in self.backends:
                     self._set(name, state="UNAVAILABLE", message=str(error)[:180])
+                self._stop.wait(5)
             self._stop.wait(0.5)
 
     def close(self):
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=12)
-        self.buffer.flush(force=True)
+        try:
+            self.buffer.flush(force=True)
+        except Exception:
+            import logging
+            logging.getLogger("osyn.observers").warning("Derniers agrégats non enregistrés · stockage indisponible")
         try:
             with self.runtime.jobs_manager.background_resources("passive-observers", ("pico", "usb")) as acquired:
                 if acquired:
