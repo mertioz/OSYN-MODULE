@@ -86,6 +86,12 @@ class ObserverService:
             self._thread = threading.Thread(target=self._run, name="osyn-passive", daemon=True)
             self._thread.start()
 
+    def link_ready(self):
+        """A new successful handshake wakes IR once, without speeding RF retries."""
+        if "infrared" in self._next:
+            self._next["infrared"] = 0
+            self._failures["infrared"] = 0
+
     def _set(self, name, **state):
         with self._lock:
             changed = self._state.get(name) != state

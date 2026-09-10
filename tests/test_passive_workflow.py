@@ -310,6 +310,13 @@ class ObserverLifecycleTests(unittest.TestCase):
         self.assertEqual(self.service.snapshot()["infrared"]["state"], "RUNNING")
         self.assertEqual(self.runtime.jobs_manager.list(), [])
 
+    def test_successful_link_wakes_ir_without_resetting_failed_radio_backoff(self):
+        self.service._next = {"infrared": 60, "subghz": 60}
+        self.service.link_ready()
+        self.service.tick()
+        self.poll.assert_called_once()
+        self.radio.assert_not_called()
+
     def test_repeat_aggregation_reduces_storage_writes(self):
         sink = Mock()
         buffer = ObservationBuffer(sink, clock=lambda: self.now[0])

@@ -109,6 +109,10 @@ def launch_ui(
         enabled=appliance and not (simulation or config.runtime.simulation_enabled),
         paused=lambda: pico_reconnect.snapshot()["paused"], on_observation=tools_service.live_observation)
     tools_service.observers = observers
+    def on_pico_connected(identifier, handshake):
+        pico_reconnect.remember(identifier, handshake)
+        observers.link_ready()
+    microcontrol_service.on_connected = on_pico_connected
     observers.start()
     usb_service.start()
     pico_reconnect.start()
