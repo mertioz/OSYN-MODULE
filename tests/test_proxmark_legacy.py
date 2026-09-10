@@ -16,6 +16,31 @@ def packet(command=0xff, args=(0, 0, 0), payload=b""):
 
 
 class LegacyTests(unittest.TestCase):
+    def test_cleanup_drains_off_notification_before_sending_version(self):
+        transport=Mock()
+        queued=bytearray()
+        first,second=b"Prox/RFID mark3 RFID instrument",b"os: fixture 2016-11-14"
+        def write(data):
+            command=struct.unpack("<Q",data[:8])[0]
+            if command==0x500:
+                queued.extend(packet(0))
+            else:
+                self.assertEqual(queued,b"")
+                queued.extend(packet(0x100,(len(first),0,0),first)+packet(0x100,(len(second),0,0),second)+packet())
+            return len(data)
+        def read(size):
+            result=bytes(queued[:size]);del queued[:size];return result
+        transport.write.side_effect=write;transport.read.side_effect=read
+        transport.settle_input.side_effect=lambda *args,**kwargs:queued.clear()
+        LegacyProxmarkClient(lambda device:transport).field_off(self.device)
+        self.assertEqual(transport.settle_input.call_count,2)
+        transport.close.assert_called_once()
+
+    def test_zero_notification_is_not_accepted_as_a_memory_response(self):
+        client,transport=self.client(packet(0))
+        with self.assertRaises(ToolError) as caught:client.read_block(self.device,self.context,1,"a","FFFFFFFFFFFF")
+        self.assertEqual(caught.exception.code,"PROXMARK_PROTOCOL")
+
     def test_field_off_waits_for_version_on_the_same_connection_before_close(self):
         first,second=b"Prox/RFID mark3 RFID instrument",b"os: fixture 2016-11-14"
         client,transport=self.client(packet(0x100,(len(first),0,0),first)+packet(0x100,(len(second),0,0),second)+packet())

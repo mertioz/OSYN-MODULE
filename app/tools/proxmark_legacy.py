@@ -20,7 +20,7 @@ PACKET_SIZE = 544
 
 class LegacyProxmarkClient:
     def __init__(self, transport_factory=None, *, monotonic=time.monotonic, device_resolver=None):
-        self.transport_factory = transport_factory or (lambda device: SerialTransport(device.endpoints["serial"][0], timeout=0.1))
+        self.transport_factory = transport_factory or (lambda device: SerialTransport(device.endpoints["serial"][0], timeout=0.5))
         self.monotonic = monotonic
         self.device_resolver = device_resolver
 
@@ -43,7 +43,12 @@ class LegacyProxmarkClient:
             transport.open()
             settle = getattr(transport, "settle_input", None)
             if settle:
-                settle(context)
+                # Legacy FPGA_OFF blocks firmware for 200 ms and this device
+                # emits a zero command notification. Quiesce it before probing.
+                if command == 0x0107:
+                    settle(context, quiet=0.25, maximum=0.8)
+                else:
+                    settle(context)
             else:
                 reset = getattr(transport, "discard_input", None)
                 if reset:
@@ -53,7 +58,9 @@ class LegacyProxmarkClient:
                     raise ToolError("UNSUPPORTED", "L’arrêt du champ requiert une vérification de version.")
                 if transport.write(HEADER.pack(0x0500, 0, 0, 0) + bytes(512)) != PACKET_SIZE:
                     raise ToolError("PROXMARK_IO", "Commande d’arrêt incomplète")
-                time.sleep(0.05)
+                time.sleep(0.25)
+                if settle:
+                    settle(context)
             if transport.write(request) != PACKET_SIZE:
                 raise ToolError("PROXMARK_IO", "Requête Proxmark incomplète")
             while packets < 16 and self.monotonic() < deadline:

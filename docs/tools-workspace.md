@@ -67,6 +67,15 @@ démodulateurs LF, sans modifier le firmware. Les commandes constantes passent
 par argv et un fichier privé temporaire ; sorties limitées à 64 Kio, délai de
 20 s, arrêt du champ et fermeture. Le même lease USB protège HF et LF.
 
+Le passage entre client LF et protocole natif tient compte du firmware observé :
+FPGA_OFF impose 200 ms et ce Proxmark émet une notification de commande nulle.
+Le nettoyage attend 250 ms, consomme cette notification, puis demande une
+version sur la même connexion avant fermeture. Les probes attendent aussi
+un intervalle calme de 250 ms (synchronisation bornée à 800 ms). Une commande
+nulle reste une erreur dans une réponse de lecture mémoire ; elle n’est pas
+acceptée comme un bloc vide. Ce comportement a été isolé sur le matériel,
+sans attribuer cette désynchronisation au pilote DWC2.
+
 `lf search` identifie automatiquement les familles ; OSYN interprète les
 résultats confirmés EM410x, HID Prox et Indala. Les autres formats sont annoncés
 non pris en charge, sans inventer d’identifiant ou de secteurs. Une action
@@ -111,7 +120,7 @@ roulants/stateful ou authentifiés ne sont pas proposés comme clones réutilisa
 L’émission exige aussi une communication CC1101 vérifiée, la politique TX activée,
 une confirmation, au plus 100 ms et dix secondes entre envois. TX reste désactivé
 par défaut. Le défaut SPI réel CHANNR attendu 85/observé 239 reste visible et
-bloque la radio ; ce sprint ne change ni le GPIO ni l’alimentation.
+bloque la radio (la dernière reprise après reset a lu 0, également invalide) ; ce sprint ne change ni le GPIO ni l’alimentation.
 
 ## Plan d’écriture commun
 
