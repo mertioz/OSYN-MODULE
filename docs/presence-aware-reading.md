@@ -54,3 +54,24 @@ retour du même UID, substitution, changement de capacité, annulation, délais,
 reprise depuis une capture sérialisée et analyse/export hors ligne. Les tests
 graphiques vérifient les libellés, l’absence d’authentification à l’ouverture et
 l’état de retrait à 1024 × 600 sans barre de défilement visible.
+
+Validation du 10 septembre 2026, correctif `a7ea813` :
+
+- Windows : 711 tests, PASS, deux tests propres à Linux ignorés ; compilation
+  et contrôle du diff PASS. Parcours graphique 1024 × 600 : 53 étapes, zéro erreur.
+- Pi armv7l / Python 3.13, affichage réel : 711 tests PASS en 115,00 s.
+  Un premier passage avait cinq échecs de visibilité/focus ; ils sont passés
+  séparément, puis la suite entière est passée sans changement du code.
+- Pi plein écran : 53 étapes, zéro erreur, 34,92 s ; captures visuelles vérifiées.
+- Proxmark historique réel, carte absente : 46 sélections, zéro tentative
+  d’authentification et zéro écriture ; état « retirée » après 31,62 s, ressources
+  libérées. Les compteurs restent à zéro pendant ouverture/analyse/export hors
+  ligne d’un dump de test complet. Bibliothèque de test temporaire uniquement.
+- Service utilisateur actif, zéro redémarrage inattendu ; accueil visible en
+  1024 × 600 et observateur IR actif vérifiés dans la vraie interface.
+
+Le retrait physique en cours de dictionnaire et la remise d’une carte sont
+validés par les fakes, pas par une manipulation physique distante. La dernière
+vérification manuelle consiste à retirer puis replacer la carte pendant une
+lecture, puis à présenter une autre carte : seules les données de la cible
+d’origine doivent continuer à être complétées.
