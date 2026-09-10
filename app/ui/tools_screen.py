@@ -100,7 +100,7 @@ class ToolsScreen(ttk.Frame):
         comparison = data.get("comparison")
         if comparison is not None and data.get("comparison_revision", 0) != self._comparison_revision:
             self._comparison_revision = data.get("comparison_revision", 0)
-            DetailsDialog.show(self, "Comparer les captures", "Comparaison des données enregistrées",
+            DetailsDialog.show(self._dialog_parent(), "Comparer les captures", "Comparaison des données enregistrées",
                                (("Résultats", tuple((key.replace("_", " "), value) for key, value in comparison.items())),))
 
     def _button(self, parent, text, command, *, accent=False, supported=True):
@@ -109,6 +109,9 @@ class ToolsScreen(ttk.Frame):
         if not supported or self.actions is None:
             button.state(("disabled",))
         return button
+
+    def _dialog_parent(self):
+        return self.grab_current() or self._popup or self
 
     def _render_body(self):
         position = self._scroll.canvas.yview()[0] if getattr(self, "_rendered_view", None) == self._view else 0
@@ -199,22 +202,22 @@ class ToolsScreen(ttk.Frame):
                 self._button(card,"Supprimer",lambda identifier=row["id"]: self._delete_dictionary(identifier)).grid(row=0,column=2)
 
     def _add_dictionary(self, imported):
-        path=filedialog.askopenfilename(parent=self,title="Dictionnaire MIFARE",filetypes=(("Clés","*.dic *.txt"),)) if imported else None
+        path=filedialog.askopenfilename(parent=self._dialog_parent(),title="Dictionnaire MIFARE",filetypes=(("Clés","*.dic *.txt"),)) if imported else None
         if imported and not path:
             return
-        text=None if imported else TouchInputDialog.ask(self,"Clés MIFARE",secret=True,max_length=4096,prompt="12 chiffres hexadécimaux par clé, séparés par des espaces. Maximum 32 clés.")
+        text=None if imported else TouchInputDialog.ask(self._dialog_parent(),"Clés MIFARE",secret=True,max_length=4096,prompt="12 chiffres hexadécimaux par clé, séparés par des espaces. Maximum 32 clés.")
         if not imported and text is None:
             return
-        name=TouchInputDialog.ask(self,"Nom du dictionnaire",max_length=80)
+        name=TouchInputDialog.ask(self._dialog_parent(),"Nom du dictionnaire",max_length=80)
         if name:
             self._call(lambda: self.actions.dictionary_add(name,text=text,path=path))
 
     def _delete_dictionary(self, identifier):
-        if messagebox.askyesno("Supprimer le dictionnaire ?","Les captures enregistrées seront conservées.",parent=self):
+        if messagebox.askyesno("Supprimer le dictionnaire ?","Les captures enregistrées seront conservées.",parent=self._dialog_parent()):
             self._call(lambda: self.actions.dictionary_delete(identifier))
 
     def _prepare_restore(self):
-        if messagebox.askokcancel("Présenter la cible", "Placez votre cible compatible sur le lecteur. OSYN va lire ses informations et préparer les changements, avant toute écriture.",parent=self):
+        if messagebox.askokcancel("Présenter la cible", "Placez votre cible compatible sur le lecteur. OSYN va lire ses informations et préparer les changements, avant toute écriture.",parent=self._dialog_parent()):
             self._call(lambda: self.actions.prepare_restore(self._capture().kind))
 
     def _render_restore(self, capture):
@@ -228,8 +231,8 @@ class ToolsScreen(ttk.Frame):
             label={"VERIFIED":"Vérifié", "PARTIAL":"Partiel", "FAILED":"Échec"}.get(result.get("state"),"Non vérifié")
             ttk.Label(self._body,text=f"Restauration : {label} · {len(result.get('verified',()))}/{result.get('planned',0)} zones vérifiées",style="Body.TLabel",wraplength=800).grid(row=3,column=0,sticky="w",pady=10)
 
-    def _confirm_restore(self, plan):
-        if confirm_restore(self,plan):
+    def _confirm_restore(self._dialog_parent(), plan):
+        if confirm_restore(self._dialog_parent(),plan):
             self._call(lambda: self.actions.execute_restore(plan["id"],confirmed=True))
 
     def _change_band(self):
@@ -282,7 +285,7 @@ class ToolsScreen(ttk.Frame):
     def _save(self):
         capture = self._capture()
         if capture:
-            title = TouchInputDialog.ask(self, "Nom de la capture", initial=capture.title, max_length=100)
+            title = TouchInputDialog.ask(self._dialog_parent(), "Nom de la capture", initial=capture.title, max_length=100)
             if title is not None:
                 self._call(lambda: self.actions.save(self._capture().kind, title, capture.notes))
 
@@ -290,7 +293,7 @@ class ToolsScreen(ttk.Frame):
         capture = self._capture()
         if capture:
             def credentials():
-                DetailsDialog.show(self,"Clés récupérées","Données sensibles associées à cette capture",
+                DetailsDialog.show(self._dialog_parent(),"Clés récupérées","Données sensibles associées à cette capture",
                     tuple(("Secteur "+sector,tuple(("Clé "+slot.upper(),key) for slot,key in pair.items())) for sector,pair in capture.decoded["credentials"].items()))
             actions = []
             if capture.decoded.get("credentials"):
@@ -305,12 +308,12 @@ class ToolsScreen(ttk.Frame):
                 actions.append(("Lire mémoire T55xx…", lambda: self._call(self.actions.read_lf_memory)))
             if capture.kind is ToolKind.IBUTTON and capture.decoded.get("memory_supported"):
                 actions.append(("Lire la mémoire", lambda: self._call(self.actions.read_memory)))
-            DetailsDialog.show(self, capture.title, "Données et analyse", capture_sections(capture), actions=tuple(actions))
+            DetailsDialog.show(self._dialog_parent(), capture.title, "Données et analyse", capture_sections(capture), actions=tuple(actions))
 
     def _notes(self):
         capture = self._capture()
         if capture:
-            notes = TouchInputDialog.ask(self, "Notes de la capture", initial=capture.notes, max_length=2000, allow_empty=True,
+            notes = TouchInputDialog.ask(self._dialog_parent(), "Notes de la capture", initial=capture.notes, max_length=2000, allow_empty=True,
                                          prompt="Ces notes seront enregistrées dans la bibliothèque.")
             if notes is not None:
                 self._call(lambda: self.actions.save(self._capture().kind, capture.title, notes))
@@ -318,7 +321,7 @@ class ToolsScreen(ttk.Frame):
     def _hardware_details(self):
         status = self._data.get("statuses", {}).get(self._view, {})
         rows = tuple(status.get("diagnostics", {}).items())
-        DetailsDialog.show(self, definition(self._view).title, status.get("message", "Matériel indisponible"),
+        DetailsDialog.show(self._dialog_parent(), definition(self._view).title, status.get("message", "Matériel indisponible"),
                            (("Matériel", rows or (("État", "Aucune mesure"),)),
                             ("Fonctions", (("Lecture", status.get("available", False)), ("Envoi", status.get("can_transmit", False)),
                                            ("Restauration", "Exige une cible compatible et un plan confirmé" if status.get("can_restore") else "Pilote compatible indisponible")))))
@@ -340,18 +343,18 @@ class ToolsScreen(ttk.Frame):
                 "preserved": ("Capture enregistrée",), "changes": [], "unchanged": 0, "skipped": [],
                 "action_summary": f"Un seul envoi · {len(capture.raw['pulses_us'])} impulsions · {sum(capture.raw['pulses_us'])/1000:.1f} ms"}
         digest = fingerprint(capture)
-        if confirm_restore(self, plan, heading="Envoyer cette capture", accept_label="Confirmer l’envoi"):
+        if confirm_restore(self._dialog_parent(), plan, heading="Envoyer cette capture", accept_label="Confirmer l’envoi"):
             self._call(lambda: self.actions.transmit(capture.kind, confirmed=True,
                        expected_capture_id=capture.identifier, expected_digest=digest))
 
     def _read_classic(self, custom):
-        path = filedialog.askopenfilename(parent=self, title="Liste de clés MIFARE", filetypes=(("Liste de clés", "*.dic *.txt"),)) if custom else None
+        path = filedialog.askopenfilename(parent=self._dialog_parent(), title="Liste de clés MIFARE", filetypes=(("Liste de clés", "*.dic *.txt"),)) if custom else None
         if custom and not path:
             return
         self._call(lambda: self.actions.read_classic(key_file=path, authorized=True))
 
     def _import(self):
-        path = filedialog.askopenfilename(parent=self, title="Importer une capture", filetypes=(("Captures", "*.osyn *.json *.bin *.eml"),))
+        path = filedialog.askopenfilename(parent=self._dialog_parent(), title="Importer une capture", filetypes=(("Captures", "*.osyn *.json *.bin *.eml"),))
         if path:
             self._call(lambda: self.actions.import_file(path))
 
@@ -366,7 +369,7 @@ class ToolsScreen(ttk.Frame):
         formats = (("Capture OSYN", "*.osyn"),)
         if capture and capture.kind is ToolKind.RFID and "blocks" in capture.raw and capture.state.value == "COMPLETE":
             formats += (("Dump complet MIFARE", "*.bin"), ("Dump texte MIFARE", "*.eml"))
-        path = filedialog.asksaveasfilename(parent=self, title="Exporter la capture", defaultextension=".osyn", confirmoverwrite=False,
+        path = filedialog.asksaveasfilename(parent=self._dialog_parent(), title="Exporter la capture", defaultextension=".osyn", confirmoverwrite=False,
                                           filetypes=formats, initialfile=title + ".osyn")
         if path:
             # The service uses exclusive creation. File existence is checked by

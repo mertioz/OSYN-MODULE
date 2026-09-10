@@ -860,6 +860,18 @@ def _character(label: str, value: str | None = None, *, weight: int = 1) -> Virt
 
 
 def _fit_dialog(dialog: tk.Toplevel, width: int, height: int) -> None:
+    parent_dialog = dialog.master.winfo_toplevel() if dialog.master is not None else None
+    if isinstance(parent_dialog, tk.Toplevel):
+        if parent_dialog.attributes("-topmost"):
+            dialog.attributes("-topmost", True)
+        def restore_parent(event):
+            if event.widget is dialog:
+                try:
+                    if parent_dialog.winfo_exists():
+                        parent_dialog.grab_set()
+                except tk.TclError:
+                    pass
+        dialog.bind("<Destroy>", restore_parent, add="+")
     owner = dialog.master
     while owner is not None and not isinstance(owner, tk.Tk):
         owner = getattr(owner, "master", None)

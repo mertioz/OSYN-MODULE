@@ -103,6 +103,20 @@ class PassiveUITests(unittest.TestCase):
         self.assertFalse(any(isinstance(w, tk.Toplevel) for w in self.widgets(screen)))
         screen.actions.transmit.assert_not_called()
 
+    def test_nested_details_stay_above_popup_and_restore_its_grab(self):
+        screen = self.screen()
+        popup = self.open(screen, card())
+        def close_details():
+            children = [w for w in popup.winfo_children() if isinstance(w, tk.Toplevel)]
+            self.assertEqual(len(children), 1)
+            details = children[0]
+            self.assertTrue(details.attributes("-topmost"))
+            details.destroy()
+        self.root.after(150, close_details)
+        screen._details()
+        self.assertIs(screen.grab_current(), popup)
+        popup.close()
+
     def test_python_beginner_controls_empty_editor_and_advanced_reachable(self):
         from app.configuration import PythonRunnerSettings
         from app.python_runner.runner import PythonRunner
