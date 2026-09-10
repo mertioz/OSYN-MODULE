@@ -83,8 +83,15 @@ class ToolsScreen(ttk.Frame):
                     self._detail_kind = kind
                     open_capture = Capture.from_dict(capture)
         self._data = data
-        key = (self._view, data.get("recent"), data.get("library"), data.get("library_offset"),
-               data.get("dictionaries"), data.get("dictionary_selected"), data.get("statuses"), data.get("observers"))
+        if self._view == "home":
+            key = ("home",)
+        elif self._view == "library":
+            key = (self._view, data.get("library"), data.get("library_offset"))
+        elif self._view == "dictionaries":
+            key = (self._view, data.get("dictionaries"), data.get("dictionary_selected"))
+        else:
+            key = (self._view, data.get("recent", {}).get(self._view),
+                   data.get("statuses", {}).get(self._view), data.get("observers", {}).get(self._view))
         if key != self._key:
             self._key = key
             self._render_body()

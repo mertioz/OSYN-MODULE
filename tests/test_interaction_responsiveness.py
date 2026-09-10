@@ -260,6 +260,16 @@ class KeyboardInteractionTests(unittest.TestCase):
         self.key("b", native=True)
         self.assertEqual(self.screen._editor.get("1.0", "end-1c"), "ab")
 
+    def test_ir_updates_do_not_recreate_the_rfid_scan_button(self):
+        from app.ui.tools_screen import ToolsScreen
+        screen = ToolsScreen(self.root, Mock())
+        screen.select("rfid")
+        data = {"statuses": {"rfid": {"available": True}}, "recent": {"rfid": [], "infrared": []}}
+        screen.render(SimpleNamespace(tools=data))
+        original = screen._body.winfo_children()[0]
+        screen.render(SimpleNamespace(tools={**data, "recent": {"rfid": [], "infrared": [{"id": "signal"}]}}))
+        self.assertIs(screen._body.winfo_children()[0], original)
+
 
 class KeyboardSoundBoundsTests(unittest.TestCase):
     def test_keyboard_is_deeper_shorter_and_has_no_backlog(self):
