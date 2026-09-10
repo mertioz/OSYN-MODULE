@@ -1,5 +1,7 @@
 import io
 import unittest
+import ast
+from pathlib import Path
 
 from app.protocols.pico_commands import PICO_V1_CAPABILITIES, PICO_V1_COMMANDS
 from app.protocols.pico_v1 import (
@@ -63,6 +65,13 @@ class FakeHardware:
 
 
 class PicoFirmwareProtocolTests(unittest.TestCase):
+    def test_firmware_avoids_dict_unpacking_unsupported_by_target_micropython(self):
+        root = Path(__file__).resolve().parents[1] / "firmware/pico_controller"
+        for path in root.rglob("*.py"):
+            with self.subTest(path=path.name):
+                tree = ast.parse(path.read_text(encoding="utf-8"))
+                self.assertFalse(any(isinstance(node, ast.Dict) and None in node.keys for node in ast.walk(tree)))
+
     def setUp(self):
         self.hardware = FakeHardware()
         self.server = ControllerServer(PicoController(self.hardware))

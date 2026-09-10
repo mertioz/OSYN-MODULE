@@ -83,12 +83,15 @@ def success_response(request, payload=None):
 
 
 def error_response(request_id, command, code, message, details=None):
+    error = {"code": str(code), "message": str(message)}
+    if details is not None:
+        error["details"] = details
     return _response(
         _safe_text(request_id, "invalid"),
         _safe_text(command, "protocol.error"),
         False,
         {},
-        {"code": str(code), "message": str(message), **({"details": details} if details is not None else {})},
+        error,
     )
 
 

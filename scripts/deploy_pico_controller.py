@@ -32,6 +32,16 @@ class FirmwareFilesystem(MpremoteFilesystem):
     The appliance's normal Files adapter is untouched. Size and CRC guard the
     backup; deployment additionally compares every byte with the local source.
     """
+    def verify_syntax(self, device, remote_path):
+        marker = self._success_marker("COMPILE")
+        code = (f"f=open({remote_path!r})\ns=f.read()\nf.close()\n"
+                f"compile(s,{remote_path!r},'exec')\nprint('{marker}')")
+        result = self._run_mpremote(self._command(device, "exec", code), None,
+                                    evidence=lambda value: marker in value.stdout)
+        if marker not in result.stdout or "Traceback" in result.stdout:
+            raise DeviceOperationError("FIRMWARE_SYNTAX", "Le Pico ne peut pas compiler " + remote_path,
+                                       details={"output": result.stdout[-600:]})
+
     def download(self, device, remote_path, local_path, context=None):
         if local_path.exists() or not local_path.parent.is_dir():
             raise DeviceOperationError("LOCAL_TARGET_INVALID", "destination de sauvegarde non disponible")
@@ -116,6 +126,9 @@ def deploy(device, adapter, backup_root, *, source=SOURCE, apply=False):
         transfer(adapter, "download", device, remote, reread)
         if file.read_bytes() != reread.read_bytes():
             raise RuntimeError(f"Vérification firmware échouée : {relative}; sauvegarde : {backup_root}")
+        syntax_check = getattr(adapter, "verify_syntax", None)
+        if syntax_check is not None:
+            syntax_check(device, remote)
     return {**plan, "applied": True, "verified_files": len(managed)}
 
 
