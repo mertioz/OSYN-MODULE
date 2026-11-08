@@ -407,30 +407,22 @@ class MicrocontrolScreen(ttk.Frame):
 
 class MoreScreen(ttk.Frame):
     def __init__(self, parent, navigate: Callable[[str], None]) -> None:
-        super().__init__(parent, style="Root.TFrame", padding=(28, 22))
-        self.columnconfigure((0, 1, 2), weight=1, uniform="more")
+        super().__init__(parent, style="Root.TFrame")
+        self.columnconfigure(0, weight=1)
         self.rowconfigure(0, weight=1)
+        menu = ttk.Frame(self, style="Root.TFrame", padding=(0, 0, 0, 36))
+        menu.grid(row=0, column=0)
+        menu.columnconfigure(0, minsize=460)
         items = (
-            ("USB", "Connexions, fichiers et console série.", "usb"),
-            ("Contrôleur Pico", "Connexion du Pico, tests et son tactile.", "microcontrol"),
-            ("Réglages", "Apparence, horloge et son tactile.", "settings"),
+            ("Réglages", "settings"),
+            ("USB", "usb"),
+            ("Contrôleur Pico", "microcontrol"),
         )
-        for index, (title, text, target) in enumerate(items):
-            card = Card(self, padding=(22, 20))
-            card.grid(row=0, column=index, sticky="nsew", padx=6)
-            card.columnconfigure(0, weight=1)
-            ttk.Label(card, text=title, style="CardTitle.TLabel", font=("TkDefaultFont", 17, "bold")).grid(
-                row=0, column=0, sticky="w"
-            )
-            ttk.Label(card, text=text, style="Body.TLabel", wraplength=230).grid(
-                row=1, column=0, sticky="w", pady=(10, 18)
-            )
+        for index, (title, target) in enumerate(items):
             ttk.Button(
-                card,
-                text="Ouvrir",
-                style="Accent.TButton",
+                menu, text=title, style="Launcher.TButton", padding=(24, 18),
                 command=lambda value=target: navigate(value),
-            ).grid(row=2, column=0, sticky="ew")
+            ).grid(row=index, column=0, sticky="ew", pady=(0, 12))
 
     def render(self, _snapshot: UISnapshot) -> None:
         return

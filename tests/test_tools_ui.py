@@ -60,16 +60,6 @@ class ToolsWidgetTests(unittest.TestCase):
                     self.assertEqual(choose.call_args.kwargs["filetypes"],(("Capture OSYN","*.osyn"),))
         actions.export.assert_not_called()
 
-    def test_home_footer_uses_tools_instead_of_obsolete_devices_category(self):
-        from app.ui.appliance_screens import HomeScreen
-        from app.ui.preferences import UISettings
-        screen = HomeScreen(self.root, UISettings())
-        screen.pack(fill="both", expand=True)
-        self.root.update()
-        labels = [screen.canvas.itemcget(item, "text") for item in screen.canvas.find_all() if screen.canvas.type(item) == "text"]
-        self.assertTrue(any("OUTILS" in text for text in labels))
-        self.assertFalse(any("APPAREILS" in text for text in labels))
-
     def test_unsupported_lf_mode_does_not_trap_the_user_after_probe(self):
         screen = ToolsScreen(self.root, Mock())
         screen._view = "rfid"

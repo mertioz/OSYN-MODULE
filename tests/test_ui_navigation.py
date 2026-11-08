@@ -7,7 +7,7 @@ class NavigationTests(unittest.TestCase):
     def test_home_is_default_screen(self):
         self.assertIs(NavigationState().current, ScreenId.HOME)
 
-    def test_dock_prioritizes_five_touch_destinations(self):
+    def test_primary_menu_keeps_five_destinations(self):
         self.assertEqual(
             [(item.screen, item.label) for item in NAVIGATION_ITEMS],
             [

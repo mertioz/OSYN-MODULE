@@ -3,7 +3,7 @@ from __future__ import annotations
 import tkinter as tk
 from tkinter import Tk, ttk
 
-from app.ui.design import all_status_visuals, theme_palette
+from app.ui.design import RED, RED_DARK, all_status_visuals, theme_palette
 from app.ui.rounded import install_rounded_button_style, install_rounded_frame_style
 
 
@@ -58,21 +58,22 @@ def configure_osyn_theme(root: Tk, theme_id: str = "osyn") -> ttk.Style:
         "ScreenTitle.TLabel", background=palette.background, foreground=palette.text,
         font=(family, 18, "bold"),
     )
+    style.configure("LauncherTitle.TLabel", font=(family, 34, "bold"))
     style.configure(
         "ScreenMeta.TLabel", background=palette.background, foreground=palette.muted,
         font=(family, 9),
     )
     style.configure(
         "HeaderTime.TLabel", background=palette.background, foreground=palette.text,
-        font=(family, 16, "bold"),
+        font=(family, 12, "bold"),
     )
     style.configure(
         "HeaderDate.TLabel", background=palette.background, foreground=palette.muted,
         font=(family, 9),
     )
     style.configure(
-        "HeaderBattery.TLabel", background=palette.surface_alt,
-        foreground=palette.text_soft, font=(family, 9, "bold"), padding=(10, 6),
+        "HeaderBattery.TLabel", background=palette.background,
+        foreground=palette.muted, font=(family, 10),
     )
     style.configure(
         "SectionTitle.TLabel", background=palette.background, foreground=palette.text,
@@ -125,7 +126,7 @@ def configure_osyn_theme(root: Tk, theme_id: str = "osyn") -> ttk.Style:
     )
     _button_style(
         style, "Home.TButton", palette.background, palette.text,
-        palette.background, palette.accent, (0, 4), (family, 18, "bold"),
+        palette.surface, palette.accent, (12, 10), (family, 14, "bold"),
     )
     _button_style(
         style, "Nav.TButton", palette.header, palette.muted,
@@ -135,14 +136,14 @@ def configure_osyn_theme(root: Tk, theme_id: str = "osyn") -> ttk.Style:
         style, "Active.Nav.TButton", palette.accent_dark, palette.accent,
         palette.accent_dark, palette.accent, (14, 13), (family, 10, "bold"), anchor="w",
     )
-    _button_style(
-        style, "Dock.TButton", palette.surface, palette.muted,
-        palette.surface_alt, palette.text, (8, 11), (family, 9, "bold"),
-    )
-    _button_style(
-        style, "Active.Dock.TButton", palette.accent_dark, palette.accent,
-        palette.accent_dark, palette.accent, (8, 11), (family, 9, "bold"),
-    )
+    _button_style(style, "Launcher.TButton", palette.surface, palette.text,
+                  palette.surface_alt, palette.text, (24, 12), (family, 16, "bold"), anchor="w")
+    _button_style(style, "Primary.Launcher.TButton", palette.accent_dark, palette.accent,
+                  palette.surface_alt, palette.accent, (24, 12), (family, 16, "bold"), anchor="w")
+    _button_style(style, "Quiet.TButton", palette.background, palette.text_soft,
+                  palette.surface, palette.text, (15, 11), (family, 10))
+    _button_style(style, "Danger.TButton", RED_DARK, RED,
+                  RED, palette.background, (16, 9), (family, 10, "bold"))
     _button_style(
         style, "Accent.TButton", palette.accent, palette.background,
         palette.text_soft, palette.background, (16, 6), (family, 9, "bold"),
@@ -170,11 +171,13 @@ def configure_osyn_theme(root: Tk, theme_id: str = "osyn") -> ttk.Style:
     )
     rounded_styles = {
         "TButton": (palette.surface_alt, palette.accent_dark, palette.accent_dark),
-        "Home.TButton": (palette.background, palette.background, palette.background),
+        "Home.TButton": (palette.background, palette.surface, palette.surface_alt),
         "Nav.TButton": (palette.header, palette.surface_alt, palette.accent_dark),
         "Active.Nav.TButton": (palette.accent_dark, palette.accent_dark, palette.accent_dark),
-        "Dock.TButton": (palette.surface, palette.surface_alt, palette.accent_dark),
-        "Active.Dock.TButton": (palette.accent_dark, palette.accent_dark, palette.accent_dark),
+        "Launcher.TButton": (palette.surface, palette.surface_alt, palette.accent_dark),
+        "Primary.Launcher.TButton": (palette.accent_dark, palette.surface_alt, palette.accent_dark),
+        "Quiet.TButton": (palette.background, palette.surface, palette.surface_alt),
+        "Danger.TButton": (RED_DARK, RED, RED),
         "Accent.TButton": (palette.accent, palette.text_soft, palette.text_soft),
         "Touch.TButton": (palette.surface_alt, palette.accent_dark, palette.accent_dark),
         "Keyboard.TButton": (palette.surface_alt, palette.accent_dark, palette.accent_dark),
@@ -191,7 +194,7 @@ def configure_osyn_theme(root: Tk, theme_id: str = "osyn") -> ttk.Style:
             active=active,
             pressed=pressed,
             disabled=palette.header,
-            border=palette.border,
+            border=palette.background if style_name == "Home.TButton" else palette.border,
             focus_border=palette.accent,
             radius=10,
         )

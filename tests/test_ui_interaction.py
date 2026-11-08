@@ -12,7 +12,7 @@ from app.ui.navigation import ScreenId
 from app.ui.preferences import UISettings, UISettingsStore, normalize_settings
 from app.ui.sound import TouchFeedbackBindings
 from app.ui.viewmodels import build_ui_snapshot
-from app.ui.window import OSYNWindow, SCREEN_DESCRIPTIONS
+from app.ui.window import OSYNWindow, SCREEN_TITLES
 from app.ui.device_screens import MicrocontrolScreen
 from app.ui.appliance_screens import SettingsScreen
 from tests.test_ui_viewmodels import sample_payloads
@@ -136,7 +136,7 @@ class ApplianceInteractionTests(unittest.TestCase):
             window._select_screen(screen)
             window.root.update()
             self.assertTrue(window._screens[screen].winfo_viewable())
-            self.assertEqual(window._system_state_label.cget('text'), SCREEN_DESCRIPTIONS[screen])
+            self.assertEqual(window._title_label.cget('text'), '' if screen is ScreenId.HOME else SCREEN_TITLES[screen])
         window._toast_queue.push_device_event('device.connected', {'device_id': 'test', 'name': 'Test'})
         window._toast_overlay.update()
         window.root.update()

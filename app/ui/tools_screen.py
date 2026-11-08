@@ -41,7 +41,7 @@ class ToolsScreen(ttk.Frame):
         bar.columnconfigure(1, weight=1)
         self._back = ttk.Button(bar, text="‹ Outils", style="Touch.TButton", command=lambda: self.select("home"))
         self._back.grid(row=0, column=0, padx=(0, 10))
-        self._message = ttk.Label(bar, text="Choisissez ce que vous voulez lire.", style="ScreenMeta.TLabel", wraplength=660)
+        self._message = ttk.Label(bar, style="ScreenMeta.TLabel", wraplength=660)
         self._message.grid(row=0, column=1, sticky="w")
         self._stop = ttk.Button(bar, text="Stop", style="Touch.TButton", command=self._cancel)
         self._stop.grid(row=0, column=2)
@@ -127,16 +127,16 @@ class ToolsScreen(ttk.Frame):
         clear_children(self._body)
         self._buttons = []
         self._back.grid_remove() if self._view == "home" else self._back.grid()
-        self._message.configure(text="Choisissez ce que vous voulez lire." if self._view == "home" else "Historique automatique")
+        self._message.configure(text="")
         if self._view == "home":
             grid = ttk.Frame(self._body, style="Root.TFrame")
             grid.grid(row=0, column=0, sticky="ew")
             grid.columnconfigure((0, 1), weight=1, uniform="tools")
             for index, tool in enumerate(TOOLS):
-                button = ttk.Button(grid, text=f"{tool.title}\n{tool.purpose}", style="Touch.TButton",
-                                    padding=(18, 16), command=lambda kind=tool.kind.value: self.select(kind))
+                button = ttk.Button(grid, text=tool.title, style="Launcher.TButton",
+                                    padding=(22, 16), command=lambda kind=tool.kind.value: self.select(kind))
                 button.grid(row=index // 2, column=index % 2, sticky="ew", padx=(0, 7) if index % 2 == 0 else (7, 0), pady=(0, 12))
-            ttk.Button(grid, text="Captures enregistrées\nOuvrir, comparer, exporter et restaurer.", style="Accent.TButton", padding=(18, 16),
+            ttk.Button(grid, text="Captures enregistrées  ›", style="Touch.TButton", padding=(22, 12),
                        command=lambda: self.select("library")).grid(row=2, column=0, columnspan=2, sticky="ew", pady=(0,12))
         elif self._view == "library":
             self._render_library()

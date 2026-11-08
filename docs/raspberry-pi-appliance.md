@@ -89,6 +89,26 @@ Après succès seulement, déclencher manuellement le premier redémarrage :
 sudo reboot
 ```
 
+## Arrêt depuis l’écran
+
+**Éteindre** demande une confirmation et propose d’enregistrer le script Python
+ouvert s’il a été modifié. Après confirmation, l’interface demande un arrêt
+normal via logind et affiche un message si le système le refuse.
+
+Pour vérifier l’autorisation depuis le même gestionnaire utilisateur qu’OSYN,
+interrogez logind sous le compte de l’appareil. La réponse `s "yes"` indique
+que l’arrêt est autorisé dans ce contexte.
+
+```console
+systemd-run --user --wait --pipe -- /usr/bin/busctl --system --timeout=5s call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager CanPowerOff
+```
+
+Si la politique locale exige une authentification, l’administrateur peut
+autoriser l’action `org.freedesktop.login1.power-off` pour le compte dédié OSYN
+dans polkit. La variante `org.freedesktop.login1.power-off-multiple-sessions`
+s’applique quand d’autres utilisateurs sont connectés. Voir la [documentation
+de logind](https://github.com/systemd/systemd/blob/main/man/org.freedesktop.login1.xml).
+
 ## Réparer ou mettre à jour un provisioning existant
 
 `repair` met à jour uniquement les fichiers OSYN encore identiques à la

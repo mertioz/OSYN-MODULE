@@ -23,7 +23,9 @@ from app.ui.components import (
     StatusBadge,
     clear_children,
 )
-from app.ui.design import THEME_PALETTES, ThemePalette, theme_palette, status_visual
+from app.ui.design import THEME_PALETTES, ThemePalette, theme_palette
+from app.ui.navigation import NAVIGATION_ITEMS, ScreenId
+from app.ui.sound import TOOLS_TOUCH
 from app.ui.device_viewmodels import DeviceDirectoryView, DeviceFileEntryView, DeviceSourceView
 from app.ui.preferences import BUILTIN_WALLPAPERS, UISettings
 from app.ui.viewmodels import UISnapshot
@@ -39,20 +41,47 @@ def is_python_entry_openable(entry: FileEntryView) -> bool:
 
 
 class HomeScreen(ttk.Frame):
-    def __init__(self, parent, settings: UISettings) -> None:
+    def __init__(self, parent, settings: UISettings, navigate: Callable[[ScreenId], None]) -> None:
         super().__init__(parent, style="Root.TFrame")
         self.settings = settings
-        self._snapshot: UISnapshot | None = None
         self._wallpaper_image: tk.PhotoImage | None = None
         self._wallpaper_key = ""
         self._failed_wallpaper_key = ""
         self.wallpaper_error: str | None = None
         self._static_key: tuple[object, ...] | None = None
-        self._dynamic_key: tuple[object, ...] | None = None
-        self._dynamic_ids: dict[str, int] = {}
         self.canvas = tk.Canvas(self, highlightthickness=0, borderwidth=0)
-        self.canvas.pack(fill="both", expand=True)
+        self.canvas.place(x=0, y=0, relwidth=1, relheight=1)
         self.canvas.bind("<Configure>", self._redraw)
+
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(0, weight=1)
+        launcher = ttk.Frame(self, style="Root.TFrame", padding=(24, 16, 24, 32))
+        launcher.grid(row=0, column=0)
+        launcher.tkraise(self.canvas)
+        launcher.columnconfigure((0, 1), minsize=302, weight=1, uniform="launcher")
+        ttk.Label(launcher, text="Accueil", style="LauncherTitle.TLabel").grid(
+            row=0, column=0, columnspan=2, sticky="w", pady=(0, 22)
+        )
+        entries = {item.screen: item.label for item in NAVIGATION_ITEMS}
+        destinations = (ScreenId.TOOLS, ScreenId.FILES, ScreenId.PYTHON, ScreenId.NETWORK)
+        for index, target in enumerate(destinations):
+            row, column = divmod(index, 2)
+            launcher.rowconfigure(row + 1, minsize=96)
+            button = ttk.Button(
+                launcher, text=entries[target],
+                style="Primary.Launcher.TButton" if target is ScreenId.TOOLS else "Launcher.TButton",
+                command=lambda screen=target: navigate(screen),
+            )
+            button.grid(
+                row=row + 1, column=column, sticky="nsew",
+                padx=(0, 6) if column == 0 else (6, 0), pady=(0, 12),
+            )
+            if target is ScreenId.TOOLS:
+                button._osyn_sound_profile = TOOLS_TOUCH
+        ttk.Button(
+            launcher, text="Plus  ›", style="Quiet.TButton",
+            command=lambda: navigate(ScreenId.MORE),
+        ).grid(row=3, column=1, sticky="e", pady=(4, 0))
 
     def set_appearance(self, settings: UISettings) -> None:
         if settings.wallpaper != self.settings.wallpaper:
@@ -60,40 +89,21 @@ class HomeScreen(ttk.Frame):
             self._wallpaper_key = ""
             self._failed_wallpaper_key = ""
         self.settings = settings
-        self._static_key = None
         self._redraw()
 
-    def render(self, snapshot: UISnapshot) -> None:
-        self._snapshot = snapshot
-        key = self._dynamic_values()
-        if self._dynamic_ids and key != self._dynamic_key:
-            self._dynamic_key = key
-            device_name, runtime, network, connected, simulation = key
-            self.canvas.itemconfigure(
-                self._dynamic_ids["device"],
-                text=f"{device_name} · {connected} appareil(s) · opérations locales prêtes",
-            )
-            self.canvas.itemconfigure(
-                self._dynamic_ids["status"],
-                text=f"SYSTÈME  {status_visual(runtime).label}     RÉSEAU  {status_visual(network).label}",
-            )
-            self.canvas.itemconfigure(
-                self._dynamic_ids["simulation"],
-                text="SIMULATION · AUCUN MATÉRIEL" if simulation else "",
-            )
-        elif not self._dynamic_ids:
-            self._redraw()
+    def render(self, _snapshot: UISnapshot) -> None:
+        pass
 
     def _redraw(self, _event=None) -> None:
-        width = max(1, self.canvas.winfo_width())
-        height = max(1, self.canvas.winfo_height())
+        width, height = self.canvas.winfo_width(), self.canvas.winfo_height()
+        if width <= 1 or height <= 1:
+            return
         palette = theme_palette(self.settings.theme)
         static_key = (width, height, self.settings.theme, self.settings.wallpaper)
-        if static_key == self._static_key and self._dynamic_ids:
+        if static_key == self._static_key:
             return
         self._static_key = static_key
         self.canvas.delete("all")
-        self._dynamic_ids.clear()
         self.canvas.configure(background=palette.background)
         self.wallpaper_error = None
         if self.settings.wallpaper == "grid":
@@ -102,58 +112,6 @@ class HomeScreen(ttk.Frame):
             self._draw_horizon(width, height, palette)
         elif self.settings.wallpaper not in BUILTIN_WALLPAPERS:
             self._draw_image_wallpaper(width, height, palette)
-
-        device_name, runtime, network, connected, simulation = self._dynamic_values()
-        self._dynamic_key = (device_name, runtime, network, connected, simulation)
-
-        self.canvas.create_rectangle(44, 55, 50, 265, fill=palette.accent, outline="")
-        self.canvas.create_text(
-            72, 62, text="OSYN APPLIANCE", anchor="nw", fill=palette.accent,
-            font=("TkDefaultFont", 10, "bold"),
-        )
-        self.canvas.create_text(
-            68, 91, text="OSYN", anchor="nw", fill=palette.text,
-            font=("TkDefaultFont", 42, "bold"),
-        )
-        self.canvas.create_text(
-            72, 157, text="Bienvenue dans votre espace système.", anchor="nw",
-            fill=palette.text_soft, font=("TkDefaultFont", 17),
-        )
-        self._dynamic_ids["device"] = self.canvas.create_text(
-            72, 199,
-            text=f"{device_name} · {connected} appareil(s) · opérations locales prêtes",
-            anchor="nw", fill=palette.muted, font=("TkDefaultFont", 10),
-        )
-        status_text = f"SYSTÈME  {status_visual(runtime).label}     RÉSEAU  {status_visual(network).label}"
-        self._dynamic_ids["status"] = self.canvas.create_text(
-            72, 242, text=status_text, anchor="nw", fill=palette.muted,
-            font=("TkDefaultFont", 9, "bold"),
-        )
-        self._dynamic_ids["simulation"] = self.canvas.create_text(
-            72, 282,
-            text="SIMULATION · AUCUN MATÉRIEL" if simulation else "",
-            anchor="nw",
-            fill="#B29AFF",
-            font=("TkDefaultFont", 9, "bold"),
-        )
-
-        self.canvas.create_text(
-            width - 54, height - 30,
-            text="FICHIERS  ·  PYTHON  ·  RÉSEAU  ·  OUTILS",
-            anchor="se", fill=palette.muted, font=("TkDefaultFont", 8, "bold"),
-        )
-
-    def _dynamic_values(self) -> tuple[str, str, str, int, bool]:
-        snapshot = self._snapshot
-        if snapshot is None:
-            return ("OSYN", "UNKNOWN", "UNAVAILABLE", 0, False)
-        return (
-            snapshot.device_name,
-            snapshot.dashboard.runtime_status,
-            snapshot.network.status,
-            len(snapshot.devices.devices),
-            snapshot.simulation_enabled,
-        )
 
     def _draw_grid(self, width: int, height: int, palette: ThemePalette) -> None:
         spacing = 54
@@ -192,10 +150,6 @@ class HomeScreen(ttk.Frame):
                 self._failed_wallpaper_key = ""
             self.canvas.create_image(
                 width // 2, height // 2, image=self._wallpaper_image, anchor="center"
-            )
-            self.canvas.create_rectangle(
-                30, 38, min(width - 30, 620), min(height - 35, 325),
-                fill=palette.background, outline=palette.border,
             )
         except (tk.TclError, OSError) as exc:
             self._wallpaper_image = None

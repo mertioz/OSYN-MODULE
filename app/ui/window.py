@@ -5,6 +5,7 @@ import tkinter as tk
 import queue
 from datetime import datetime
 from pathlib import Path
+from collections.abc import Callable
 from tkinter import ttk
 from typing import Any
 
@@ -23,21 +24,18 @@ from app.ui.controller import RefreshController, diff_snapshots
 from app.ui.device_screens import MicrocontrolScreen, MoreScreen
 from app.ui.tools_screen import ToolsScreen
 from app.ui.design import (
-    DOCK_GAP,
-    DOCK_HEIGHT,
-    DOCK_SIDE_MARGIN,
     HEADER_HEIGHT,
     MIN_WINDOW_HEIGHT,
     MIN_WINDOW_WIDTH,
     WINDOW_HEIGHT,
     WINDOW_WIDTH,
-    shell_layout,
     theme_palette,
 )
-from app.ui.navigation import NAVIGATION_ITEMS, NavigationState, ScreenId
+from app.ui.navigation import NavigationState, ScreenId
+from app.ui.power_dialog import show_power_dialog
 from app.ui.network_screen import NetworkScreen
 from app.ui.preferences import UISettings, UISettingsStore
-from app.ui.sound import PressFeedback, TouchFeedbackBindings, KeyboardFeedbackBindings, TOOLS_TOUCH
+from app.ui.sound import PressFeedback, TouchFeedbackBindings, KeyboardFeedbackBindings
 from app.ui.python_screen import PythonScreen
 from app.ui.theme import apply_native_widget_theme, configure_osyn_theme
 from app.ui.usb_screen import USBScreen
@@ -58,19 +56,6 @@ SCREEN_TITLES = {
     ScreenId.SETTINGS: "Réglages",
     ScreenId.MORE: "Plus",
 }
-
-SCREEN_DESCRIPTIONS = {
-    ScreenId.HOME: "Choisissez une activité dans la barre du bas.",
-    ScreenId.FILES: "Parcourez vos dossiers et les fichiers de vos appareils.",
-    ScreenId.PYTHON: "Écrivez un script, puis lancez-le pour voir son résultat.",
-    ScreenId.NETWORK: "Connectez le Wi-Fi, le Bluetooth ou un câble réseau.",
-    ScreenId.TOOLS: "Lisez vos équipements et retrouvez vos captures.",
-    ScreenId.MICROCONTROL: "Modules, connexion et diagnostics du Pico.",
-    ScreenId.USB: "Connexions USB, fichiers et console série.",
-    ScreenId.SETTINGS: "Personnalisez l’écran, l’horloge et le son tactile.",
-    ScreenId.MORE: "Autres outils et réglages de votre OSYN.",
-}
-
 
 class OSYNWindow:
     def __init__(
@@ -93,6 +78,7 @@ class OSYNWindow:
         file_explorer: FileExplorer | None = None,
         python_runner: PythonRunner | None = None,
         auto_close_ms: int | None = None,
+        power_off: Callable[[], None] | None = None,
     ) -> None:
         if not 500 <= refresh_ms <= 60_000:
             raise ValueError("refresh_ms doit etre compris entre 500 et 60000")
@@ -102,6 +88,7 @@ class OSYNWindow:
         self.device_actions = device_actions
         self.microcontrol_actions = microcontrol_actions
         self.tools_actions = tools_actions
+        self.power_off = power_off
         self.refresh_ms = refresh_ms
         self.settings_store = settings_store or UISettingsStore()
         self.settings = ui_settings or self.settings_store.load()
@@ -150,38 +137,37 @@ class OSYNWindow:
         shell.pack(fill="both", expand=True)
         shell.rowconfigure(0, minsize=HEADER_HEIGHT)
         shell.rowconfigure(1, weight=1)
-        shell.rowconfigure(2, minsize=DOCK_HEIGHT)
         shell.columnconfigure(0, weight=1)
 
-        header = ttk.Frame(shell, style="Header.TFrame", padding=(28, 10, 28, 6))
+        header = ttk.Frame(shell, style="Header.TFrame", padding=(24, 8))
         self._header = header
         header.grid(row=0, column=0, sticky="nsew")
         header.columnconfigure(2, weight=1)
-        ttk.Button(
+        self._home_button = ttk.Button(
             header, text="OSYN", style="Home.TButton",
             command=lambda: self._select_screen(ScreenId.HOME),
-        ).grid(row=0, column=0, rowspan=2, sticky="w")
-        self._title_label = ttk.Label(header, text="Home", style="ScreenTitle.TLabel")
-        self._title_label.grid(row=0, column=1, sticky="w", padx=(22, 0))
-        self._system_state_label = ttk.Label(
-            header, text="INITIALISING", style="ScreenMeta.TLabel"
         )
-        self._system_state_label.grid(row=1, column=1, sticky="w", padx=(22, 0))
-
-        clock = ttk.Frame(header, style="Header.TFrame")
-        clock.grid(row=0, column=3, rowspan=2, sticky="e")
-        self._date_label = ttk.Label(clock, style="HeaderDate.TLabel")
-        self._date_label.grid(row=0, column=0, sticky="e", padx=(0, 12))
-        self._time_label = ttk.Label(clock, style="HeaderTime.TLabel")
-        self._time_label.grid(row=1, column=0, sticky="e", padx=(0, 12))
-        self._battery_label = ttk.Label(clock, text="BAT —", style="HeaderBattery.TLabel")
-        self._battery_label.grid(row=0, column=1, rowspan=2, sticky="e")
+        self._home_button.grid(row=0, column=0, sticky="w")
+        self._title_label = ttk.Label(header, style="ScreenTitle.TLabel")
+        self._title_label.grid(row=0, column=1, sticky="w", padx=(22, 0))
+        self._system_state_label = ttk.Label(header, style="ScreenMeta.TLabel")
+        self._system_state_label.grid(row=0, column=2, sticky="e", padx=12)
+        self._battery_label = ttk.Label(header, style="HeaderBattery.TLabel")
+        self._battery_label.grid(row=0, column=3, padx=(0, 12))
+        self._battery_label.grid_remove()
+        self._time_label = ttk.Label(header, style="HeaderTime.TLabel")
+        self._time_label.grid(row=0, column=4)
+        if self.power_off is not None:
+            ttk.Button(
+                header, text="Éteindre", style="Quiet.TButton",
+                command=self._request_power_off,
+            ).grid(row=0, column=5, padx=(18, 0), sticky="ns")
 
         container = ttk.Frame(shell, style="Root.TFrame")
         container.grid(row=1, column=0, sticky="nsew")
         container.rowconfigure(0, weight=1)
         container.columnconfigure(0, weight=1)
-        home = HomeScreen(container, self.settings)
+        home = HomeScreen(container, self.settings, self._select_screen)
         network = NetworkScreen(
             container,
             self.network_actions,
@@ -231,29 +217,6 @@ class OSYNWindow:
         for screen in self._screens.values():
             screen.grid(row=0, column=0, sticky="nsew")
 
-        dock_outer = ttk.Frame(
-            shell, style="Root.TFrame", padding=(DOCK_SIDE_MARGIN, 8, DOCK_SIDE_MARGIN, 12)
-        )
-        self._dock_outer = dock_outer
-        dock_outer.grid(row=2, column=0, sticky="nsew")
-        dock = ttk.Frame(dock_outer, style="Surface.TFrame", padding=(7, 5))
-        dock.pack(fill="both", expand=True)
-        self._nav_buttons: dict[ScreenId, ttk.Button] = {}
-        for index, item in enumerate(NAVIGATION_ITEMS):
-            dock.columnconfigure(index, weight=1, uniform="dock")
-            button = ttk.Button(
-                dock,
-                text=f"{item.marker}\n{item.label}",
-                style="Dock.TButton",
-                command=lambda screen=item.screen: self._select_screen(screen),
-            )
-            button.grid(
-                row=0, column=index, sticky="nsew",
-                padx=(0 if index == 0 else DOCK_GAP // 2, 0 if index == len(NAVIGATION_ITEMS) - 1 else DOCK_GAP // 2),
-            )
-            self._nav_buttons[item.screen] = button
-            if item.screen is ScreenId.TOOLS:
-                button._osyn_sound_profile = TOOLS_TOUCH
         self.virtual_keyboard = VirtualKeyboardController(
             self.root,
             shell,
@@ -268,43 +231,29 @@ class OSYNWindow:
     ) -> None:
         if visible:
             self._header.grid_remove()
-            self._dock_outer.grid_remove()
             self._shell.rowconfigure(0, minsize=0)
             self._shell.rowconfigure(2, minsize=height)
             panel.grid(row=2, column=0, sticky="nsew")
         else:
             panel.grid_remove()
             self._shell.rowconfigure(0, minsize=HEADER_HEIGHT)
-            self._shell.rowconfigure(2, minsize=DOCK_HEIGHT)
+            self._shell.rowconfigure(2, minsize=0)
             self._header.grid()
-            self._dock_outer.grid()
 
     def _select_screen(self, screen: ScreenId | str) -> None:
         if hasattr(self, "virtual_keyboard"):
             self.virtual_keyboard.hide()
         selected = ScreenId(screen)
         self.navigation.select(selected)
-        self._title_label.configure(text=SCREEN_TITLES[selected])
-        self._system_state_label.configure(text=SCREEN_DESCRIPTIONS[selected])
+        is_home = selected is ScreenId.HOME
+        self._home_button.configure(text="OSYN" if is_home else "‹ Accueil")
+        self._title_label.configure(text="" if is_home else SCREEN_TITLES[selected])
         for identifier, panel in self._screens.items():
             if identifier is selected:
                 panel.grid()
                 panel.tkraise()
             else:
                 panel.grid_remove()
-        for identifier, button in self._nav_buttons.items():
-            secondary = selected in {
-                ScreenId.USB,
-                ScreenId.MICROCONTROL,
-                ScreenId.SETTINGS,
-            }
-            button.configure(
-                style=(
-                    "Active.Dock.TButton"
-                    if identifier is selected or (identifier is ScreenId.MORE and secondary)
-                    else "Dock.TButton"
-                )
-            )
         if self._last_snapshot is not None:
             self._screens[selected].render(self._last_snapshot)
 
@@ -378,7 +327,6 @@ class OSYNWindow:
             time_format = "%H:%M:%S" if self.settings.show_seconds else "%H:%M"
         else:
             time_format = "%I:%M:%S %p" if self.settings.show_seconds else "%I:%M %p"
-        self._date_label.configure(text=now.strftime("%a %d %b").upper())
         self._time_label.configure(text=now.strftime(time_format).lstrip("0"))
         if schedule:
             try:
@@ -394,10 +342,10 @@ class OSYNWindow:
             if result.succeeded and result.snapshot is not None:
                 self._render(result.snapshot)
                 self._system_state_label.configure(
-                    text=SCREEN_DESCRIPTIONS[self.navigation.current]
+                    text="Simulation" if result.snapshot.simulation_enabled else ""
                 )
             else:
-                self._system_state_label.configure(text="État indisponible · nouvelle tentative automatique")
+                self._system_state_label.configure(text="État indisponible")
             active_action = (
                 result.snapshot is not None
                 and any(
@@ -422,9 +370,13 @@ class OSYNWindow:
         changes = diff_snapshots(previous, snapshot)
         self._last_snapshot = snapshot
         if changes.has_any("battery"):
-            self._battery_label.configure(text=snapshot.battery.display)
+            if snapshot.battery.available and snapshot.battery.percentage is not None:
+                self._battery_label.configure(text=f"{snapshot.battery.percentage} %")
+                self._battery_label.grid()
+            else:
+                self._battery_label.grid_remove()
         relevant = {
-            ScreenId.HOME: ("dashboard", "network", "devices", "simulation_enabled"),
+            ScreenId.HOME: (),
             ScreenId.FILES: ("device_files", "jobs"),
             ScreenId.PYTHON: (),
             ScreenId.NETWORK: ("network", "jobs"),
@@ -456,20 +408,14 @@ class OSYNWindow:
 
     def layout_report(self) -> dict[str, Any]:
         self.root.update_idletasks()
-        report = shell_layout(self.root.winfo_width(), self.root.winfo_height())
         return {
-            "window": {"width": report.width, "height": report.height},
+            "window": {"width": self.root.winfo_width(), "height": self.root.winfo_height()},
             "minimum": {"width": MIN_WINDOW_WIDTH, "height": MIN_WINDOW_HEIGHT},
             "target": {"width": WINDOW_WIDTH, "height": WINDOW_HEIGHT},
-            "header_height": report.header_height,
-            "content_height": report.content_height,
-            "dock_height": report.dock_height,
-            "dock_item_width": report.dock_item_width,
-            "touch_friendly": report.touch_friendly,
+            "header_height": self._header.winfo_height() if self._header.winfo_ismapped() else 0,
             "screen": self.navigation.current.value,
             "loaded": self._last_snapshot is not None,
             "virtual_keyboard": self.virtual_keyboard.visible,
-            "dock": tuple(item.label for item in NAVIGATION_ITEMS),
             "screens": tuple(screen.value for screen in self._screens),
         }
 
@@ -487,6 +433,12 @@ class OSYNWindow:
             self._toast_overlay.close()
             if self._event_subscription is not None:
                 self._event_subscription.close()
+
+    def _request_power_off(self) -> None:
+        if self.power_off is None:
+            return
+        python = self._screens[ScreenId.PYTHON]
+        show_power_dialog(self.root, self.power_off, python.confirm_close)
 
     def _close_window(self) -> None:
         python = self._screens.get(ScreenId.PYTHON)

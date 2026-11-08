@@ -63,7 +63,10 @@ def main():
                                    event_handler=provider.on_event)
     results, errors = [], []
     with tempfile.TemporaryDirectory() as directory:
+        def unexpected_power_off():
+            errors.append('Shutdown invoked during a preview')
         window = OSYNWindow(controller, appliance=args.appliance, tools_actions=tools, event_bus=runtime.events_bus,
+                            power_off=unexpected_power_off,
                             settings_store=UISettingsStore(Path(directory) / 'settings.json'))
         if capture:
             window.root.attributes('-topmost', True)
@@ -71,6 +74,7 @@ def main():
         destinations = [(screen, section) for screen in ScreenId
                         for section in (('wifi', 'bluetooth', 'lan') if screen is ScreenId.NETWORK else ('home', 'rfid', 'ibutton', 'infrared', 'subghz', 'library', 'dictionaries') if screen is ScreenId.TOOLS else (None,))]
         if args.details:
+            destinations.append((ScreenId.HOME, 'power'))
             destinations += [(ScreenId.MICROCONTROL, 'module:' + identifier) for identifier in ('status_led', 'buzzer', 'ir_rx', 'ir_tx', 'ibutton', 'cc1101_433')]
             destinations += [(ScreenId.TOOLS, 'details:' + kind) for kind in ('rfid', 'lf', 'ibutton', 'infrared', 'subghz')]
             destinations += [(ScreenId.TOOLS, 'dialog:' + kind) for kind in ('filepicker', 'restore', 'rfid-detected', 'rfid-complete', 'lf', 'infrared', 'rf-activity')]
@@ -108,6 +112,8 @@ def main():
             audit_widgets(window.root)
             panel = window._screens[screen]
             width, height = window.root.winfo_width(), window.root.winfo_height()
+            if not panel.winfo_viewable() or panel.winfo_height() < 1:
+                errors.append(f'{screen.value}: panel is not visible')
             if (width, height) != (1024, 600):
                 errors.append(f'{screen.value}: wrong geometry {width}x{height}')
             if screen is ScreenId.SETTINGS:
@@ -130,7 +136,10 @@ def main():
                 window._close_window()
                 return
             window._select_screen(screen)
-            if section and section.startswith('module:'):
+            if section == 'power':
+                window._request_power_off()
+                window.root.after(260, close_details)
+            elif section and section.startswith('module:'):
                 panel = window._screens[screen]
                 module = next(value for value in panel._current['modules'] if value['id'] == section.split(':', 1)[1])
                 window.root.after(180, close_details)

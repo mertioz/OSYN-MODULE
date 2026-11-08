@@ -8,7 +8,7 @@ from typing import Any, Mapping
 
 
 DEFAULT_THEME = "osyn"
-DEFAULT_WALLPAPER = "horizon"
+DEFAULT_WALLPAPER = "none"
 THEME_IDS = ("osyn", "graphite", "midnight")
 BUILTIN_WALLPAPERS = ("none", "horizon", "grid")
 SUPPORTED_WALLPAPER_SUFFIXES = {".gif", ".png", ".pgm", ".ppm"}

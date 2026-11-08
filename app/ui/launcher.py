@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 
 from app.application import OSYNApplication
 from app.configuration import OSYNConfig
@@ -16,6 +17,7 @@ from app.runtime.service import RuntimeService
 from app.network.controller import NetworkActionController
 from app.network.service import NetworkService
 from app.power.battery import read_battery_status
+from app.power.shutdown import request_power_off
 from app.python_runner.runner import PythonRunner
 from app.ui.controller import RefreshController
 from app.ui.data import OSYNUIDataProvider
@@ -139,6 +141,7 @@ def launch_ui(
     settings_store = UISettingsStore()
     ui_settings = settings_store.load()
     feedback = PressFeedback(microcontrol_service.play_feedback, enabled=ui_settings.ui_sounds)
+    power_off = request_power_off if appliance and not runtime.simulation_enabled and sys.platform == "linux" else None
     logger = logging.getLogger("osyn.ui")
     try:
         try:
@@ -159,6 +162,7 @@ def launch_ui(
                 ui_settings=ui_settings,
                 python_runner=python_runner,
                 auto_close_ms=auto_close_ms,
+                power_off=power_off,
             )
         except tk.TclError as exc:
             raise UIUnavailableError(
