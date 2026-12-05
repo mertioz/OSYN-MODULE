@@ -387,3 +387,7 @@ Sur le Raspberry réel, vérifier ensuite la température, le statut de throttli
 ## Interaction appliance
 
 Le firmware Pico v1.1.0 ajoute un buzzer borné à GP22. Après connexion explicite du Pico, les boutons tactiles produisent un bip bref, désactivable dans Réglages. Le mode `ui --appliance` utilise une identité de fenêtre stable, avec plein écran et curseur masqué. Les écrans gardent leurs fonctions avec des libellés français et une aide courte. Voir [architecture, diagnostic fullscreen et validation](docs/appliance-interaction-validation.md).
+
+## Licence
+
+Ce projet est distribué sous licence [Apache 2.0](LICENSE).
